@@ -631,7 +631,8 @@ class ScheduleRepository:
                     ELSE NULL
                 END AS week_start_date
             FROM public.nnz_schedule_variants nsv
-            WHERE nsv.sh_var_name IS NOT NULL AND nsv.s_year_id = $2
+            WHERE nsv.sh_var_name IS NOT NULL
+              AND ($2::integer IS NULL OR nsv.s_year_id = $2 OR nsv.s_year_id IS NULL)
         ),
         filtered_variants AS (
             SELECT sv.* FROM schedule_variants sv

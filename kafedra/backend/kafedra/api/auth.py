@@ -77,15 +77,89 @@ def mode() -> dict:
     return {"argus": settings.argus_sso, "local_login": settings.local_login}
 
 
+def _check_argus_user_access(login: str) -> tuple[bool, bool]:
+    """Возвращает (has_access, is_admin) для пользователя АРГУС."""
+    clean_login = (login or "").strip().lower()
+    known_superadmins = {"24-zhuravlev.a.d", "admin"}
+
+    # Пробуем импортировать сервисы АРГУСа
+    try:
+        from app.api.v1.admin import SUPERADMINS, is_user_admin, get_user_permissions
+    except ImportError:
+        try:
+            from backend.app.api.v1.admin import SUPERADMINS, is_user_admin, get_user_permissions
+        except ImportError:
+            SUPERADMINS, is_user_admin, get_user_permissions = None, None, None
+
+    if SUPERADMINS:
+        known_superadmins.update(s.lower() for s in SUPERADMINS)
+
+    if clean_login in known_superadmins:
+        return True, True
+
+    if is_user_admin and is_user_admin(clean_login):
+        return True, True
+
+    if get_user_permissions:
+        perms = get_user_permissions(clean_login)
+        can_view = bool(perms.get("can_view_kafedra", False))
+        can_admin = bool(perms.get("can_view_admin", False))
+        if can_view or can_admin:
+            return True, can_admin
+
+    return False, False
+
+
 @router.post("/login")
 def login(data: LoginIn, request: Request, response: Response, db: DB) -> UserOut:
     key = normalize_login(data.login)
     if throttle.blocked(key):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много попыток, попробуйте через 15 минут")
+
     user = db.scalar(select(m.User).where(m.User.login == key))
-    if not user or not user.is_active or not verify_password(user.password_hash, data.password):
+    is_valid = bool(user and user.is_active and verify_password(user.password_hash, data.password))
+
+    # Если пароль не подошел по локальной БД, пробуем доменную аутентификацию (AD / OpenLDAP / Dev)
+    if not is_valid:
+        ad_auth_ok = False
+        try:
+            from app.services.ad_auth import _sync_authenticate_ad
+            ad_auth_ok = _sync_authenticate_ad(data.login, data.password)
+        except ImportError:
+            try:
+                from backend.app.services.ad_auth import _sync_authenticate_ad
+                ad_auth_ok = _sync_authenticate_ad(data.login, data.password)
+            except ImportError:
+                pass
+
+        if ad_auth_ok:
+            has_access, is_admin = _check_argus_user_access(data.login)
+            if has_access:
+                if user is None:
+                    import secrets
+                    assigned_role = m.Role.ADMIN if is_admin else m.Role.USER
+                    user = m.User(
+                        login=key,
+                        password_hash=hash_password(data.password),
+                        role=assigned_role,
+                        full_name=f"Администратор {data.login}" if is_admin else f"Пользователь {data.login}",
+                        is_active=True,
+                    )
+                    db.add(user)
+                    db.commit()
+                    db.refresh(user)
+                else:
+                    user.password_hash = hash_password(data.password)
+                    if is_admin:
+                        user.role = m.Role.ADMIN
+                    user.is_active = True
+                    db.commit()
+                is_valid = True
+
+    if not is_valid or not user or not user.is_active:
         throttle.fail(key)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль")
+
     throttle.ok(key)
     if settings.local_login == "admin" and user.role is not m.Role.ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
@@ -132,9 +206,29 @@ def argus_login(data: ArgusIn, request: Request, response: Response, db: DB) -> 
         response.delete_cookie(COOKIE, path=_cookie_path(request))
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, NOT_IN_ARGUS)
     user = db.scalar(select(m.User).where(m.User.login == rec.login))
-    if user is None or not user.is_active:
+    if user is None:
+        # Автоматическая синхронизация/создание пользователя с правами АРГУСа
+        has_access, is_admin = _check_argus_user_access(rec.login)
+        if has_access:
+            import secrets
+            assigned_role = m.Role.ADMIN if is_admin else m.Role.USER
+            user = m.User(
+                login=rec.login,
+                password_hash=hash_password(secrets.token_urlsafe(24)),
+                role=assigned_role,
+                full_name=f"Администратор {rec.login}" if is_admin else f"Пользователь {rec.login}",
+                is_active=True,
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        else:
+            response.delete_cookie(COOKIE, path=_cookie_path(request))
+            msg = f"Нет доступа к приложению кафедры (логин «{rec.login}») — обратитесь к администратору"
+            raise HTTPException(status.HTTP_403_FORBIDDEN, msg)
+    elif not user.is_active:
         response.delete_cookie(COOKIE, path=_cookie_path(request))
-        msg = f"Нет доступа к приложению кафедры (логин «{rec.login}») — обратитесь к администратору"
+        msg = f"Учетная запись «{rec.login}» отключена — обратитесь к администратору"
         raise HTTPException(status.HTTP_403_FORBIDDEN, msg)
     expires = min(rec.expires_at, now + dt.timedelta(hours=settings.session_hours))
     _open_session(db, request, response, user, expires, argus_hash=digest)

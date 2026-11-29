@@ -327,37 +327,98 @@ class KioskRepository:
     async def _get_current_week_variant(self) -> Dict[str, Any]:
         """Определяет текущий вариант расписания (sh_var_id) и понедельник недели."""
         today = dt_date.today()
-        sh_row = await self.conn.fetchrow("""
+
+        # 1. Проверяем настройку активного варианта в public.kiosk_settings
+        try:
+            explicit_var_id = await self.conn.fetchval(
+                "SELECT value FROM public.kiosk_settings WHERE key = 'active_schedule_variant_id' LIMIT 1;"
+            )
+            if explicit_var_id and str(explicit_var_id).isdigit():
+                v_id = int(explicit_var_id)
+                if v_id > 0:
+                    v_row = await self.conn.fetchrow(
+                        "SELECT sh_var_id, s_year_id, sh_var_name FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
+                        v_id
+                    )
+                    if v_row:
+                        monday = today - timedelta(days=today.isoweekday() - 1)
+                        return {
+                            "sh_var_id": v_row["sh_var_id"],
+                            "s_year_id": v_row["s_year_id"],
+                            "sh_var_name": v_row["sh_var_name"],
+                            "monday": monday,
+                        }
+        except Exception:
+            pass
+
+        # 2. Поиск варианта расписания по дате текущей недели
+        acad_start_year = today.year if today.month >= 9 else today.year - 1
+        acad_start_date = dt_date(acad_start_year, 9, 1)
+
+        sql_date = """
             WITH schedule_variants AS (
                 SELECT 
-                    sh_var_id,
+                    sh_var_id, 
+                    sh_var_name, 
                     s_year_id,
-                    sh_var_name,
                     CASE 
-                        WHEN sh_var_name ~ '^Неделя\\s+\\d+\\s+\\(' THEN
+                        -- Любой формат с датой в скобках (DD.MM.YYYY
+                        WHEN sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
                             TO_DATE(TRIM(SPLIT_PART(SPLIT_PART(sh_var_name, '(', 2), '-', 1)), 'DD.MM.YYYY')
+                        -- Формат: "Вариант расписания 5 неделя"
+                        WHEN sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
+                            ($1::date + (CAST(substring(sh_var_name from 'расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        -- Формат: "Неделя 5"
+                        WHEN sh_var_name ~* 'неделя\\s+(\\d+)' THEN
+                            ($1::date + (CAST(substring(sh_var_name from 'неделя\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
                         ELSE NULL
-                    END as week_start_date
-                FROM public.nnz_schedule_variants 
+                    END AS week_start_date
+                FROM public.nnz_schedule_variants
                 WHERE sh_var_name IS NOT NULL
             )
             SELECT sh_var_id, s_year_id, sh_var_name, week_start_date 
             FROM schedule_variants
             WHERE week_start_date IS NOT NULL
-              AND $1::date BETWEEN week_start_date AND week_start_date + INTERVAL '6 days'
+              AND $2::date BETWEEN week_start_date AND (week_start_date + INTERVAL '6 days')::date
+            ORDER BY sh_var_id DESC
             LIMIT 1;
-        """, today)
+        """
+        sh_row = await self.conn.fetchrow(sql_date, acad_start_date, today)
 
         if sh_row:
-            monday = sh_row["week_start_date"] or (today - timedelta(days=today.isoweekday() - 1))
+            # Проверяем наличие занятий в найденном варианте
+            has_lessons = await self.conn.fetchval(
+                "SELECT 1 FROM public.nnz_schedule WHERE sh_var_id = $1 LIMIT 1;",
+                sh_row["sh_var_id"]
+            )
+            if has_lessons:
+                monday = sh_row["week_start_date"] or (today - timedelta(days=today.isoweekday() - 1))
+                return {
+                    "sh_var_id": sh_row["sh_var_id"],
+                    "s_year_id": sh_row["s_year_id"],
+                    "sh_var_name": sh_row["sh_var_name"],
+                    "monday": monday,
+                }
+
+        # 3. Fallback: Вариант, в который последним были добавлены занятия (MAX(sheid))
+        active_with_lessons = await self.conn.fetchrow("""
+            SELECT ns.sh_var_id, nsv.s_year_id, nsv.sh_var_name, MAX(ns.sheid) AS max_sheid
+            FROM public.nnz_schedule ns
+            JOIN public.nnz_schedule_variants nsv ON ns.sh_var_id = nsv.sh_var_id
+            GROUP BY ns.sh_var_id, nsv.s_year_id, nsv.sh_var_name
+            ORDER BY max_sheid DESC
+            LIMIT 1;
+        """)
+        if active_with_lessons:
+            monday = today - timedelta(days=today.isoweekday() - 1)
             return {
-                "sh_var_id": sh_row["sh_var_id"],
-                "s_year_id": sh_row["s_year_id"],
-                "sh_var_name": sh_row["sh_var_name"],
+                "sh_var_id": active_with_lessons["sh_var_id"],
+                "s_year_id": active_with_lessons["s_year_id"],
+                "sh_var_name": active_with_lessons["sh_var_name"],
                 "monday": monday,
             }
 
-        # Fallback на последний вариант
+        # 4. Fallback на последний созданный вариант из базы
         latest_var = await self.conn.fetchrow(
             "SELECT sh_var_id, s_year_id, sh_var_name FROM public.nnz_schedule_variants ORDER BY sh_var_id DESC LIMIT 1;"
         )

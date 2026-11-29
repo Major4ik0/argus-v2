@@ -22,3 +22,5 @@ class ExcelImportResult(BaseModel):
     unmatched_teachers: List[str] = Field(default=[], description="Имена преподавателей, не найденных в базе")
     unmatched_courses: List[str] = Field(default=[], description="Коды дисциплин, не найденных в базе")
     unmatched_groups: List[str] = Field(default=[], description="Названия групп, не найденных в базе")
+    detected_dates: List[str] = Field(default=[], description="Список обнаруженных дат занятий")
+    target_variant_name: Optional[str] = Field(default=None, description="Название целевого варианта расписания")

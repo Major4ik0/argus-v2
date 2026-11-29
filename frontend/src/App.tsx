@@ -45,6 +45,7 @@ import {
   GraduationCap,
   Sun,
   Moon,
+  AlertCircle,
 } from 'lucide-react'
 
 const MONTH_NAMES = [
@@ -349,6 +350,12 @@ export function App() {
       loadSchedule()
     }
   }, [year, month, selectedTeachers, currentPage])
+
+  useEffect(() => {
+    if (lastMessage?.event === 'SCHEDULE_UPDATED') {
+      loadSchedule()
+    }
+  }, [lastMessage])
 
   const daysInMonth = useMemo(() => {
     return new Date(year, month + 1, 0).getDate()
@@ -1061,7 +1068,7 @@ export function App() {
                     <button
                       onClick={() => {
                         setIsProfileMenuOpen(false)
-                        window.location.href = '/kafedra/'
+                        window.open('/kafedra/', '_blank', 'noopener,noreferrer')
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition"
                     >
@@ -1075,10 +1082,11 @@ export function App() {
                       onClick={() => {
                         setIsProfileMenuOpen(false)
                         const tok = localStorage.getItem('auth_token')
-                        window.location.href =
+                        const targetUrl =
                           tok && tok !== 'guest_session' && tok !== 'dev_token'
                             ? `/journal/sso?token=${encodeURIComponent(tok)}`
                             : '/journal/'
+                        window.open(targetUrl, '_blank', 'noopener,noreferrer')
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition"
                     >
@@ -1358,6 +1366,38 @@ export function App() {
                 <X className="w-3.5 h-3.5" />
                 <span>Завершить режим</span>
               </button>
+            </div>
+          )}
+
+          {/* Информационная плашка при отсутствии занятий в текущем месяце */}
+          {!loading && events.length === 0 && selectedTeachers.length > 0 && (
+            <div className="mx-4 my-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm animate-fadeIn">
+              <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-300">
+                <AlertCircle className="w-4 h-4 text-sky-500 shrink-0" />
+                <span>
+                  В расписании за <strong className="font-semibold">{MONTH_NAMES[month]} {year}</strong> нет занятий для выбранных преподавателей ({selectedTeachers.length}).
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetYear = month < 8 ? year - 1 : year
+                    setCurrentDate(new Date(targetYear, 8, 1))
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-800 text-xs font-semibold transition flex items-center gap-1.5"
+                >
+                  <span>Перейти к сентябрю {month < 8 ? year - 1 : year}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsExcelImportModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-xs font-semibold transition flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Импорт Excel</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -1705,6 +1745,9 @@ export function App() {
         isOpen={isExcelImportModalOpen}
         onClose={() => setIsExcelImportModalOpen(false)}
         onSuccess={loadSchedule}
+        onJumpToDate={(targetDate) => {
+          setCurrentDate(targetDate)
+        }}
       />
 
       <WorkloadModal

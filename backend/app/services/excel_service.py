@@ -160,8 +160,22 @@ class ExcelService:
         logger.info("Найдено групп в заголовке: %d → %s", len(col_to_group_name),
                     list(col_to_group_name.values())[:10])
 
+        # Определяем базовый понедельник для выбранного варианта
+        variant_monday: Optional[date] = None
+        if sh_var_id:
+            var_row = await self.conn.fetchrow(
+                "SELECT sh_var_id, sh_var_name FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
+                sh_var_id
+            )
+            if var_row and var_row["sh_var_name"]:
+                v_name = var_row["sh_var_name"]
+                m_date = re.search(r"\((\d{2})\.(\d{2})\.(\d{4})", v_name)
+                if m_date:
+                    variant_monday = date(int(m_date.group(3)), int(m_date.group(2)), int(m_date.group(1)))
+
         # ---------- основной цикл по строкам ----------
         current_date: Optional[date] = None
+        current_day_of_week: Optional[int] = None
         row_idx = 2  # начинаем с третьей строки (0-based index 2)
         total_rows = len(ws_data)
 
@@ -174,11 +188,20 @@ class ExcelService:
             col_a = _cell(row, 0)
             col_b = _cell(row, 1)
 
-            # Проверяем дату в колонке A
+            # Проверяем дату и день недели в колонке A
             if col_a:
                 parsed = self._parse_date(col_a)
                 if parsed:
                     current_date = parsed
+                    current_day_of_week = parsed.isoweekday()
+                w_day = self._parse_weekday(col_a)
+                if w_day:
+                    current_day_of_week = w_day
+                    if variant_monday:
+                        current_date = variant_monday + timedelta(days=w_day - 1)
+
+            if current_date is None and current_day_of_week and variant_monday:
+                current_date = variant_monday + timedelta(days=current_day_of_week - 1)
 
             # Проверяем, является ли col B слотом пары
             pair_num = self._parse_slot(col_b)
@@ -412,6 +435,21 @@ class ExcelService:
         if unmatched_groups:
             msg_parts.append(f"Не найдено групп: {len(unmatched_groups)}.")
 
+        detected_dates = sorted(list({r["_date"].isoformat() for r in records if "_date" in r}))
+        target_variant_name: Optional[str] = None
+        if records:
+            first_var_id = records[0].get("sh_var_id")
+            if first_var_id:
+                try:
+                    row = await self.conn.fetchrow(
+                        "SELECT sh_var_name FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
+                        first_var_id
+                    )
+                    if row:
+                        target_variant_name = row["sh_var_name"]
+                except Exception:
+                    pass
+
         return ExcelImportResult(
             success=success_flag,
             message=" ".join(msg_parts),
@@ -432,6 +470,8 @@ class ExcelService:
             unmatched_teachers=sorted(unmatched_teachers),
             unmatched_courses=sorted(unmatched_courses),
             unmatched_groups=sorted(unmatched_groups),
+            detected_dates=detected_dates,
+            target_variant_name=target_variant_name,
         )
 
     # ------------------------------------------------------------------
@@ -611,10 +651,30 @@ class ExcelService:
         return s.replace("ё", "е").replace("Ё", "Е")
 
     @staticmethod
+    def _parse_weekday(val: Any) -> Optional[int]:
+        """Определяет порядковый номер дня недели (1-7, Mon=1) по русскому названию."""
+        if not val:
+            return None
+        s = str(val).lower().strip()
+        weekday_map = {
+            "понедельник": 1, "пн": 1,
+            "вторник": 2, "вт": 2,
+            "среда": 3, "ср": 3,
+            "четверг": 4, "чт": 4,
+            "пятница": 5, "пт": 5,
+            "суббота": 6, "сб": 6,
+            "воскресенье": 7, "вс": 7,
+        }
+        for k, v in weekday_map.items():
+            if k in s:
+                return v
+        return None
+
+    @staticmethod
     def _parse_date(val: Any) -> Optional[date]:
         """
         Разбирает дату из ячейки Excel.
-        Форматы: "31.08.2026", "31.08.26", datetime, date, float (serial).
+        Форматы: "31.08.2026", "31.08.26", "Понедельник 31.08.2026", datetime, date, float (serial).
         """
         if val is None:
             return None
@@ -629,6 +689,18 @@ class ExcelService:
             except Exception:
                 return None
         s = str(val).strip()
+
+        # Поиск даты внутри строки (например: "Понедельник 31.08.2026")
+        match = re.search(r"(\d{1,2})[./](\d{1,2})[./](\d{2,4})", s)
+        if match:
+            day_val, month_val, year_val = int(match.group(1)), int(match.group(2)), int(match.group(3))
+            if year_val < 100:
+                year_val += 2000
+            try:
+                return date(year_val, month_val, day_val)
+            except ValueError:
+                pass
+
         for fmt in ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d"):
             try:
                 return datetime.strptime(s, fmt).date()

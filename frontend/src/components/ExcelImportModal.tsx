@@ -21,6 +21,7 @@ export interface ExcelImportModalProps {
   isOpen: boolean
   onClose: () => void
   onSuccess: () => void
+  onJumpToDate?: (targetDate: Date) => void
 }
 
 interface QueuedFile {
@@ -35,6 +36,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  onJumpToDate,
 }) => {
   const [files, setFiles] = useState<QueuedFile[]>([])
   const [isDragging, setIsDragging] = useState(false)
@@ -43,7 +45,22 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const [progressPercent, setProgressPercent] = useState<number>(0)
   const [showErrorDetails, setShowErrorDetails] = useState(false)
   const [isFinished, setIsFinished] = useState(false)
+  const [scheduleVariants, setScheduleVariants] = useState<Array<{ sh_var_id: number; sh_var_name: string }>>([])
+  const [selectedVariantId, setSelectedVariantId] = useState<number | ''>('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  React.useEffect(() => {
+    if (isOpen) {
+      axios
+        .get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants')
+        .then((res) => {
+          if (Array.isArray(res.data)) {
+            setScheduleVariants(res.data)
+          }
+        })
+        .catch(() => {})
+    }
+  }, [isOpen])
 
   if (!isOpen) return null
 
@@ -127,7 +144,10 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
       formData.append('file', currentItem.file)
 
       try {
-        const response = await axios.post<ExcelImportResponse>('/api/v1/excel/import', formData, {
+        const importUrl = selectedVariantId
+          ? `/api/v1/excel/import?sh_var_id=${selectedVariantId}`
+          : '/api/v1/excel/import'
+        const response = await axios.post<ExcelImportResponse>(importUrl, formData, {
           headers: { 'Content-Type': 'multipart/form-data' },
         })
 
@@ -194,6 +214,10 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const allErrors = files.flatMap((f) =>
     (f.result?.errors || []).map((err) => ({ file: f.file.name, ...err }))
   )
+  const allDetectedDates = Array.from(
+    new Set(files.flatMap((f) => f.result?.detected_dates || []))
+  )
+  const targetVariantName = files.find((f) => f.result?.target_variant_name)?.result?.target_variant_name
 
   const hasIssues =
     totalFailed > 0 ||
@@ -285,6 +309,33 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Кнопка перехода к расписанию по датам импортированного файла */}
+              {allDetectedDates.length > 0 && onJumpToDate && (
+                <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-sky-900 dark:text-sky-200 truncate">
+                      {targetVariantName ? `Вариант: ${targetVariantName}` : 'Даты занятий в файле'}
+                    </div>
+                    <div className="text-[11px] text-sky-700 dark:text-sky-300 font-mono mt-0.5">
+                      Период: {allDetectedDates[0]} — {allDetectedDates[allDetectedDates.length - 1]} ({allDetectedDates.length} дат)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parts = allDetectedDates[0].split('-')
+                      if (parts.length === 3) {
+                        onJumpToDate(new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])))
+                      }
+                      handleFinishAndClose()
+                    }}
+                    className="shrink-0 px-3.5 py-1.5 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white rounded-lg transition shadow-sm"
+                  >
+                    Перейти к расписанию
+                  </button>
+                </div>
+              )}
 
               {/* Детализированный аккордеон с ненайденными сущностями / ошибками */}
               {hasIssues && (
@@ -409,6 +460,27 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         ) : (
           /* 2. СОСТОЯНИЕ ВЫБОРА ИЛИ ОБРАБОТКИ ФАЙЛОВ */
           <div className="space-y-4">
+            {/* Выбор целевого варианта расписания */}
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="text-xs">
+                <div className="font-semibold text-slate-700 dark:text-slate-300">Целевой вариант расписания:</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Куда записывать импортируемые пары</div>
+              </div>
+              <select
+                value={selectedVariantId}
+                onChange={(e) => setSelectedVariantId(e.target.value ? Number(e.target.value) : '')}
+                disabled={isProcessing}
+                className="text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-slate-900 dark:text-white max-w-[280px] truncate"
+              >
+                <option value="">Автоматически по датам в файле</option>
+                {scheduleVariants.map((v) => (
+                  <option key={v.sh_var_id} value={v.sh_var_id}>
+                    {v.sh_var_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Drag & Drop зона */}
             <div
               onDragOver={handleDragOver}

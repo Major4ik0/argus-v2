@@ -143,3 +143,18 @@ async def get_study_year(
         "study_year_id": s_year_id,
         "study_year_start": year_info["academic_year_start"].strftime("%Y-%m-%d")
     }
+
+
+@router.get("/variants", summary="Список вариантов расписания")
+async def get_schedule_variants(
+    s_year_id: Optional[int] = Query(None, description="ID учебного года"),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    sql = """
+        SELECT sh_var_id, sh_var_name, s_year_id, sh_var_comments
+        FROM public.nnz_schedule_variants
+        WHERE ($1::integer IS NULL OR s_year_id = $1)
+        ORDER BY sh_var_id DESC;
+    """
+    rows = await conn.fetch(sql, s_year_id)
+    return [dict(r) for r in rows]

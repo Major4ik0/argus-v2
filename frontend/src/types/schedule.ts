@@ -329,6 +329,8 @@ export interface ExcelImportResponse {
   stats?: ExcelImportStats
   errors: ExcelRowError[]
   created_ids: number[]
+  detected_dates?: string[]
+  target_variant_name?: string
 }
 
 export interface UnifiedKioskConfig {
@@ -345,6 +347,7 @@ export interface UnifiedKioskConfig {
   night_mode_enabled: boolean
   night_mode_start: string
   night_mode_end: string
+  active_schedule_variant_id?: number | null
   // Алиасы
   recognition_threshold?: number
   similarity_threshold?: number

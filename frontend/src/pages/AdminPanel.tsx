@@ -199,6 +199,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [importReport, setImportReport] = useState<any | null>(null)
   const [faculties, setFaculties] = useState<Array<{ idfaculty: number; name: string; shortname?: string; color_hex?: string }>>([])
   const [savingFacultyId, setSavingFacultyId] = useState<number | null>(null)
+  const [scheduleVariants, setScheduleVariants] = useState<Array<{ sh_var_id: number; sh_var_name: string }>>([])
+  const [selectedImportVariantId, setSelectedImportVariantId] = useState<number | ''>('')
 
   // =========================================================================
   // СОСТОЯНИЕ ДЛЯ ВКЛАДКИ «ТАБЛИЦЫ ДАННЫХ» (CRUD)
@@ -308,6 +310,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     loadMonitoringAndStats()
     loadTeachersList()
     loadFacultiesList()
+    loadScheduleVariants()
     loadSecurityData()
     loadDbTablesList()
     loadSourceConfig()
@@ -441,6 +444,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setFaculties(data || [])
     } catch (err) {
       console.error('Ошибка палитры факультетов:', err)
+    }
+  }
+
+  const loadScheduleVariants = async () => {
+    try {
+      const res = await axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants')
+      setScheduleVariants(res.data || [])
+    } catch (err) {
+      console.error('Ошибка загрузки вариантов расписания:', err)
     }
   }
 
@@ -958,8 +970,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setImportingExcel(true)
     setImportReport(null)
     try {
-      const res = await importExcelSchedule(selectedFile, undefined, undefined, isDryRun)
+      const targetVar = selectedImportVariantId ? Number(selectedImportVariantId) : undefined
+      const res = await importExcelSchedule(selectedFile, targetVar, undefined, isDryRun)
       setImportReport(res)
+      loadScheduleVariants()
     } catch (err: any) {
       setImportReport({
         success: false,
@@ -1360,6 +1374,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <span>30 сек (медленно)</span>
                     </div>
                   </div>
+                </div>
+              </div>
+
+              {/* Карточка: Выбор варианта расписания для табло */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Вариант расписания для табло</h3>
+                  <p className="text-xs text-slate-500">
+                    Управление тем, какое расписание отображается на главном информационном табло
+                  </p>
+                </div>
+                <div className="max-w-md">
+                  <select
+                    value={config.active_schedule_variant_id ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value ? Number(e.target.value) : null
+                      setConfig({ ...config, active_schedule_variant_id: val })
+                      handleSaveConfig({ active_schedule_variant_id: val })
+                    }}
+                    className="w-full text-xs rounded-lg border border-slate-300 bg-white p-2.5 text-slate-800 focus:ring-2 focus:ring-blue-500 font-medium"
+                  >
+                    <option value="">Автоматически (по текущей дате недели / последнее расписание)</option>
+                    {scheduleVariants.map((v) => (
+                      <option key={v.sh_var_id} value={v.sh_var_id}>
+                        #{v.sh_var_id} {v.sh_var_name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -2200,6 +2242,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h3 className="font-bold text-slate-900 text-sm">Импорт расписания из Excel (.xlsx / .xls)</h3>
                   <p className="text-xs text-slate-500">
                     Автоматический парсинг матричной сетки расписания кафедры и синхронизация с базой данных
+                  </p>
+                </div>
+
+                {/* Выбор целевого варианта расписания */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Целевой вариант расписания / учебная неделя:
+                  </label>
+                  <select
+                    value={selectedImportVariantId}
+                    onChange={(e) => setSelectedImportVariantId(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full text-xs rounded-lg border border-slate-300 bg-white p-2.5 text-slate-800 focus:ring-2 focus:ring-blue-500 font-medium"
+                  >
+                    <option value="">Автоматически (по датам внутри файла Excel)</option>
+                    {scheduleVariants.map((v) => (
+                      <option key={v.sh_var_id} value={v.sh_var_id}>
+                        #{v.sh_var_id} {v.sh_var_name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-500">
+                    Если в Excel-файле указаны только дни недели без календарных дат, выберите нужную неделю вручную.
                   </p>
                 </div>
 

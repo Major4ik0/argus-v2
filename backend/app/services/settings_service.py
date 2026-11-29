@@ -25,6 +25,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "night_mode_enabled": False,
     "night_mode_start": "21:00",
     "night_mode_end": "07:30",
+    "active_schedule_variant_id": None,
     # Обратная совместимость и алиасы
     "recognition_threshold": 0.45,
     "similarity_threshold": 0.45,
@@ -51,6 +52,7 @@ class UnifiedConfigSchema(BaseModel):
     night_mode_enabled: bool = Field(default=False, description="Ночной режим / энергосбережение")
     night_mode_start: str = Field(default="21:00", description="Время отключения экрана (HH:MM)")
     night_mode_end: str = Field(default="07:30", description="Время включения экрана (HH:MM)")
+    active_schedule_variant_id: Optional[int] = Field(default=None, description="Фиксированный вариант расписания для табло (None - авто)")
 
     # Алиасы для обратной совместимости
     recognition_threshold: Optional[float] = None

@@ -85,6 +85,12 @@ async def import_excel_schedule(
         result.imported_count, result.updated_count,
         result.skipped_count, result.failed_count,
     )
+    if result.success and (result.imported_count > 0 or result.updated_count > 0):
+        try:
+            from ...services.camera import camera_service
+            camera_service.ws_manager.broadcast_from_thread({"event": "SCHEDULE_UPDATED"})
+        except Exception:
+            pass
     return result
 
 

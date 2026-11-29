@@ -20,6 +20,14 @@ from ...repositories.schedule import ScheduleRepository
 router = APIRouter()
 
 
+def _notify_schedule_change():
+    try:
+        from ...services.camera import camera_service
+        camera_service.ws_manager.broadcast_from_thread({"event": "SCHEDULE_UPDATED"})
+    except Exception:
+        pass
+
+
 # 1. Месячный календарь (статический маршрут)
 @router.get("/calendar", summary="Календарная сетка расписания за месяц для выбранных преподавателей")
 async def get_calendar_schedule(
@@ -101,6 +109,7 @@ async def create_schedule_item(
     repo = ScheduleRepository(conn)
     new_id = await repo.create(payload.model_dump())
     item = await repo.get_by_id(new_id)
+    _notify_schedule_change()
     return item
 
 
@@ -117,6 +126,7 @@ async def update_schedule_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись расписания #{sheid} не найдена или не обновлена"
         )
+    _notify_schedule_change()
     return await repo.get_by_id(sheid)
 
 
@@ -133,6 +143,7 @@ async def move_schedule_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Не удалось переместить запись #{sheid}"
         )
+    _notify_schedule_change()
     return await repo.get_by_id(sheid)
 
 
@@ -148,6 +159,7 @@ async def delete_schedule_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись расписания #{sheid} не найдена"
         )
+    _notify_schedule_change()
     return None
 
 
@@ -281,6 +293,7 @@ async def move_event_compat(
             target_date=target_date_obj,
             target_period=payload.target_period_id,
         )
+        _notify_schedule_change()
         return {"success": True, "message": "Пара успешно перемещена", "result": result}
     except ValueError as e:
         msg = str(e)
@@ -301,6 +314,7 @@ async def delete_event_compat(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Занятие #{event_id} не найдено"
         )
+    _notify_schedule_change()
     return {"success": True, "message": f"Занятие #{event_id} удалено"}
 
 
@@ -324,6 +338,7 @@ class CreateEventRequest(BaseModel):
     rid: Optional[List[int]] = None
     groups: Optional[List[int]] = None
     gid: Optional[int] = None
+    sh_var_id: Optional[int] = None
 
 
 async def get_period_lid(conn: asyncpg.Connection, s_year_id: Optional[int], pair_index: int) -> int:
@@ -389,7 +404,9 @@ async def create_event_compat(
             "SELECT school_year FROM public.studyyears ORDER BY school_year DESC LIMIT 1;"
         ) or 35
 
-    sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
+    sh_var_id = payload.sh_var_id
+    if not sh_var_id:
+        sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
     if not sh_var_id:
         sh_var_id = await repo.get_default_variant(study_year_id)
 
@@ -558,6 +575,7 @@ async def create_event_compat(
         lesson_num
     )
 
+    _notify_schedule_change()
     return {"success": True, "schedule_id": new_sheid, "sheid": new_sheid}
 
 
@@ -580,7 +598,9 @@ async def update_event_compat(
             "SELECT school_year FROM public.studyyears ORDER BY school_year DESC LIMIT 1;"
         ) or 35
 
-    sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
+    sh_var_id = payload.sh_var_id
+    if not sh_var_id:
+        sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
     if not sh_var_id:
         sh_var_id = await repo.get_default_variant(study_year_id)
 
@@ -759,4 +779,5 @@ async def update_event_compat(
     if res != "UPDATE 1":
         raise HTTPException(status_code=404, detail=f"Занятие #{event_id} не найдено")
 
+    _notify_schedule_change()
     return {"success": True, "sheid": event_id}

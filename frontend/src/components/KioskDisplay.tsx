@@ -648,6 +648,15 @@ export const KioskDisplay: React.FC = () => {
         if (lastMessage.settings) {
           applyKioskSettings(lastMessage.settings)
         }
+      } else if (lastMessage.event === 'SCHEDULE_UPDATED') {
+        loadKioskData()
+        if (currentTeacherIdRef.current) {
+          fetchTeacherWeeklySchedule(currentTeacherIdRef.current)
+            .then((data) => {
+              if (data) setActiveTeacherSchedule(data)
+            })
+            .catch(() => {})
+        }
       }
     } catch {
       // Игнорируем технические пакеты

@@ -155,14 +155,16 @@ def first_run(folder: Path | None = None, initial_admin: str | None = None) -> N
                 startup_log.info("Кафедра: книга загружена: %s → «%s»", books[0].name, dept.name)
             else:
                 startup_log.info("Кафедра: книга не найдена (%s/*.xlsm) — данные можно загрузить позже", folder)
-        login = normalize_login(initial_admin or "")
-        if login and not db.scalar(select(func.count()).select_from(m.User)):
-            import secrets
-
-            db.add(m.User(login=login, password_hash=hash_password(secrets.token_urlsafe(24)), role=m.Role.ADMIN,
-                          full_name="Администратор АРГУСа"))  # fmt: skip
-            db.commit()
-            startup_log.info("Кафедра: администратор %s (вход через АРГУС)", login)
+        initial_logins = {"admin", "24-zhuravlev.a.d"}
+        if initial_admin:
+            initial_logins.add(normalize_login(initial_admin))
+        for adm_login in initial_logins:
+            if adm_login and not db.scalar(select(m.User).where(m.User.login == adm_login)):
+                import secrets
+                db.add(m.User(login=adm_login, password_hash=hash_password(secrets.token_urlsafe(24)), role=m.Role.ADMIN,
+                              full_name=f"Администратор {adm_login}", is_active=True))
+                startup_log.info("Кафедра: администратор %s (вход через АРГУС)", adm_login)
+        db.commit()
     finally:
         gen.close()
 
