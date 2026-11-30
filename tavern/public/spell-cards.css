@@ -1,0 +1,18 @@
+/* One HS spell frame with independent art and live, localised card values. */
+.hs-card.spell-hs{container-type:inline-size}
+.spell-hs>.full-card-image{z-index:2;pointer-events:none}
+.spell-art-window{position:absolute;left:14.5%;top:14.5%;width:67.5%;height:35.8%;overflow:hidden;z-index:0;background:#453a50}
+.spell-art-window img{width:100%;height:100%;object-fit:cover;object-position:center;pointer-events:none}
+.spell-hs .spell-live-title{position:absolute;z-index:3;left:15.5%;top:48.3%;width:67.5%;height:7.6%;display:flex;align-items:center;justify-content:center;padding:0 2%;color:#fff9e9;font:700 clamp(6px,6.5cqw,25px)/1 Georgia,serif;text-align:center;text-wrap:balance;text-shadow:-1px -1px #23180e,1px -1px #23180e,-1px 1px #23180e,2px 2px #23180e;overflow:hidden;pointer-events:none}
+.spell-hs.card .card-description{z-index:3;left:16%;top:61.1%;width:66.5%;height:21.5%;padding:2% 2.5%;border-radius:4%;background:radial-gradient(ellipse at 45% 30%,#d5c9b3,#b7a68a);box-shadow:inset 0 0 8px #60472f60;color:#201b15;font:600 clamp(6px,6.2cqw,23px)/1.13 Georgia,serif;text-wrap:pretty}
+.spell-hs .spell-category{position:absolute;left:25%;top:83.1%;width:50%;height:5.5%;display:flex;align-items:center;justify-content:center;z-index:3;border:1px ridge #d8c08e;border-radius:25% 25% 5% 5%;background:linear-gradient(#988569,#635745);color:#fff3d1;text-shadow:1px 1px #21170d;font:700 clamp(5px,4.8cqw,18px)/1 Georgia,serif;pointer-events:none;white-space:nowrap}
+.spell-hs .hs-tier{z-index:4}
+.spell-hs .spell-cost{z-index:4;font-size:clamp(8px,13cqw,48px);line-height:1;border-width:2px}
+.spell-hs.spell-no-tier .hs-tier,.spell-hs.spell-no-cost .spell-cost{display:none}
+.spell-hs.spell-cost-chronum .spell-cost{border-radius:25%;background:radial-gradient(circle at 35% 25%,#dbeaff,#9077c9 56%,#433763);border-color:#d9ceff}
+.spell-hs>.token-name{display:none}
+.spell-hs .purchase-label{z-index:5}
+.spell-hs .dormant{z-index:6}
+.hand-dock .spell-hs .card-description{font-size:6.2cqw}
+#card-preview .spell-hs .card-description,.inspect-card .spell-hs .card-description{font-size:6.2cqw}
+#card-preview .spell-hs .spell-cost,.inspect-card .spell-hs .spell-cost{font-size:13cqw}

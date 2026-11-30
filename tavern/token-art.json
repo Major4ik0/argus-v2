@@ -1,0 +1,82 @@
+{
+  "updated": "2026-10-16",
+  "provider": "Blizzard Entertainment",
+  "api": "https://hearthstone.blizzard.com/ru-ru/api/cards",
+  "notes": [
+    "Изображения сохранены локально из официального каталога. Исходные напечатанные значения могут отличаться от локальных правил; характеристики, свойства и описание поверх карты берутся из движка.",
+    "Обычные карты — на русском языке. Золотое Слияние в доступном каталоге использует английское изображение; название и текст перекрываются русскими игровыми данными.",
+    "Для золотой рыбы и золотого жука используется обычная иллюстрация с золотым оформлением интерфейса."
+  ],
+  "tokens": {
+    "fish-nzoth": {
+      "name": "Рыба Н’Зота",
+      "officialId": 67213,
+      "source": "https://hearthstone.blizzard.com/ru-ru/battlegrounds/67213/",
+      "art": {
+        "image": "assets/tokens/fish-nzoth.png",
+        "tokenArt": "fish-nzoth"
+      }
+    },
+    "amalgam": {
+      "name": "Слияние",
+      "officialId": 59202,
+      "source": "https://hearthstone.blizzard.com/ru-ru/battlegrounds/59202/",
+      "art": {
+        "image": "assets/tokens/amalgam.png",
+        "tokenArt": "amalgam",
+        "goldenImage": "assets/tokens/amalgam-gold.png"
+      }
+    },
+    "beetle": {
+      "name": "Жук",
+      "officialId": 110402,
+      "source": "https://hearthstone.blizzard.com/ru-ru/battlegrounds/110402/",
+      "art": {
+        "image": "assets/tokens/beetle.png",
+        "tokenArt": "beetle"
+      }
+    }
+  },
+  "files": [
+    {
+      "key": "fish-nzoth",
+      "id": 67213,
+      "name": "Рыба Н'Зота",
+      "variant": "normal",
+      "file": "public/assets/tokens/fish-nzoth.png",
+      "url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/a94813f4868b7cb3623b0f866c33083964bcc1ff1c8c5e34762f94ae426423d3.png",
+      "bytes": 83517,
+      "sha256": "a94813f4868b7cb3623b0f866c33083964bcc1ff1c8c5e34762f94ae426423d3"
+    },
+    {
+      "key": "amalgam",
+      "id": 59202,
+      "name": "Слияние",
+      "variant": "normal",
+      "file": "public/assets/tokens/amalgam.png",
+      "url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/46624562503430f92b83598a67bcc1341eeb67eaf8a0e7c5a0a54eac751a523a.png",
+      "bytes": 85225,
+      "sha256": "46624562503430f92b83598a67bcc1341eeb67eaf8a0e7c5a0a54eac751a523a"
+    },
+    {
+      "key": "amalgam",
+      "id": 59202,
+      "name": "Слияние",
+      "variant": "gold",
+      "file": "public/assets/tokens/amalgam-gold.png",
+      "url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/33d821b9766bc8e7b36edf00bc1e3f6553ad70d792e38b714a442ad99074e2a1.png",
+      "bytes": 93722,
+      "sha256": "33d821b9766bc8e7b36edf00bc1e3f6553ad70d792e38b714a442ad99074e2a1"
+    },
+    {
+      "key": "beetle",
+      "id": 110402,
+      "name": "Жук",
+      "variant": "normal",
+      "file": "public/assets/tokens/beetle.png",
+      "url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/3f0aed70884107e844c0e95e86864acb1c204b30dea1eacbc4990fb8d836caa3.png",
+      "bytes": 80140,
+      "sha256": "3f0aed70884107e844c0e95e86864acb1c204b30dea1eacbc4990fb8d836caa3"
+    }
+  ]
+}

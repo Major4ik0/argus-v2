@@ -1,0 +1,62 @@
+/* The dock repeats the arena's grid, leaving both sidebars accessible. */
+.hand-dock{
+  position:fixed;left:0;right:0;bottom:0;z-index:12;
+  display:grid;grid-template-columns:164px minmax(0,1fr) 220px;gap:16px;
+  max-width:1600px;margin:0 auto;padding:0 min(2vw,32px);pointer-events:none;
+}
+.hand-dock>.hand-panel{
+  --hand-card-width:170px;grid-column:2;min-width:0;min-height:0;
+  padding:7px 12px 0;border:1px solid #bb955c80;border-bottom:0;
+  border-radius:24px 24px 0 0;background:linear-gradient(#3f2816e8,#1f140ff5);
+  box-shadow:0 -8px 28px #0005,inset 0 1px #ffe1a02b;pointer-events:auto;
+}
+.hand-dock .row-heading{margin:0;padding:0 5px 5px;min-height:23px;font-size:11px}
+.hand-dock .row-heading .right-note{font-size:10px}
+.hand-dock .hand-fan{
+  display:grid;grid-template-columns:repeat(var(--hand-count),minmax(0,1fr));
+  width:100%;max-width:calc(var(--hand-count) * 142px);height:210px;
+  min-height:0;margin:0 auto;padding:0 calc(var(--hand-card-width) / 2);
+  overflow:visible;gap:0;align-items:stretch;
+}
+.hand-card-slot{position:relative;min-width:0;pointer-events:none;z-index:var(--hand-order)}
+.hand-card-slot>.hs-card.card{
+  position:absolute;left:50%;bottom:24px;width:var(--hand-card-width);
+  min-width:0;max-width:none;height:auto!important;margin:0;
+  transform:translateX(-50%) translateY(var(--hand-rise)) rotate(var(--hand-angle)) scale(.8);
+  transform-origin:50% 100%;pointer-events:auto;
+  transition:transform .16s ease,filter .16s ease;
+}
+.hand-card-slot:is(:hover,:focus-within){z-index:30}
+.hand-card-slot:is(:hover,:focus-within)>.hs-card.card{
+  transform:translateX(-50%) translateY(-18px) rotate(0deg) scale(1.3);
+  filter:brightness(1.08) drop-shadow(0 8px 16px #000b);
+}
+.hand-card-slot>.hs-card:focus-visible{outline:2px solid #ffe4a0;outline-offset:-7px}
+.hand-dock .hand-empty{display:grid;place-items:center;min-height:80px;padding:12px}
+.hand-dock .empty-hand{min-height:0;margin:0;padding:10px 16px;text-align:center;max-width:440px}
+.recruit-layout{padding-bottom:245px!important}
+/* Let the pointer reach creatures underneath while playing a card. */
+body[data-card-drag-from="hand"] .hand-dock *{pointer-events:none!important}
+body[data-card-drag-from="hand"] .hand-dock .hand-panel{opacity:.3}
+.hand-dock .hand-panel.drop-allowed{box-shadow:0 -5px 24px #e4b95155,inset 0 0 24px #e4b95122}
+.hand-dock .hand-panel.drag-over{background:linear-gradient(#6d4a23f5,#332113f5)}
+@media(max-width:1050px){
+  .hand-dock{grid-template-columns:minmax(0,1fr) 208px;gap:12px}
+  .hand-dock>.hand-panel{grid-column:1}
+}
+@media(max-width:700px){
+  .hand-dock{display:block;padding:0 8px}
+  .hand-dock>.hand-panel{--hand-card-width:142px;padding-inline:6px;border-radius:18px 18px 0 0}
+  .hand-dock .hand-fan{height:178px;padding-inline:calc(var(--hand-card-width) / 2);max-width:calc(var(--hand-count) * 120px)}
+  .hand-card-slot>.hs-card.card{bottom:20px;transform:translateX(-50%) translateY(var(--hand-rise)) rotate(var(--hand-angle)) scale(.85)}
+  .hand-card-slot:is(:hover,:focus-within)>.hs-card.card{transform:translateX(-50%) translateY(-14px) rotate(0deg) scale(1.25)}
+  .hand-dock .row-heading .right-note{display:none}
+  .recruit-layout{padding-bottom:215px!important}
+}
+/* Touch users retain a scrollable row and can inspect cards with a long press. */
+@media(hover:none){
+  .hand-dock .hand-fan{display:flex;justify-content:flex-start;padding:0 8px;overflow-x:auto;overflow-y:hidden;height:205px;scrollbar-width:thin}
+  .hand-card-slot{flex:0 0 142px;height:200px;pointer-events:auto}
+  .hand-card-slot>.hs-card.card,.hand-card-slot:is(:hover,:focus-within)>.hs-card.card{bottom:0;transform:translateX(-50%);width:142px}
+}
+@media(prefers-reduced-motion:reduce){.hand-card-slot>.hs-card.card{transition:none}}

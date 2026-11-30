@@ -1,0 +1,60 @@
+/* Battleground minions use portrait pieces; full cards remain in the hand and preview. */
+.combat-layout{padding-bottom:205px}
+.combat-layout .combat-zone{padding:12px 18px}
+.combat-layout .combat-zone .card-row{
+ min-height:140px;display:flex;align-items:center;justify-content:center;
+ gap:clamp(5px,1.2vw,15px);overflow:visible;padding:10px 3px 14px;
+}
+.combat-layout .combat-zone .hs-card.card{
+ position:relative;flex:0 1 96px;width:calc((100% - 90px)/7);min-width:0;max-width:96px;
+ height:auto!important;aspect-ratio:0.8;padding:0;border:0!important;border-radius:48%;
+ background:none;box-shadow:none;overflow:visible;
+}
+.combat-portrait-window{position:absolute;inset:2px;overflow:hidden;border:4px ridge #bd9966;
+ border-radius:47% 47% 43% 43%;background:#33291f;box-shadow:inset 0 0 12px #0009,0 4px 9px #000a}
+.combat-portrait-window img{position:absolute;width:265%;max-width:none;height:auto;left:-82.5%;top:-32%;pointer-events:none}
+.combat-zone .golden .combat-portrait-window{border-color:#ffe298;box-shadow:0 0 12px #efb843aa}
+.combat-zone .hs-card.card>.full-card-image,.combat-zone .hs-card.card>.card-description,
+.combat-zone .hs-card.card>.token-name,.combat-zone .hs-card.card>.hs-tier{display:none}
+.combat-zone .hs-card.card .live-stat{top:auto;bottom:-2%;width:31%;height:26%;font-size:clamp(15px,2vw,24px);border-width:2px;z-index:6}
+.combat-zone .hs-card.card .live-attack{left:-3%}
+.combat-zone .hs-card.card .live-health{right:-3%}
+.combat-zone .hs-card.card .minion-effect-badges{top:87%;left:24%;right:24%;height:20%;gap:2px;z-index:7}
+.combat-zone .hs-card.card .effect-seal{flex-basis:36%;width:36%}
+.combat-zone .hs-card.card .minion-keyword-status{top:37%;width:24%}
+.combat-zone .hs-card.card .shield-status{top:5%;right:-3%;width:23%}
+.combat-zone .hs-card.card .divine-shield-aura{inset:-7%;border-radius:50%}
+.combat-zone .hs-card.card .taunt-frame{inset:-8%;border-radius:35%}
+.combat-layout .combat-hero{min-height:47px;margin-bottom:4px;padding:3px 10px;max-width:440px}
+.combat-layout .your-combat-hero{margin-top:5px}
+.combat-layout .combat-hero-portrait{width:41px;height:47px}
+.combat-layout .combat-hero-name strong{font-size:16px}
+.combat-layout .combat-hero-name small{font-size:8px}
+.combat-layout .combat-hero-vitals>span{font-size:18px;padding:4px 7px}
+.combat-layout .combat-divider{margin:0;line-height:1;font-size:18px;height:22px}
+.combat-layout .combat-log{min-height:23px;font-size:11px;margin:5px 0}
+.combat-hand-dock{grid-template-columns:201px minmax(0,1fr);gap:23px;padding-inline:3%}
+.combat-hand-dock>.hand-panel{--hand-card-width:132px;background:linear-gradient(#3e2818f0,#19120dfc)}
+.combat-hand-dock .hand-fan{height:163px}
+.combat-hand-dock .hand-card-slot>.hs-card.card{bottom:10px}
+.hand-card-arrived{animation:combat-hand-arrival .35s ease-out}
+@keyframes combat-hand-arrival{from{opacity:.3;translate:0 35px}to{opacity:1;translate:0 0}}
+@media(max-width:850px){
+ .combat-hand-dock{grid-template-columns:minmax(0,1fr);padding-inline:8px}
+ .combat-hand-dock>.hand-panel{grid-column:1}
+ .combat-layout .combat-zone{padding-inline:8px}
+ .combat-layout .combat-zone .card-row{gap:5px}
+}
+@media(max-height:800px){
+ body:has(.combat-layout) .topbar{height:56px;min-height:56px}
+ .combat-layout{padding-top:10px;padding-bottom:175px}
+ .combat-layout .round-bar{padding-block:0 8px}
+ .combat-layout .round-bar h1{font-size:20px}
+ .combat-layout .in-game-tribes{margin-block:4px}
+ .combat-layout .combat-toolbar{margin-block:4px;padding-block:3px}
+ .combat-layout .combat-zone .card-row{min-height:117px;padding-block:6px 10px}
+ .combat-layout .combat-zone .hs-card.card{max-width:80px}
+ .combat-hand-dock>.hand-panel{--hand-card-width:112px}
+ .combat-hand-dock .hand-fan{height:138px}
+}
+@media(prefers-reduced-motion:reduce){.hand-card-arrived{animation:none}}

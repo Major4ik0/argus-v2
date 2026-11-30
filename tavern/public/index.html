@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151913">
+  <title>Янтарная таверна · Поля сражений по LAN</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="hearth.css">
+  <link rel="stylesheet" href="cards.css">
+  <link rel="stylesheet" href="match-features.css">
+  <link rel="stylesheet" href="leaderboard.css">
+  <link rel="stylesheet" href="combat-themes.css">
+  <link rel="stylesheet" href="aberrations.css">
+  <link rel="stylesheet" href="hand.css">
+  <link rel="stylesheet" href="taunt.css">
+  <link rel="stylesheet" href="season.css">
+  <link rel="stylesheet" href="recruit-shop.css">
+  <link rel="stylesheet" href="combat-board.css">
+  <link rel="stylesheet" href="minion-info.css">
+  <link rel="stylesheet" href="spell-cards.css">
+  <link rel="stylesheet" href="hero-ui.css">
+  <script src="heroes.js" defer></script>
+  <script src="spells.js" defer></script>
+  <script src="minion-catalog.js" defer></script>
+  <script src="neutral-minions.js" defer></script>
+  <script src="special-cards.js" defer></script>
+  <script src="match-library.js" defer></script>
+  <script src="aberration-library.js" defer></script>
+  <script src="catalog-expansion.js" defer></script>
+  <script src="catalog-spells.js" defer></script>
+  <script src="season-library.js" defer></script>
+  <script src="hero-content.js" defer></script>
+  <script src="spell-cards.js" defer></script>
+  <script src="season15.js" defer></script>
+  <script src="data.js" defer></script>
+  <script src="minion-info.js" defer></script>
+  <script src="card-effects.js" defer></script>
+  <script src="spell-values.js" defer></script>
+  <script src="combat-playback.js" defer></script>
+  <script src="combat-visuals.js" defer></script>
+  <script src="hero-ui.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Янтарная таверна"><span class="brand-mark">✦</span><span>ЯНТАРНАЯ <b>ТАВЕРНА</b><small>ПОЛЯ СРАЖЕНИЙ</small></span></a>
+    <nav><button class="text-button" id="effects-button">Эффекты</button><button class="text-button" id="leaderboard-button">🏆 Рейтинг</button><button class="text-button" id="collection-button">Альманах карт</button><button class="text-button" id="help-button">Как играть</button><span class="connection"><i id="connection-dot"></i><span id="connection-label">Локальная сеть</span></span></nav>
+  </header>
+  <main id="app"></main>
+  <div id="modal-root"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <footer class="footer"><span>Янтарная таверна <b>0.29.0</b></span><span>Локальная игра · иллюстрации Blizzard</span><button id="network-button" type="button" hidden>Подключение</button><a href="/">Вернуться в АРГУС</a></footer>
+</body>
+</html>
+
+
+

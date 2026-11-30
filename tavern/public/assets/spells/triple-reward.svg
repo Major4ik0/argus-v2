@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="404" height="558" viewBox="0 0 404 558">
+ <defs>
+  <linearGradient id="gold" x2="1" y2="1"><stop stop-color="#fff2ac"/><stop offset=".4" stop-color="#bc8d38"/><stop offset=".65" stop-color="#f5d476"/><stop offset="1" stop-color="#715027"/></linearGradient>
+  <radialGradient id="art"><stop stop-color="#ffe18a"/><stop offset=".48" stop-color="#976132"/><stop offset="1" stop-color="#292034"/></radialGradient>
+  <linearGradient id="paper" y2="1" x2="0"><stop stop-color="#f4e4bd"/><stop offset="1" stop-color="#bda67e"/></linearGradient>
+  <g id="card"><rect x="-43" y="-66" width="86" height="132" rx="9" fill="#43304d" stroke="url(#gold)" stroke-width="7"/><path d="m0-38 30 38L0 38-30 0Z" fill="#934b9c" stroke="#e6b65a" stroke-width="3"/><path d="m0-23 5 16 17 1-14 10 5 17L0 10l-13 11 5-17-14-10 17-1Z" fill="#ffe799"/></g>
+ </defs>
+ <path d="M73 48Q202 5 331 48L365 112 359 476 324 516H77L44 476 39 112Z" fill="#372d27" stroke="#201b17" stroke-width="9"/>
+ <path d="M79 54Q202 16 324 54L352 115 348 474 320 503H83L56 474 51 115Z" fill="url(#paper)" stroke="url(#gold)" stroke-width="12"/>
+ <ellipse cx="202" cy="186" rx="139" ry="145" fill="url(#art)" stroke="url(#gold)" stroke-width="12"/>
+ <g opacity=".38" stroke="#ffe69b" stroke-width="4"><path d="m202 186-99-99m99 99 96-99m-96 99V43m0 143-132 30m132-30 130 30"/></g>
+ <use href="#card" transform="translate(142 191) rotate(-22)"/>
+ <use href="#card" transform="translate(264 191) rotate(22)"/>
+ <use href="#card" transform="translate(202 177)"/>
+ <path d="m47 284 310-8-12 53-287 10Z" fill="#82603a" stroke="url(#gold)" stroke-width="6"/>
+ <text x="202" y="316" text-anchor="middle" font-family="Georgia,serif" font-weight="bold" font-size="22" fill="#fff0ca" stroke="#3c2c22" stroke-width=".5">Награда за триплет</text>
+ <path d="M81 343H326V469H81Z" fill="url(#paper)" stroke="#a4885c" stroke-width="3"/>
+ <path d="m178 482 24-13 24 13-24 13Z" fill="url(#gold)"/>
+</svg>

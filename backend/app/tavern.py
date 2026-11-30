@@ -1,0 +1,189 @@
+import asyncio
+import hashlib
+import hmac
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+import secrets
+import shutil
+import time
+from urllib.parse import quote
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import RedirectResponse, Response, StreamingResponse
+
+from .api.v1.admin import ARGUS_SESSION_COOKIE, is_user_admin, resolve_argus_token
+
+router = APIRouter(prefix="/tavern", include_in_schema=False)
+GRANT_COOKIE = "argus_tavern"
+GRANT_SECONDS = 12 * 60 * 60
+ENTRY_PHRASE = b"Hearstone top 123"
+GRANT_KEY = secrets.token_bytes(32)
+GAME_PORT = 3210
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def tavern_lifespan(app):
+    node = shutil.which("node")
+    project = Path(__file__).resolve().parents[2]
+    game = project / "tavern"
+    app.state.tavern = None
+    if not node or not (game / "server.js").is_file():
+        yield
+        return
+
+    default_data = Path(__file__).resolve().parents[1] / "data" / "tavern"
+    data = Path(os.environ.get("ARGUS_TAVERN_DATA_DIR", default_data)).resolve()
+    proxy_key = secrets.token_hex(32)
+    try:
+        process = await asyncio.create_subprocess_exec(
+            node, "server.js", cwd=game,
+            env={
+                **os.environ,
+                "PORT": str(GAME_PORT),
+                "TAVERN_PROFILE_DIR": str(data / "profile"),
+                "TAVERN_DATA_DIR": str(data / "leaderboard"),
+                "TAVERN_OPEN_BROWSER": "0",
+                "TAVERN_ARGUS_PROXY_KEY": proxy_key,
+            },
+        )
+    except OSError:
+        logger.exception("Не удалось запустить сервер таверны")
+        yield
+        return
+    try:
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{GAME_PORT}",
+            headers={"X-Tavern-Proxy-Key": proxy_key},
+            timeout=httpx.Timeout(25),
+            trust_env=False,
+        ) as client:
+            app.state.tavern = client
+            yield
+    finally:
+        app.state.tavern = None
+        if process.returncode is None:
+            try:
+                process.terminate()
+                await asyncio.wait_for(process.wait(), timeout=3)
+            except ProcessLookupError:
+                pass
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+
+
+class Activation(BaseModel):
+    phrase: str = Field(max_length=64)
+
+
+def _admin_session(request: Request) -> str:
+    token = request.cookies.get(ARGUS_SESSION_COOKIE)
+    username = resolve_argus_token(token)
+    if not token or not username or not is_user_admin(username):
+        raise HTTPException(404)
+    return token
+
+
+def _signature(token: str, expires: str) -> str:
+    return hmac.new(GRANT_KEY, f"{expires}:{token}".encode(), hashlib.sha256).hexdigest()
+
+
+def _access(request: Request) -> None:
+    token = _admin_session(request)
+    expires, _, signature = request.cookies.get(GRANT_COOKIE, "").partition(".")
+    if not (
+        expires.isascii() and expires.isdecimal() and len(expires) <= 12
+        and int(expires) > time.time()
+        and hmac.compare_digest(_signature(token, expires).encode(), signature.encode())
+    ):
+        raise HTTPException(404)
+
+
+def _check_post(request: Request) -> None:
+    if request.headers.get("sec-fetch-site") not in (None, "same-origin"):
+        raise HTTPException(403)
+    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
+        raise HTTPException(415)
+
+
+@router.post("/activate", status_code=204)
+def activate(body: Activation, request: Request):
+    token = _admin_session(request)
+    _check_post(request)
+    if not hmac.compare_digest(body.phrase.encode(), ENTRY_PHRASE):
+        raise HTTPException(404)
+    if not getattr(request.app.state, "tavern", None):
+        raise HTTPException(503)
+    expires = str(int(time.time()) + GRANT_SECONDS)
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.set_cookie(
+        GRANT_COOKIE, f"{expires}.{_signature(token, expires)}",
+        max_age=GRANT_SECONDS, path="/tavern", httponly=True,
+        secure=request.url.scheme == "https", samesite="strict",
+    )
+    return response
+
+
+@router.get("")
+def redirect_to_game(request: Request):
+    _access(request)
+    return RedirectResponse("/tavern/", headers={"Cache-Control": "no-store"})
+
+
+@router.api_route("/{resource:path}", methods=["GET", "POST"])
+async def game(request: Request, resource: str):
+    await run_in_threadpool(_access, request)
+    if any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
+        raise HTTPException(404)
+    if resource.startswith("api/folder/"):
+        raise HTTPException(404)
+    body = None
+    headers = {}
+    if request.method == "POST":
+        _check_post(request)
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 8192:
+                raise HTTPException(413)
+        headers["Content-Type"] = "application/json"
+
+    client = getattr(request.app.state, "tavern", None)
+    if client is None:
+        raise HTTPException(503)
+    upstream_path = "/" + quote(resource, safe="/")
+    if resource == "api/events" and request.url.query:
+        upstream_path += "?" + request.url.query
+    upstream = client.build_request(request.method, upstream_path, headers=headers,
+                                    content=bytes(body) if body is not None else None)
+    try:
+        result = await client.send(upstream, stream=True)
+    except httpx.RequestError as error:
+        raise HTTPException(503) from error
+
+    outgoing = {"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"}
+    for name in ("content-type", "x-accel-buffering"):
+        if name in result.headers:
+            outgoing[name] = result.headers[name]
+
+    async def stream():
+        next_check = time.monotonic() + 10
+        try:
+            async for chunk in result.aiter_bytes():
+                if resource == "api/events" and time.monotonic() >= next_check:
+                    try:
+                        await run_in_threadpool(_access, request)
+                    except HTTPException:
+                        return
+                    next_check = time.monotonic() + 10
+                yield chunk
+        finally:
+            await result.aclose()
+
+    return StreamingResponse(stream(), status_code=result.status_code, headers=outgoing)

@@ -1,0 +1,10 @@
+{
+  "satelliteImproveAttack": 1,
+  "satelliteImproveHealth": 1,
+  "throwerImproveAttack": 1,
+  "throwerImproveHealth": 1,
+  "lobsterImproveAttack": 2,
+  "lobsterImproveHealth": 1,
+  "conflagrationPerElemental": 1,
+  "nagaScalePerThreeSpells": 1
+}

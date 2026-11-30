@@ -1,0 +1,12 @@
+{
+  "name": "amber-tavern-lan",
+  "version": "0.29.0",
+  "private": true,
+  "description": "Локальная игра на восемь игроков",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

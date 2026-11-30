@@ -143,6 +143,7 @@ export function App() {
 
   // Модальные окна
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false)
+  const [tavernUnlocked, setTavernUnlocked] = useState(false)
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false)
   const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false)
@@ -779,6 +780,58 @@ export function App() {
     setCurrentPage('login')
   }
 
+  useEffect(() => {
+    setTavernUnlocked(false)
+    if (currentPage !== 'schedule' || (userRole !== 'admin' && !isSuperAdmin)) return
+
+    const phrase = 'Hearstone top 123'
+    const controller = new AbortController()
+    let typed = ''
+    let lastKey = 0
+    let activating = false
+
+    const activateTavern = (event: KeyboardEvent) => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+          (event.target instanceof HTMLElement &&
+            event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) {
+        typed = ''
+        return
+      }
+      if (event.key === 'Shift') return
+      if (event.key.length !== 1 || activating) {
+        typed = ''
+        return
+      }
+      const now = Date.now()
+      if (now - lastKey > 2500) typed = ''
+      lastKey = now
+      const next = typed + event.key
+      typed = phrase.startsWith(next) ? next : event.key === phrase[0] ? event.key : ''
+      if (typed && event.key === ' ') event.preventDefault()
+      if (typed !== phrase) return
+
+      typed = ''
+      activating = true
+      fetch('/tavern/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phrase }),
+        signal: controller.signal,
+      }).then(response => {
+        if (response.status === 204 && !controller.signal.aborted) {
+          setTavernUnlocked(true)
+          setIsProfileMenuOpen(true)
+        }
+      }).catch(() => {}).finally(() => { activating = false })
+    }
+
+    window.addEventListener('keydown', activateTavern)
+    return () => {
+      window.removeEventListener('keydown', activateTavern)
+      controller.abort()
+    }
+  }, [currentPage, currentUsername, userRole, isSuperAdmin])
+
   if (currentPage === 'login') {
     return <LoginPage onLoginSuccess={handleLoginSuccess} />
   }
@@ -1062,6 +1115,15 @@ export function App() {
                       <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       <span>Административный центр</span>
                     </button>
+                  )}
+
+                  {tavernUnlocked && (isAdmin || isSuperAdmin) && (
+                    <a
+                      href="/tavern/"
+                      className="block w-full px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-xl transition"
+                    >
+                      Янтарная таверна
+                    </a>
                   )}
 
                   {canViewKafedra && (

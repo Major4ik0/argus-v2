@@ -20,6 +20,7 @@ from .api.v1.logs import setup_log_broadcaster
 from .api.v1.admin import resolve_argus_token, get_user_permissions, ARGUS_SESSION_COOKIE
 from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
+from .tavern import router as tavern_router, tavern_lifespan
 
 logger = logging.getLogger("argus.main")
 
@@ -76,7 +77,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Ошибка запуска видеоаналитики киоска: {e}")
 
-    yield
+    async with tavern_lifespan(app):
+        yield
 
     # Действия при остановке
     try:
@@ -113,6 +115,7 @@ app.add_middleware(
 
 # Подключение роутера API v1
 app.include_router(api_router, prefix=settings.API_V1_STR)
+app.include_router(tavern_router)
 
 class KafedraAccessMiddleware:
     """ASGI-прослойка контроля доступа к модулю «Личный состав» (/kafedra) по праву can_view_kafedra."""

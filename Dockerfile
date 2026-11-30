@@ -22,7 +22,9 @@ RUN npm run build
 # -------------------------------------------------------------
 # Этап 2: Финальный образ бэкенда (Python + OpenCV + ONNX)
 # -------------------------------------------------------------
-FROM python:3.11-slim
+FROM node:22-bookworm-slim AS tavern-runtime
+
+FROM python:3.11-slim-bookworm
 WORKDIR /app
 
 # Системные библиотеки для OpenCV
@@ -45,6 +47,8 @@ RUN pip install --no-cache-dir -r kafedra-requirements.txt
 
 # Копирование бэкенда
 COPY backend/ /app/backend/
+COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
+COPY tavern/ /app/tavern/
 
 # Копирование собранного фронтенда в статику бэкенда
 COPY --from=frontend-builder /app/frontend/dist /app/backend/static_dist
