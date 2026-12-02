@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs').promises,path=require('node:path'),crypto=require('node:crypto');
 const {atomicWrite,readJson,seal,open,fingerprint,wait}=require('./folder-runtime');
-const PROTOCOL=1,VERSION='0.29.0',UUID=/^[a-f0-9-]{36}\.json$/i;
+const PROTOCOL=1,VERSION='0.31.0',UUID=/^[a-f0-9-]{36}\.json$/i;
 const tokenHash=token=>crypto.createHash('sha256').update(String(token)).digest('hex');
 const cleanName=name=>{name=String(name||'').trim().replace(/[\x00-\x1f]/g,'').slice(0,20);if(!name)throw new Error('Введите имя игрока.');return name;};
 const codeOf=code=>{code=String(code||'').trim().toUpperCase();if(!/^[A-F0-9]{5}$/.test(code))throw new Error('Введите пятизначный код комнаты.');return code;};

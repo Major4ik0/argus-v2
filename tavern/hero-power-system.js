@@ -30,7 +30,7 @@ exports.create=({H,raw})=>{
   if(p.decisions.some(d=>d.kind==='heroPower'&&d.slotKey===key&&d.purpose===purpose))return;
   const used=new Set([p.hero,...slots(p).flatMap(s=>[s.heroId,s.controller?.heroId]),...(extra.exclude||[])]);
   const bans=purpose==='nguyen'?['fungalmancer-flurgl','edwin-vancleef','cariel-roame']:[];
-  const list=heroes.filter(h=>!h.duosOnly&&!bans.includes(h.id)&&(!h.requiredAnyTribe?.length||h.requiredAnyTribe.some(t=>r.activeTribes.includes(t)))&&!used.has(h.id)&&!(h.effect==='genn'&&(purpose==='extra'||slots(p).length>=2)));
+  const list=heroes.filter(h=>!h.duosOnly&&!bans.includes(h.id)&&(h.effect!=='amberEarlyTimewarp'||r.round===1)&&(!h.requiredAnyTribe?.length||h.requiredAnyTribe.some(t=>r.activeTribes.includes(t)))&&!used.has(h.id)&&!(h.effect==='genn'&&(purpose==='extra'||slots(p).length>=2)));
   const options=H.shuffle(r,list).slice(0,purpose==='nguyen'?2:3).map(h=>({...copy(h),heroId:h.id,uid:'hp'+(++r.seq)}));
   if(options.length)p.decisions.push({kind:'heroPower',purpose,slotKey:key,round:r.round,title:purpose==='nguyen'?'Нгуен: способность на этот ход':purpose==='gennSecond'?'Генн: выберите вторую способность':purpose==='extra'?'Выберите дополнительную способность':'Раскопайте силу героя',...extra,options});
  }
@@ -43,6 +43,7 @@ exports.create=({H,raw})=>{
   if(h.effect==='finley'&&!s.offered){s.offered=true;offers(r,p,'finley',slot.key);}
   if(h.effect==='genn'&&r.round>=4&&!s.offered){s.offered=true;offers(r,p,'gennFirst',slot.key);}
   if(h.effect==='minorTimewarp'&&r.round>=5&&!s.claimed){s.claimed=true;H.timewarp().open(r,p,'lesser','morchie');}
+  if(h.effect==='amberEarlyTimewarp'&&r.round===1&&!s.claimed){s.claimed=true;H.timewarp().open(r,p,'greater','amber-oracle');}
   if(h.effect==='majorTimewarp'&&r.round>=8&&!s.claimed){s.claimed=true;H.timewarp().open(r,p,'greater','murozond');}
  }
  function acquire(r,p,slot,heroId,{temporary=false}={}){

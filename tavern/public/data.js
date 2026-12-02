@@ -32,11 +32,11 @@
   const season15=typeof module!=='undefined'?require('./season15'):root.TAVERN_SEASON15;
   season15.apply({cards,spells,timewarps:season.timewarps,generatedMinions,heroes});
   const heroContent=typeof module!=='undefined'?require('./hero-content'):root.HERO_CONTENT;generatedMinions.push(...heroContent.minions);spells.push(...heroContent.spells);
-  keywords.resilient='?????????';
+  keywords.resilient='Стойкость';
   keywords.stealth='Маскировка';keywords.poisonous='Ядовитость';
   const matchLibrary=typeof module!=='undefined'?require('./match-library'):root.MATCH_LIBRARY;
   const spellCards=typeof module!=='undefined'?require('./spell-cards'):root.TAVERN_SPELL_CARDS;spellCards.enrich(spells);
-  const data = { version: '0.29.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
+  const data = { version: '0.31.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
   if (typeof module !== 'undefined') module.exports = data;
   else root.GAME_DATA = data;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

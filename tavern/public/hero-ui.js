@@ -1,7 +1,7 @@
 (function(root){
  'use strict';
  function create({D,esc}){
-  const image=(src)=>'<img src="'+esc(src)+'" alt="" loading="lazy">';
+  const image=(src)=>src?'<img src="'+esc(src)+'" alt="" loading="lazy">':'<span class="hero-art-symbol" aria-hidden="true">✦</span>';
   const hint=(id,title,text,extra='')=>'<span class="hero-tooltip" role="tooltip" id="'+esc(id)+'"><strong>'+esc(title)+'</strong><span>'+esc(text)+'</span>'+(extra?'<small>'+esc(extra)+'</small>':'')+'</span>';
   function status(p,h,locked){
    if(h.passive)return 'Пассивная способность · действует автоматически';

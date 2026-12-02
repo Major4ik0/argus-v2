@@ -1,4 +1,5 @@
 'use strict';
+const {bonusKeywords}=require('./public/season15');
 const MinionInfo=require('./public/minion-info');
 // Additional Solo cards use the same authority, finite stock and combat hooks.
 exports.create=(H,M)=>{
@@ -17,7 +18,7 @@ exports.create=(H,M)=>{
  function recordCombatBuff(p,u,a,h){const q=adjacentPoet(p,u);if(q){u.poetSavedA=(u.poetSavedA||0)+Math.max(0,a)*q;u.poetSavedH=(u.poetSavedH||0)+Math.max(0,h)*q;}}
  function recordKeyword(p,u,k){if(adjacentPoet(p,u)){u.poetKeywords||=[];if(!u.poetKeywords.includes(k))u.poetKeywords.push(k);}}
  function captureKeywords(p){for(const u of combatViews.get(p)?.()||[])for(const k of u.keywords)recordKeyword(p,u,k);}
- const statSpell=s=>['buff','armyBuff','shopBuff','fortify','stormwind','chowder','pockets','tauntBuff','dragonBuff','bountyBuff','bountyLeft','naturalBlessing','conflagration','sludge','chamber'].includes(s.spellEffect);
+ const statSpell=s=>['buff','armyBuff','shopBuff','fortify','stormwind','chowder','pockets','tauntBuff','dragonBuff','bountyBuff','bountyLeft','naturalBlessing','conflagration','sludge','chamber','elementalInvocation','shieldAttack'].includes(s.spellEffect);
  function randomSpell(r,p,predicate=()=>true){const a=H.spellDefinitions().filter(s=>s.shopEligible!==false&&s.tier<=p.tier&&(!s.requiresTribe||r.activeTribes.includes(s.requiresTribe))&&predicate(s));return a.length?H.makeSpell(r,pick(r,a).id):null;}
  function castRandom(r,p,u,count){for(let i=0;i<count;i++){const s=randomSpell(r,p);if(!s)continue;const target=s.target?[...p.board,...(s.target==='friendly'?p.shop.filter(Boolean):[])].filter(t=>!s.targetTribe||hasTribe(t,s.targetTribe)):[];const chosen=target.includes(u)?u:pick(r,target);if(s.target&&!chosen)continue;H.applySpell(r,p,s.id,chosen?.uid);}}
  function spellDiscover(r,p,count=1){for(let i=0;i<count;i++){const remaining=H.spellDefinitions().filter(s=>s.shopEligible!==false&&s.tier<=p.tier&&(!s.requiresTribe||r.activeTribes.includes(s.requiresTribe))),options=[];while(remaining.length&&options.length<3){const s=pick(r,remaining);remaining.splice(remaining.indexOf(s),1);options.push(H.makeSpell(r,s.id));}if(options.length){p.discoveries.push(options);p.discoveryModes.push({zone:'hand'});}}}
@@ -27,6 +28,7 @@ exports.create=(H,M)=>{
   const scale=(k,a,h)=>{buff(u,a-(u.extraScaled[k+'A']||0),h-(u.extraScaled[k+'H']||0));u.extraScaled[k+'A']=a;u.extraScaled[k+'H']=h;u.passiveScaledA=(u.passiveScaledA||0)+a;u.passiveScaledH=(u.passiveScaledH||0)+h;};
   if(id(u)===132764)scale('gold',P(u,'a',3)*n(u)*(s.goldenPlayed||0),P(u,'h',3)*n(u)*(s.goldenPlayed||0));
   {const count=([126822,126824,126826].includes(id(u))?1:0)+(u.attachments||[]).filter(t=>[126822,126824,126826].includes(t.ruleId)).length;if(count)scale('blueTuner',0,(s.blueTunerH||0)*count);}
+  if(hasTribe(u,'beast'))scale('beastBlessing',s.beastBlessingA||0,s.beastBlessingH||0);
   if(id(u)===95271)scale('gnoll',n(u)*(u.inCombat?(s.combatDeaths||0):0),0);
   if(id(u)===129269){if(u.keywords.includes('shield'))key(u,'taunt');else u.keywords=u.keywords.filter(k=>k!=='taunt');}
   if(id(u)===130711){const a=(P(u,'a',3)+(u.leviathanBonus||0))*n(u);u.ruleText='Когда вы призываете зверя, он получает +'+a+' к атаке, а эта карта навсегда улучшается.';}
@@ -53,7 +55,7 @@ exports.create=(H,M)=>{
    case 120754:spell(r,p,'spell_105271',q);break;
    case 130294:spell(r,p,'spell_130311',q);break;
    case 126669:spell(r,p,'spell_126676',q);break;
-   case 115848:{const count=1+new Set(p.board.flatMap(t=>t.keywords).filter(k=>['taunt','shield','reborn','windfury','venom','cleave','stealth'].includes(k))).size;for(const t of p.board.filter(t=>t!==u))buff(t,P(u,'a',3)*count*q,P(u,'h',2)*count*q);break;}
+   case 115848:{const count=1+new Set(p.board.flatMap(t=>t.keywords).filter(k=>bonusKeywords.includes(k))).size;for(const t of p.board.filter(t=>t!==u))buff(t,P(u,'a',3)*count*q,P(u,'h',2)*count*q);break;}
    case 132630:for(const c of choiceEffects(p,u,args))if(c==='first')p.freeRefreshes+=P(u,'refreshes',3)*q;else spell(r,p,'blood_gem',P(u,'gems',3)*q);break;
    case 132634:for(const c of choiceEffects(p,u,args))if(c==='first')for(let i=0;i<q;i++)give(r,p,randomMinion(r,p,p.tier,'quilboar'));else p.maxGold+=P(u,'maxGold',1)*q;break;
    case 108909:for(const c of choiceEffects(p,u,args))if(c==='first'){buff(target,P(u,'a',1)*q,P(u,'h',1)*q);key(target,'reborn');}else{buff(target,P(u,'altA',4)*q,0);key(target,'windfury');}break;
@@ -72,7 +74,7 @@ exports.create=(H,M)=>{
   for(const t of of(p.board,98713).filter(t=>t!==target)){for(let i=0;i<n(t);i++){buff(t,u.attack,u.health);u.keywords.filter(k=>k!=='magnetic').forEach(k=>key(t,k));t.attachments=(t.attachments||[]).concat(MinionInfo.attachment(u),structuredClone(u.attachments||[]));t.magneticCount=(t.magneticCount||0)+1+(u.magneticCount||0);t.hsScaled||={};t.extraScaled||={};for(const k of ['tunerA','tunerH'])t.hsScaled[k]=(t.hsScaled[k]||0)+(u.hsScaled?.[k]||0);t.extraScaled.blueTunerH=(t.extraScaled.blueTunerH||0)+(u.extraScaled?.blueTunerH||0);}}
   M.sync(p);
  }
- function onBuy(r,p,u){for(const t of of(p.board,126959)){if(t.slabRound===r.round)continue;t.slabRound=r.round;buff(u,P(t,'a',20),P(t,'h',20));buff(u,u.attack*n(t),u.health*n(t));}
+ function onBuy(r,p,u){const state=S(p);if(state.slabRound===r.round){for(const factor of state.slabBuffs){buff(u,20,20);buff(u,u.attack*(factor-1),u.health*(factor-1));}state.slabBuffs=[];}
   for(const t of of(p.board,133453))if(t.prisonArmed){buff(t,u.attack*n(t),u.health*n(t));t.prisonArmed=false;}
  }
  function onDiscover(r,p){for(const u of of(p.board,132925)){const v=(P(u,'a',1)+(S(p).goldenPlayed||0))*n(u);p.board.filter(t=>t!==u&&hasTribe(t,'pirate')).forEach(t=>buff(t,v,v));}}
@@ -88,6 +90,7 @@ exports.create=(H,M)=>{
   for(let i=0;i<count;i++){const s=H.makeSpell(r,spellId);s.expires=r.round;s.sourceUid=u.uid;s.scale=q;if(id(u)===115555)s.level=u.strategyTier||1;if(id(u)===115563)s.a=s.h=(P(u,'a',1)+Math.floor((p.stats.spellsCast||0)/3))*q;if(id(u)===119942)s.a=s.h=P(u,'a',1)*q;give(r,p,s);}
  }
  function onEnd(r,p,only=null){for(const u of only?[only]:[...p.board]){const q=n(u);switch(id(u)){
+  case 99228:u.tichondriusGrowth=(u.tichondriusGrowth||0)+1;break;
   case 126924:{const t=[...p.shop].filter(Boolean).sort((a,b)=>b.health-a.health)[0];if(t){buff(u,t.attack*q,t.health*q);release(r,t);p.shop[p.shop.indexOf(t)]=null;}break;}
   case 133283:for(let i=0;i<2*q;i++)give(r,p,randomSpell(r,p,s=>s.cost===1));break;
   case 116434:spell(r,p,'gem_day',q);break;
@@ -98,6 +101,7 @@ exports.create=(H,M)=>{
  function onCast(r,p,s,target,team=p.board,fromHand=true){const state=S(p),tavern=!s.subtype||s.subtype==='tavern';
   for(const craft of p.hand.filter(t=>t.id==='craft_thaumaturgy'))craft.a=craft.h=((craft.baseCraftA||1)+Math.floor((p.stats.spellsCast||0)/3))*(craft.scale||1);
   for(const u of [...team]){const q=n(u);
+   if(target===u&&id(u)===132901)M.shopBuff(p,q,q);
    if(tavern&&id(u)===103676)team.forEach(t=>buff(t,P(u,'a',1)*q,P(u,'h',0)*q));
    if(tavern&&id(u)===126733)state.undeadA=(state.undeadA||0)+P(u,'a',1)*q;
    if(id(u)===110664){u.felboarSpells=(u.felboarSpells||0)+1;const step=P(u,'threshold',2);while(u.felboarSpells>=step){u.felboarSpells-=step;M.consume(r,p,u,1,false,q);}}
@@ -109,8 +113,8 @@ exports.create=(H,M)=>{
  }
  function onSpent(r,p,count){for(const u of [...p.board]){const q=n(u),k=id(u);if(![98889,126173,132762].includes(k))continue;u.extraSpent=(u.extraSpent||0)+count;const step=P(u,'threshold',k===98889?5:k===126173?7:8);while(u.extraSpent>=step){u.extraSpent-=step;if(k===98889)p.board.filter(t=>hasTribe(t,'pirate')).forEach(t=>buff(t,P(u,'a',1)*q,P(u,'h',0)*q));if(k===132762)M.lockbox(r,p,q);if(k===126173)for(let i=0;i<q;i++)H.applySpell(r,p,'spell_126909');}}}
  function preventDamage(p,amount){if(amount<=0)return false;let prevented=false;for(const u of of(p.board||[],121687)){prevented=true;M.shopBuff(p,P(u,'a',1)*n(u),P(u,'h',1)*n(u));S(p).temporaryShopA=(S(p).temporaryShopA||0)+P(u,'a',1)*n(u);S(p).temporaryShopH=(S(p).temporaryShopH||0)+P(u,'h',1)*n(u);}return prevented;}
- function onHeroDamage(r,p){for(const u of of(p.board||[],99228))p.board.filter(t=>hasTribe(t,'demon')).forEach(t=>buff(t,P(u,'a',1)*n(u),P(u,'h',1)*n(u)));}
- const activationIds=new Set([104764,132883,132921,132316,132306,133453,133705,132322]);
+ function onHeroDamage(r,p){for(const u of of(p.board||[],99228))p.board.filter(t=>hasTribe(t,'demon')).forEach(t=>buff(t,(P(u,'a',2)+(u.tichondriusGrowth||0))*n(u),(P(u,'h',2)+(u.tichondriusGrowth||0))*n(u)));}
+ const activationIds=new Set([126959,104764,132883,132921,132316,132306,133453,133705,132322]);
  function activate(r,p,u,args){const q=n(u),target=p.board.find(t=>t.uid===args.target);
   if(u.activationRound===r.round)fail('Активация уже использована в этом раунде.');if(p.gold<u.activationCost)fail('Недостаточно золота для активации.');
   if(id(u)===104764&&!p.hand.some(t=>t.uid===args.discard))fail('Выберите карту в руке для сброса.');
@@ -118,6 +122,7 @@ exports.create=(H,M)=>{
   if(id(u)===132322&&(!target||target===u||!hasTribe(target,'undead')))fail('Выберите другую вашу нежить.');
   p.gold-=u.activationCost;p.stats.spent+=u.activationCost;u.activationRound=r.round;
   switch(id(u)){
+   case 126959:{const state=S(p);if(state.slabRound!==r.round){state.slabRound=r.round;state.slabBuffs=[];}state.slabBuffs.push(u.golden?3:2);break;}
    case 104764:H.Ab().discard(r,p,args.discard);spell(r,p,'blood_gem',P(u,'count',3)*q);break;
    case 132883:for(let i=0;i<q;i++)H.battlecry(r,p,target,M.autoPlayArgs(p,target));break;
    case 132921:spellDiscover(r,p,q);break;
@@ -128,7 +133,7 @@ exports.create=(H,M)=>{
    case 132322:{const at=p.board.indexOf(target);key(target,'reborn');p.board=p.board.filter(t=>t!==target);release(r,target);M.recruitDeath(r,p,target);if(p.board.length<7){const reb=target.creationParts?H.creations().fresh(r,target):H.unit(r,target.id,target.golden);reb.health=1;reb.keywords=reb.keywords.filter(k=>k!=='reborn');reb.copies=0;reb.poolCopies={};p.board.splice(Math.min(at,p.board.length),0,reb);H.own(p,reb);M.stateBonus(reb,p);M.reborn({r,p,team:p.board},reb);onSummon({r,p,team:p.board},reb);}buff(u,P(u,'a',4)*q,P(u,'h',4)*q);break;}
   }
  }
- function beginCombat(ctx){const {r,p,team}=ctx;S(p).combatBeastA=0;S(p).combatBeastH=0;S(p).combatDeaths=0;
+ function beginCombat(ctx){const {r,p,team}=ctx;S(p).combatDeaths=0;
   for(const u of [...team]){const q=n(u);u.kodoUses=0;u.combatDeaths=0;switch(id(u)){
    case 134494:u.immediateAttack=true;u.immediateAttackCount=q;break;
    case 126641:{const t=[...p.hand].filter(t=>t.kind!=='spell').sort((a,b)=>b.attack-a.attack)[0];if(t)buff(u,t.attack*q,0);break;}
@@ -139,7 +144,7 @@ exports.create=(H,M)=>{
   }}
  }
  function onSummon(ctx,u){const {p,team}=ctx;if(u.inCombat)for(const t of of(team,127113)){if((t.kodoUses||0)>=3)continue;t.kodoUses=(t.kodoUses||0)+1;buff(u,(t.maxAttack??t.attack)*n(t),(t.peakHealth??t.maxHealth??t.health)*n(t));}
-  if(hasTribe(u,'beast')){buff(u,S(p).combatBeastA||0,S(p).combatBeastH||0);for(const t of of(team,130711)){buff(u,(P(t,'a',3)+(t.leviathanBonus||0))*n(t),0);t.leviathanBonus=(t.leviathanBonus||0)+P(t,'improveA',3);const real=p.board.find(v=>v.uid===t.uid);if(real&&real!==t)real.leviathanBonus=t.leviathanBonus;}}
+  if(hasTribe(u,'beast')){for(const t of of(team,130711)){buff(u,(P(t,'a',3)+(t.leviathanBonus||0))*n(t),0);t.leviathanBonus=(t.leviathanBonus||0)+P(t,'improveA',3);const real=p.board.find(v=>v.uid===t.uid);if(real&&real!==t)real.leviathanBonus=t.leviathanBonus;}}
  }
  function onAttack(ctx,u){if(hasTribe(u,'beast'))for(const source of of(ctx.team,133041))ctx.team.filter(t=>hasTribe(t,'beast')).forEach(t=>buff(t,P(source,'a',1)*n(source),P(source,'h',1)*n(source)));}
  function rally(ctx,u){const {r,p,team}=ctx,q=n(u);switch(id(u)){
@@ -161,7 +166,7 @@ exports.create=(H,M)=>{
   case 115577:for(let i=0;i<q;i++)ctx.summon(M.beetle(r,p),ctx.index+i);break;
   case 113158:for(let i=0;i<3*q;i++){const token=M.generated(r,'undead','Скелет',1,1);token.image='assets/catalog-related/99629.png';ctx.summon(token,ctx.index+i);}break;
   case 59687:for(let i=0;i<2*q;i++){const list=H.cards.filter(c=>c.deathrattle&&c.tier<=6&&(c.tribes||[]).every(t=>r.activeTribes.includes(t))&&(!c.paradoxVariant||c.ruleId===r.paradoxId));const c=pick(r,list);if(c)ctx.summon(M.create(r,c.ruleId),ctx.index+i);}break;
-  case 59955:S(p).combatBeastA=(S(p).combatBeastA||0)+P(u,'a',7)*q;S(p).combatBeastH=(S(p).combatBeastH||0)+P(u,'h',7)*q;team.filter(t=>hasTribe(t,'beast')).forEach(t=>buff(t,P(u,'a',7)*q,P(u,'h',7)*q));break;
+  case 59955:{const state=S(p);state.beastBlessingA=(state.beastBlessingA||0)+P(u,'a',5)*q;state.beastBlessingH=(state.beastBlessingH||0)+P(u,'h',5)*q;M.sync(p,team);break;}
   case 127107:for(let i=0;i<q;i++)give(r,p,draw(r,6,true));break;
   case 103698:M.shopBuff(p,P(u,'a',4)*q,P(u,'h',4)*q);break;
   case 119666:for(const [i,t] of (u.salvaged||[]).entries())ctx.summon(H.clone(r,t),ctx.index+i);break;
@@ -174,7 +179,7 @@ exports.create=(H,M)=>{
   if(!triggered&&ctx.hit){S(p).combatDeaths=(S(p).combatDeaths||0)+1;for(const t of of(team,129269)){t.deflectorDeaths=(t.deflectorDeaths||0)+1;if(t.deflectorDeaths%(t.avenge||3)===0)key(t,'shield');}}
  }
  function finishCombat(p,team,initial){const all=[...team,...(p.lastDeaths||[])];combatViews.delete(p);for(const u of all){const real=p.board.find(t=>t.uid===u.uid),base=initial.find(t=>t.uid===u.uid);if(!real||!base)continue;const savedByTarecgosa=id(real)===72062?[Math.max(0,u.attack-base.attack),Math.max(0,(u.maxHealth||u.health)-base.health)]:[0,0];buff(real,Math.max(0,(u.poetSavedA||0)-savedByTarecgosa[0]),Math.max(0,(u.poetSavedH||0)-savedByTarecgosa[1]));for(const k of u.poetKeywords||[])key(real,k);}
-  const s=S(p);s.combatBeastA=0;s.combatBeastH=0;if(s.temporaryShopA||s.temporaryShopH){M.shopBuff(p,-(s.temporaryShopA||0),-(s.temporaryShopH||0));s.temporaryShopA=0;s.temporaryShopH=0;}
+  const s=S(p);if(s.temporaryShopA||s.temporaryShopH){M.shopBuff(p,-(s.temporaryShopA||0),-(s.temporaryShopH||0));s.temporaryShopA=0;s.temporaryShopH=0;}
  }
  return {openCombat,recordCombatBuff,recordKeyword,captureKeywords,randomSpell,statSpell,activationIds,stateBonus,validatePlay,beforeBattlecry,battlecry,onPlay,onMagnetize,onBuy,onDiscover,onSell,onRoll,onRound,spellcraft,onEnd,onCast,onSpent,preventDamage,onHeroDamage,activate,beginCombat,onSummon,onAttack,rally,damageDealt,reborn,death,finishCombat};
 };

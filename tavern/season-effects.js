@@ -1,5 +1,5 @@
 'use strict';
-const library=require('./public/season-library'),copy=structuredClone;
+const library=require('./public/season-library'),{invocationIds,bonusKeywords}=require('./public/season15'),copy=structuredClone;
 exports.create=H=>{
  const {buff,hasTribe,pick,shuffle,draw,release}=H;
  const params=u=>u.golden?(u.goldParams||u.normalParams||{}):(u.normalParams||{}),N=u=>u.golden?2:1;
@@ -51,7 +51,32 @@ exports.create=H=>{
    case 'getRandomMech':giveMinions(r,p,amount,p.tier,'mech');break;
    case 'getRandomElemental':giveMinions(r,p,amount,p.tier,'elemental');break;
    case 'getRandomProtoss':forCount(amount,()=>{const c=pick(r,H.generated.filter(t=>[119758,119760,119768,119770].includes(t.ruleId)));if(c){const t=H.unit(r,c.id);t.copies=0;give(r,p,t);}});break;
-   case 'getRandomMinorTimewarpCard':{const c=pick(r,library.timewarps.filter(t=>t.stage==='lesser'&&t.chronumCost===q.cost&&!t.powerHero));if(c){const t=c.kind==='spell'?H.spell(r,c.id):H.unit(r,c.id);t.copies=0;give(r,p,t);}break;}
+   case 'getRandomMinorTimewarpCard':{const c=pick(r,library.timewarps.filter(t=>t.stage==='lesser'&&!t.season15Rotated&&t.chronumCost===q.cost&&!t.powerHero&&(t.tribes||[]).every(k=>k==='all'||r.activeTribes.includes(k))));if(c){const t=c.kind==='spell'?H.spell(r,c.id):H.unit(r,c.id);t.copies=0;give(r,p,t);}break;}
+   case 'giveSeasonSpell':forCount(amount,()=>give(r,p,H.spell(r,q.id)));break;
+   case 'castSeasonSpell':forCount(amount,()=>H.applySpell(r,p,q.id,null,team));break;
+   case 'castResonancePerShield':forCount(n*team.filter(t=>t.keywords.includes('shield')).length,()=>H.applySpell(r,p,'amber_shield_resonance'));break;
+   case 'getElementalInvocation':forCount(n,()=>give(r,p,H.spell(r,pick(r,invocationIds))));break;
+   case 'discoverByTier':forCount(amount,()=>discover(r,p,q.tier));break;
+   case 'getMagneticMechs':forCount(amount,()=>{const t=draw(r,p.tier,false,'mech',[],card=>card.keywords.includes('magnetic'));if(t)give(r,p,t);});break;
+   case 'getGoldenByTribe':forCount(amount,()=>{const t=draw(r,p.tier,false,q.tribe);if(t){golden(r,p,t);give(r,p,t);}});break;
+   case 'improveDeity':H.aberrations().deityBuff(r,p,q.attack,q.health);break;
+   case 'doubleLowestAttack':for(const t of [...team].filter(t=>t!==u).sort((a,b)=>a.attack-b.attack).slice(0,2))buff(t,t.attack*n,t.health*n);break;
+   case 'shareCurrentStats':buff(team.find(t=>t.uid===data.args.target),u.attack,u.health);break;
+   case 'buffHandForSpells':buff(p.hand.find(t=>t.kind!=='spell'),q.attack+n*(state(p).tavernSpellsThisTurn||0),q.health+n*(state(p).tavernSpellsThisTurn||0));break;
+   case 'castLeftmostTavernSpell':{const s=p.hand.find(t=>t.kind==='spell'&&(!t.subtype||t.subtype==='tavern'));if(s)forCount(n,()=>H.recast(r,p,s,u));break;}
+   case 'buffEachTypeAndGrow':{const growth=s.growth||0;for(const t of typed(shuffle(r,team)))boost(t,q.attack+growth,q.health+growth);s.growth=growth+n;break;}
+   case 'shieldAnotherWhenAttacked':if(other===u)for(const t of shuffle(r,alive(team).filter(t=>t!==u&&!t.keywords.includes('shield'))).slice(0,n))key(t,'shield');break;
+   case 'buffCheapBuyPirates':if((other?.paidCost??spellCard?.paidCost??Infinity)<=2)for(const t of team.filter(t=>hasTribe(t,'pirate')))boost(t);break;
+   case 'buffElementalsByKeywords':{
+    const count=new Set(team.flatMap(t=>t.keywords).filter(k=>bonusKeywords.includes(k))).size;
+    for(const t of team.filter(t=>hasTribe(t,'elemental')))boost(t,count*q.attack,count*q.health);
+    break;
+   }
+   case 'destroyUndeadForGold':{
+    const t=team.find(c=>c.uid===data.args.target);
+    team.splice(team.indexOf(t),1);release(r,t);H.minions().recruitDeath(r,p,t);p.gold+=q.gold;break;
+   }
+   case 'strikeHealthiestEnemy':forCount(amount,()=>{const t=alive(ctx.enemy||[]).sort((a,b)=>b.health-a.health)[0];if(t)ctx.hit?.(t,u.attack,u);});break;
    case 'getGoldenBeast':forCount(amount,()=>{const t=randomMinion(r,p,p.tier,'beast');if(t){golden(r,p,t);give(r,p,t);}});break;
    case 'undeadAttackAura':p.hs||={};p.hs.undeadA=(p.hs.undeadA||0)+q.attack;H.minions().sync(p,team);break;
    case 'getRandomTier1Minion':giveMinions(r,p,amount,1);break;
@@ -94,6 +119,9 @@ exports.create=H=>{
    case 'buffFriendlyNaga':for(const t of team.filter(t=>hasTribe(t,'naga')))boost(t);break;
    case 'buffOneFriendlyEachType':for(const t of typed(shuffle(r,team)))boost(t);break;
    case 'buffBoardAndHandMinions':for(const t of [...team,...p.hand].filter(t=>t.kind!=='spell'))boost(t);break;
+   case 'repairAdjacentMechs':for(const t of neighbors.filter(t=>hasTribe(t,'mech')))forCount(n,()=>H.applySpell(r,p,'spell_133711',t.uid));break;
+   case 'castAzerite':forCount(2*n,()=>H.applySpell(r,p,'spell_109232'));break;
+   case 'buffEachTypeForSpells':for(const t of typed(shuffle(r,team)))boost(t,q.attack+(state(p).tavernSpellsThisTurn||0)*n,q.health+(state(p).tavernSpellsThisTurn||0)*n);break;
    case 'buffAdjacentMechs':for(const t of neighbors.filter(t=>hasTribe(t,'mech')))boost(t);break;
    case 'buffSelfAndNeighbors':for(const t of [u,...neighbors])buff(t,p.tier*n,p.tier*n);break;
    case 'buffAdjacentHealthByOwnAttack':for(const t of q.side==='both'?neighbors:[team[at-1]].filter(Boolean))buff(t,0,t.attack*q.multiplier);break;
@@ -134,15 +162,17 @@ exports.create=H=>{
    case 'nextMaievPowerGolden':state(p).maievGolden=(state(p).maievGolden||0)+q.charges;break;
    case 'spinYoggWheel':wheel(r,p,q.multiplier||n);break;
    case 'getTavernBloodGems':forCount(q.count,()=>{const gem=H.spell(r,'blood_gem');gem.subtype='tavern';give(r,p,gem);});break;
+   case 'discardCardAndGemBoard':H.aberrations().discard(r,p,data.args.discard);gems(p,team,q.gems);break;
+   case 'consumeFriendlyForGold':{const t=team.find(c=>c.uid===data.args.target);team.splice(team.indexOf(t),1);release(r,t);buff(u,t.attack*(q.statsMultiplier||1),t.health*(q.statsMultiplier||1));p.gold+=q.gold;onConsumed(r,p,t);break;}
    case 'discardSpellAndGemBoard':{const at=p.hand.findIndex(c=>c.kind==='spell');if(at>=0){p.hand.splice(at,1);gems(p,team,q.gems);}break;}
    case 'consumeDemonRightAndGainGold':{const t=team[at+1];if(t&&hasTribe(t,'demon')){team.splice(at+1,1);release(r,t);buff(u,t.attack,t.health);p.gold+=q.gold;onConsumed(r,p,t);}break;}
    case 'gemOtherFriendlyMinions':gems(p,team.filter(t=>t!==u),q.gems,true);break;
    case 'gemFriendlyQuilboar':gems(p,team.filter(t=>hasTribe(t,'quilboar')),q.gems);break;
    case 'doubleSelfStats':{const used=s.combatUses||0;if(used<(q.limitPerCombat||Infinity)){s.combatUses=used+1;buff(u,u.attack*((q.statsMultiplier||q.multiplier||2)-1),u.health*((q.statsMultiplier||q.multiplier||2)-1));}break;}
-   case 'gainShield':if(team.filter(t=>t.golden).length>=(u.condition?.friendlyGoldenCountAtLeast||0))key(u,'shield');break;
+   case 'gainShield':if(u.condition?.anotherGolden?team.some(t=>t!==u&&t.health>0&&t.golden):team.filter(t=>t.golden).length>=(u.condition?.friendlyGoldenCountAtLeast||0))key(u,'shield');break;
    case 'buffSelfAndImprove':buff(u,q.attack+(s.growth||0),q.health+(s.growth||0));s.growth=(s.growth||0)+1;break;
    case 'buffSelfByBattlecriesThisGame':buff(u,q.attack*(1+(p.stats.battlecries||0)),q.health*(1+(p.stats.battlecries||0)));break;
-   case 'buffAdjacentAndImproveOnLowTierCard':for(const t of neighbors)buff(t,q.attack+(s.growth||0),q.health+(s.growth||0));break;
+   case 'buffAdjacentAndImproveOnLowTierCard':for(const t of q.allFriendly?alive(team):neighbors)buff(t,q.attack+(s.growth||0),q.health+(s.growth||0));break;
    case 'buffFriendlyBoardAndImproveEndTurn':if(event==='turnEnd'){s.growth=(s.growth||0)+1;}else for(const t of team)buff(t,q.attack+(s.growth||0),q.health+(s.growth||0));break;
    case 'summonStatsToken':if(team.length<7){const t=H.token(r,'beast',u.attack,u.health);t.name='Полосатый кот';team.push(t);H.own(p,t);}break;
    case 'getSellemental':{const card=H.cards.find(c=>c.ruleId===64038)||H.cards.find(c=>/продаж.*элементал|продаете.*элементал/i.test(c.text)&&c.tribe==='elemental');if(card)forCount(amount,()=>{const t=H.unit(r,card.id);t.copies=0;t.poolCopies={};give(r,p,t);});break;}
@@ -215,7 +245,21 @@ exports.create=H=>{
  function emit(events,r,p,data={},ctx={}){
   if(p.timewarp?.active)return;
   for(const u of [...units(p,ctx.team)]){
+   const mission=u.mission;
+   if(mission&&events.includes(mission.event)&&(!mission.self||data.unit?.uid===u.uid)&&
+      (!mission.attack||u.attack>=mission.attack)&&(!mission.boardCount||p.board.length>=mission.boardCount)){
+    const original=p.board.find(t=>t.uid===u.uid)||u;
+    if(!original.missionDone){
+     original.missionProgress=(original.missionProgress||0)+1;
+     const goal=mission.threshold||1;
+     original.missionDone=original.missionProgress>=goal;
+     original.ruleText=original.missionDone?'Задание выполнено.':u.text+' Осталось: '+(goal-original.missionProgress)+'.';
+     u.missionProgress=original.missionProgress;u.missionDone=original.missionDone;u.ruleText=original.ruleText;
+     if(original.missionDone)run(r,p,u,mission.event,data,ctx);
+    }
+   }
    const matches=u.triggers?.filter(t=>events.includes(t))||[];if(!matches.length)continue;
+   if(u.selfTrigger&&data.unit?.uid!==u.uid)continue;
    if((matches.includes('selfDamaged')||matches.includes('selfKillsMinion')||matches.includes('selfAttacksAndKills'))&&data.unit?.uid!==u.uid)continue;
    const q=params(u),event=matches[0];
    if(q.threshold&&!['soldSelf'].includes(event)&&!counter(u,'count:'+event,q.threshold,data.amount||1))continue;
@@ -242,6 +286,7 @@ exports.create=H=>{
  function onBuy(r,p,u){emit(['buyCard','boughtCard','buyMinion','boughtMinion',...(hasTribe(u,'elemental')?['boughtElemental']:[]),'verdantSpheresTriggered'],r,p,{unit:u});}
  function onBuySpell(r,p,s){emit(['buyCard','boughtCard',...(s.paidCost===0?['buyZeroCostTavernSpell']:[])],r,p,{spell:s});}
  function onCast(r,p,s,target,board=p.board,fromHand=true){
+  if(!s.subtype||s.subtype==='tavern')state(p).tavernSpellsThisTurn=(state(p).tavernSpellsThisTurn||0)+1;
   emit(['castSpell',...(!s.subtype||s.subtype==='tavern'?['castTavernSpell']:[]),...(s.subtype==='spellcraft'?['castSpellcraft']:[]),...(target?['castTargetedSpell']:[]),...(target&&s.subtype==='spellcraft'&&fromHand?['castSpellcraftFromHandOnMinion']:[])],r,p,{spell:s,unit:target,fromHand},{team:board});
   for(const u of units(p,board)){
    if(u.rule==='buffSummonedBeastAndImproveOnSpell')S(u).growth=(S(u).growth||0)+1;
@@ -264,27 +309,41 @@ exports.create=H=>{
   for(const t of p.shop.filter(Boolean)){if(hasTribe(t,'dragon'))emit(['dragonEntersShop'],r,p,{unit:t});if(t.spellcraft)emit(['spellcraftMinionEntersShop'],r,p,{unit:t});}
  }
  function onRound(r,p){
-  state(p).sold=[];state(p).playedIds={};
+  state(p).sold=[];state(p).playedIds={};state(p).tavernSpellsThisTurn=0;
   p.freeRefreshes+=(state(p).freeRolls||0);
   for(const u of units(p)){const s=S(u);if(s.tempA||s.tempH){buff(u,-(s.tempA||0),-(s.tempH||0));s.tempA=0;s.tempH=0;}s.createdRound??=r.round;if(u.rule==='getRandomTier7OnSaleAndImprove'&&s.createdRound<r.round)s.growth=(s.growth||0)+N(u);if(u.rule==='offerExtraBuffedDemons'&&s.createdRound<r.round)s.growth=(s.growth||0)+7*N(u);if(u.spellcraftId)give(r,p,craft(r,u));}
   emit(['startTurn','turnStart','turnStartCountdown'],r,p);
   for(const recurring of p.seasonRecurring||[])if(r.round>=recurring.nextRound){cast(r,p,{...H.spell(r,recurring.id),recurringRepeat:true},null,{});recurring.nextRound=r.round+(recurring.interval||1);}
-  for(const u of p.hand.filter(t=>t.rule==='transformRandomTimewarpCard')){const list=library.timewarps.filter(c=>c.stage==='lesser'&&c.chronumCost===2&&!c.powerHero&&(c.tribes||[]).every(t=>t==='all'||r.activeTribes.includes(t))),c=pick(r,list);if(c){const v=c.kind==='spell'?H.spell(r,c.id):H.unit(r,c.id);v.copies=0;v.uid=u.uid;p.hand[p.hand.indexOf(u)]=v;H.own(p,v);}}
+  for(const u of p.hand.filter(t=>t.rule==='transformRandomTimewarpCard')){const list=library.timewarps.filter(c=>!c.season15Rotated&&c.stage==='lesser'&&c.chronumCost===2&&!c.powerHero&&(c.tribes||[]).every(t=>t==='all'||r.activeTribes.includes(t))),c=pick(r,list);if(c){const v=c.kind==='spell'?H.spell(r,c.id):H.unit(r,c.id);v.copies=0;v.uid=u.uid;p.hand[p.hand.indexOf(u)]=v;H.own(p,v);}}
   onSpent(r,p,0);
  }
  function onEnd(r,p){emit(['endTurn','turnEnd'],r,p);for(const t of p.board)if(S(t).gruul)buff(t,4,4);if(state(p).returnCoin){give(r,p,H.spell(r,state(p).returnCoin));delete state(p).returnCoin;}for(const t of [...p.board,...p.hand,...p.shop.filter(Boolean)])if(t.seasonTempA||t.seasonTempH){buff(t,-(t.seasonTempA||0),-(t.seasonTempH||0));delete t.seasonTempA;delete t.seasonTempH;}checkQuests(r,p);}
  function onSpent(r,p,amount){emit(['goldSpent'],r,p,{amount});for(const u of units(p).filter(t=>t.rule==='gainStatsPerTotalGoldSpent')){const q=params(u),value=Math.floor(p.stats.spent/q.everyGold),last=S(u).spentScaled||0;if(value!==last){buff(u,(value-last)*q.attack,(value-last)*q.health);S(u).spentScaled=value;}}checkQuests(r,p);}
  function onDiscover(r,p,u){emit(['discoverMinion'],r,p,{unit:u});}
  function onAdded(r,p,u){if(u.seasonCard)S(u).createdRound??=r.round;if(u.seasonBonus)return;if(u.id==='blood_gem'){let count=0;for(const c of units(p).filter(t=>t.rule==='extraBloodGems'))count+=params(c).extra;forCount(count,()=>{const extra=H.spell(r,'blood_gem');extra.seasonBonus=true;give(r,p,extra);});}emit(['cardAddedToHand'],r,p,{unit:u});}
- function beginCombat(ctx){const {r,p,team}=ctx;state(p).combatMechDeaths=0;state(p).combatKills=0;for(const u of units(p,team)){const s=S(u);s.firstAttacks=0;s.deathTriggers=0;s.combatUses=0;s.tripleCombat=0;s.avenge=0;for(const k of Object.keys(s))if(k.startsWith('count:')&&['avenge','friendlyDeath','otherFriendlyDeath','friendlyBeastDeath'].includes(k.slice(6)))s[k]=0;}emit(['startCombat','combatStart'],r,p,{},ctx);}
+ function beginCombat(ctx){const {r,p,team}=ctx;state(p).combatMechDeaths=0;state(p).combatKills=0;for(const u of units(p,team)){const s=S(u);s.spaceSummoned=false;s.firstAttacks=0;s.deathTriggers=0;s.combatUses=0;s.tripleCombat=0;s.avenge=0;for(const k of Object.keys(s))if(k.startsWith('count:')&&['avenge','friendlyDeath','otherFriendlyDeath','friendlyBeastDeath'].includes(k.slice(6)))s[k]=0;}emit(['startCombat','combatStart'],r,p,{},ctx);}
  function death(ctx,u,triggered){const {r,p}=ctx;if(u.seasonCard&&u.triggers?.includes('deathrattle'))run(r,p,u,'deathrattle',{},ctx);for(const saved of u.seasonDeathCopies||[])ctx.triggerDeath?.(saved);if(u.deathrattle&&(!u.seasonCard||u.triggers?.includes('deathrattle')))emit(['friendlyDeathrattleTriggered'],r,p,{unit:u},ctx);}
- function friendlyDeath(ctx,u){const {r,p}=ctx;if(hasTribe(u,'mech'))state(p).combatMechDeaths=(state(p).combatMechDeaths||0)+1;if(u.ruleId===127097){const s=state(p);s.timewarpedBoarDeaths=(s.timewarpedBoarDeaths||0)+1;if(s.timewarpedBoarDeaths>=3){s.timewarpedBoarDeaths-=3;run(r,p,u,'friendlyTimewarpedBoarDeath',{unit:u},ctx);}}emit(['friendlyDeath','otherFriendlyDeath','avenge',...(hasTribe(u,'beast')?['friendlyBeastDeath']:[])],r,p,{unit:u},ctx);}
+ function friendlyDeath(ctx,u){const {r,p}=ctx;if(hasTribe(u,'mech'))state(p).combatMechDeaths=(state(p).combatMechDeaths||0)+1;if(u.ruleId===127097){const s=state(p);s.timewarpedBoarDeaths=(s.timewarpedBoarDeaths||0)+1;if(s.timewarpedBoarDeaths>=3){s.timewarpedBoarDeaths-=3;run(r,p,u,'friendlyTimewarpedBoarDeath',{unit:u},ctx);}}emit(['friendlyDeath','otherFriendlyDeath','avenge',...(u.deathrattle?['friendlyDeathrattleMinionDied']:[]),...(hasTribe(u,'beast')?['friendlyBeastDeath']:[])],r,p,{unit:u},ctx);}
  function rally(ctx,u){if(u.seasonCard&&u.triggers?.includes('rally'))run(ctx.r,ctx.p,u,'rally',{},ctx);}
- function onSummon(ctx,u){const events=['summonMinion','summonedFriendlyMinion',...(u.inCombat?['summonInCombat']:[]),...(hasTribe(u,'dragon')?['dragonEntersWarband','whelpSummoned']:[]),...(hasTribe(u,'beast')?['summonedBeast']:[])];emit(events,ctx.r,ctx.p,{unit:u},ctx);}
+ function onSummon(ctx,u){const events=['summonMinion','summonedFriendlyMinion',...(u.inCombat?['summonInCombat']:[]),...(hasTribe(u,'dragon')?['dragonEntersWarband','whelpSummoned']:[]),...(hasTribe(u,'beast')?['summonedBeast']:[]),...(hasTribe(u,'aberration')?['summonedAberration']:[])];emit(events,ctx.r,ctx.p,{unit:u},ctx);}
  function onAttack(ctx,u){emit(['friendlyAttack'],ctx.r,ctx.p,{unit:u},ctx);if(ctx.target?.keywords.includes('taunt'))emit(['friendlyTauntAttacked'],ctx.r,H.ownerOf(ctx.target),{unit:ctx.target},{...ctx,team:ctx.enemy,enemy:ctx.team});}
  function afterAttack(ctx,u){delete u.immuneAttack;}
  function damaged(ctx,u){emit(['selfDamaged'],ctx.r,ctx.p,{unit:u},ctx);}
  function reborn(ctx,u){emit(['friendlyReborn'],ctx.r,ctx.p,{unit:u},ctx);}
+ function attacked(ctx,u){emit(['friendlyAttacked'],ctx.r,ctx.p,{unit:u},ctx);}
+ function fillCombatSpace(ctx){
+  const {r,p,team,summon}=ctx;
+  for(const u of units(p,team)){
+   if(!u.summonsWhenSpace||S(u).spaceSummoned||team.length>=7)continue;
+   S(u).spaceSummoned=true;
+   forCount(N(u),()=>{
+    const bot=H.token(r,'mech',2,2);
+    bot.keywords=u.keywords.filter(k=>bonusKeywords.includes(k));
+    summon(bot,team.indexOf(u)+1);
+   });
+  }
+ }
+ function afterCombat(r,p,team){for(const u of alive(team))if(u.mission?.event==='survivedCombat')emit(['survivedCombat'],r,p,{unit:u},{team});}
  function shieldLost(ctx,u){emit(['friendlyShieldLost'],ctx.r,ctx.p,{unit:u},ctx);}
  function kill(ctx,attacker,victim){const st=state(ctx.p);st.combatKills=(st.combatKills||0)+1;emit([...(st.combatKills===2?['secondEnemyKilledInCombat','secondEnemyMinionKilledInCombat','secondEnemyMinionKilled']:[]),'friendlyKill','selfKillsMinion','selfAttacksAndKills'],ctx.r,ctx.p,{unit:attacker,victim},ctx);}
  function finishCombat(p,team,initial){for(const u of p.board.filter(t=>t.seasonCard))S(u).survived=team.some(t=>t.uid===u.uid&&t.health>0);}
@@ -327,8 +386,17 @@ exports.create=H=>{
   if(mode.zone==='transform'){const list=mode.location==='hand'?p.hand:mode.location==='shop'?p.shop:p.board,target=list.find(t=>t?.uid===mode.targetUid);if(target){const uid=target.uid,a=target.attack,h=target.health;release(r,target);if(mode.golden)golden(r,p,u);Object.assign(target,u,{uid});if(mode.keepStats){target.attack=a;target.health=h;}}else release(r,u);return true;}
   if(mode.zone==='crew'){const ship=p.board.find(t=>t.uid===mode.targetUid);release(r,u);u.copies=0;u.poolCopies={};if(ship)S(ship).crew=u;return true;}return false;
  }
- function activate(r,p,u){if(u.rule!=='chooseMinorTimewarpTransformation')return false;if(u.activationRound===r.round)H.fail('Преображение уже использовано на этом ходу.');u.activationRound=r.round;const list=library.minions.filter(c=>c.timewarp&&c.stage==='lesser'&&(c.tribes||[]).every(t=>r.activeTribes.includes(t)));choices(r,p,shuffle(r,list).slice(0,2).map(c=>{const t=H.unit(r,c.id,u.golden);t.copies=0;return t;}),{zone:'transform',targetUid:u.uid,keepStats:true},2);return true;}
- function timeChoices(r,p,predicate,mode={zone:'hand'},count=3){const list=shuffle(r,library.timewarps.filter(c=>predicate(c)&&!c.powerHero&&(c.tribes||[]).every(t=>r.activeTribes.includes(t)))).slice(0,count);choices(r,p,list.map(c=>{const u=c.kind==='spell'?H.spell(r,c.id):H.unit(r,c.id);u.copies=0;u.poolCopies={};if(mode.lock)u.lockedUntil=r.round+mode.lock;return u;}),mode,count);}
+ function activate(r,p,u,args={}){
+  if(u.seasonCard&&Number.isInteger(u.activationCost)){
+   if(u.activationRound===r.round)H.fail('Активация уже использована в этом раунде.');
+   if(p.gold<u.activationCost)H.fail('Недостаточно золота для активации.');
+   if(u.requiresDiscard&&!p.hand.some(t=>t.uid===args.discard))H.fail('Выберите карту в руке для сброса.');
+   if(u.activationTarget&&!p.board.some(t=>t!==u&&t.uid===args.target&&(!u.activationTribe||hasTribe(t,u.activationTribe))))H.fail('Выберите другое своё существо.');
+   p.gold-=u.activationCost;p.stats.spent+=u.activationCost;u.activationRound=r.round;
+   run(r,p,u,'activate',{args});return true;
+  }
+  if(u.rule!=='chooseMinorTimewarpTransformation')return false;if(u.activationRound===r.round)H.fail('Преображение уже использовано на этом ходу.');u.activationRound=r.round;const list=library.minions.filter(c=>c.timewarp&&!c.season15Rotated&&c.stage==='lesser'&&(c.tribes||[]).every(t=>r.activeTribes.includes(t)));choices(r,p,shuffle(r,list).slice(0,2).map(c=>{const t=H.unit(r,c.id,u.golden);t.copies=0;return t;}),{zone:'transform',targetUid:u.uid,keepStats:true},2);return true;}
+ function timeChoices(r,p,predicate,mode={zone:'hand'},count=3){const list=shuffle(r,library.timewarps.filter(c=>!c.season15Rotated&&predicate(c)&&!c.powerHero&&(c.tribes||[]).every(t=>t==='all'||r.activeTribes.includes(t)))).slice(0,count);choices(r,p,list.map(c=>{const u=c.kind==='spell'?H.spell(r,c.id):H.unit(r,c.id);u.copies=0;u.poolCopies={};if(mode.lock)u.lockedUntil=r.round+mode.lock;return u;}),mode,count);}
  function cast(r,p,s,u,args={}){
   const q=params(s),id=s.ruleId,board=args.board||p.board;
   if(s.darkmoonPrize)return castPrize(r,p,s,u);
@@ -399,7 +467,7 @@ exports.create=H=>{
    default:H.fail('Не обработан приз Новолуния: '+s.name);
   }
  }
- const api={params,run,emit,state,golden,discover,discoverSpells,choices,perm,wheel,battlecry,validatePlay,onPlay,onSell,onBuy,onBuySpell,onCast,onRoll,onRound,onEnd,onSpent,onDiscover,onAdded,beginCombat,death,friendlyDeath,rally,onSummon,onAttack,afterAttack,damaged,reborn,shieldLost,kill,finishCombat,onMagnetize,onBuff,onConsumed,bonus,preventDamage,powerCost,onPower,chooseQuest,checkQuests,resolveDiscovery,activate,prize,rollCost,buyCost,tripleDiscovery,consumeRefresh};
+ const api={params,run,emit,state,golden,discover,discoverSpells,choices,perm,wheel,battlecry,validatePlay,onPlay,onSell,onBuy,onBuySpell,onCast,onRoll,onRound,onEnd,onSpent,onDiscover,onAdded,beginCombat,death,friendlyDeath,rally,onSummon,onAttack,afterAttack,damaged,reborn,attacked,fillCombatSpace,afterCombat,shieldLost,kill,finishCombat,onMagnetize,onBuff,onConsumed,bonus,preventDamage,powerCost,onPower,chooseQuest,checkQuests,resolveDiscovery,activate,prize,rollCost,buyCost,tripleDiscovery,consumeRefresh};
  api.cast=cast;api.holmesCorrect=(r,p)=>emit(['heroPowerCorrectGuess'],r,p);api.endMinion=(r,p,u)=>{if(u.triggers?.some(t=>['endTurn','turnEnd'].includes(t)))run(r,p,u,u.triggers.find(t=>['endTurn','turnEnd'].includes(t)));};
  return api;
 };

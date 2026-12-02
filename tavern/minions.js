@@ -1,4 +1,5 @@
 'use strict';
+const {bonusKeywords}=require('./public/season15');
 const MinionInfo=require('./public/minion-info');
 const RULE_SETTINGS=require('./RULE_SETTINGS.json'),tokenArt=require('./token-art.json').tokens;
 exports.create=H=>{
@@ -55,7 +56,8 @@ exports.create=H=>{
  }
  function battlecry(r,p,u,args={}){const n=num(u),target=args.target?p.board.find(t=>t.uid===args.target):p.board.find(t=>bcTarget.has(id(u))&&hasTribe(t,bcTarget.get(id(u)))),s=hs(p);
   switch(id(u)){
-   case 120223:spellBonus(p,args.choice==='first'?n:0,args.choice==='second'?n:0);break;
+   case 120223:spellBonus(p,args.choice==='first'?2*n:0,args.choice==='second'?2*n:0);break;
+   case 132895:spell(r,p,'spell_133711',n);break;
    case 103666:spell(r,p,'spell_103791',2*n);break;
    case 104610:if(target&&p.board.includes(target)){p.board=p.board.filter(t=>t!==target);release(r,target);recruitDeath(r,p,target);for(let i=0;i<n;i++)give(r,p,create(r,id(target))||H.clone(r,target,true,false));}break;
    case 104466:for(let i=0;i<n;i++){const definitions=H.spellDefinitions().filter(t=>t.shopEligible!==false&&t.tier<=p.tier&&(!t.requiresTribe||r.activeTribes.includes(t.requiresTribe)));const remaining=[...definitions],options=[];while(options.length<3&&remaining.length){const t=pick(r,remaining);remaining.splice(remaining.indexOf(t),1);options.push(H.makeSpell(r,t.id));}if(options.length){p.discoveries.push(options);p.discoveryModes.push({zone:'hand'});}}break;
@@ -64,7 +66,7 @@ exports.create=H=>{
    case 126718:spellBonus(p,n,0);break;
    case 126713:spellBonus(p,0,n);break;
    case 126711:for(let i=0;i<n;i++)give(r,p,H.makeSpell(r,pick(r,H.spellDefinitions().filter(s=>s.cost===2&&s.shopEligible!==false&&(!s.requiresTribe||r.activeTribes.includes(s.requiresTribe)))).id));break;
-   case 116178:for(let i=0;i<n;i++){const available=['taunt','shield','reborn','windfury','venom'].filter(k=>!u.keywords.includes(k));if(available.length)key(u,pick(r,available));}break;
+   case 116178:for(let i=0;i<n;i++){const available=bonusKeywords.filter(k=>!u.keywords.includes(k));if(available.length)key(u,pick(r,available));}break;
    case 120689:spell(r,p,'spell_120940',n);break;
    case 117553:p.spellDiscount=(p.spellDiscount||0)+n;break;
    case 93321:consume(r,p,target,1,false,n);break;
@@ -129,7 +131,7 @@ exports.create=H=>{
   case 120299:spellBonus(p,n,n);break;
   case 98582:buff(u,0,n);break;
   case 98588:p.board.forEach(t=>buff(t,4*n*(t.magneticCount||0),5*n*(t.magneticCount||0)));break;
-  case 119994:{const count=p.board.filter(t=>t.golden).length;[p.board[index-1],p.board[index+1]].filter(Boolean).forEach(t=>buff(t,n*count,0));break;}
+  case 119994:{const count=p.board.filter(t=>t.golden).length;[p.board[index-1],p.board[index+1]].filter(Boolean).forEach(t=>buff(t,2*n*count,0));break;}
   case 126671:spell(r,p,'spell_110642',n);break;
   case 120905:for(const t of [p.board[index-1],p.board[index+1]].filter(Boolean))for(let i=0;i<n;i++)H.applySpell(r,p,'spell_104472',t.uid);break;
   }
@@ -163,14 +165,13 @@ exports.create=H=>{
  function beginCombat(ctx){const {r,p,team,summon}=ctx;for(const u of p.hand||[]){if(id(u)===120677)for(let i=0;i<num(u);i++)summon(H.clone(r,u),team.length);}
   for(const u of [...team])if(id(u)===133703&&u.health>0)for(let k=0;k<num(u);k++)for(const t of [...team,...(ctx.enemy||[])])if(t!==u)ctx.hit?.(t,3,u);
   for(const u of [...team]){stateBonus(u,p);const n=num(u);if(id(u)===98939){team.filter(t=>hasTribe(t,'beast')).forEach(t=>buff(t,n,0));hs(p).beastCombatA=(hs(p).beastCombatA||0)+n;}if(id(u)===98948){const hand=(p.hand||[]).filter(t=>t.kind!=='spell');buff(u,n*hand.reduce((a,t)=>a+t.attack,0),n*hand.reduce((a,t)=>a+t.health,0));}if(id(u)===100026)team.filter(t=>t!==u&&hasTribe(t,'dragon')).forEach(t=>buff(t,n,n));if(id(u)===108922)u.handSummonPending=true;}
-  fillCombatSpace(ctx);
  }
- function fillCombatSpace(ctx){const {r,p,team,summon}=ctx;for(const u of [...team])if(u.handSummonPending&&team.length<7){const target=[...(p.hand||[])].filter(t=>hasTribe(t,'murloc')&&!(t.lockedUntil>r.round)).sort((a,b)=>b.attack-a.attack)[0];if(target){u.handSummonPending=false;for(let i=0;i<num(u);i++)summon(H.clone(r,target),team.indexOf(u)+1);}}}
+ function fillCombatSpace(ctx){const {r,p,team,summon}=ctx;for(const u of [...team])if(u.health>0&&u.handSummonPending&&team.length<7){const target=[...(p.hand||[])].filter(t=>hasTribe(t,'murloc')&&!(t.lockedUntil>r.round)).sort((a,b)=>b.attack-a.attack)[0];if(target){u.handSummonPending=false;for(let i=0;i<num(u);i++)summon(H.clone(r,target),team.indexOf(u)+1);}}}
  function onSummon(ctx,u){const {p,team}=ctx;stateBonus(u,p);if(hasTribe(u,'beast')){buff(u,hs(p).beastCombatA||0,0);for(const t of of(team,98824))u.attack*=t.golden?3:2;}}
  function onAttack(ctx,u){const {p,team}=ctx;for(const t of [...team]){const n=num(t);if(t!==u&&id(t)===122098)gem(p,u,n);if(t!==u&&id(t)===109806&&hasTribe(u,'dragon'))buff(u,3*n,n);}stateBonus(u,p);}
  function rally(ctx,u){H.Ab().rally(ctx,u);const {r,p,team,summon}=ctx,n=num(u),i=team.indexOf(u);switch(id(u)){
   case 126966:if(ctx.target)buff(u,ctx.target.attack*n,0);break;
-  case 95286:if(ctx.target)ctx.target.keywords=ctx.target.keywords.filter(k=>!['reborn','taunt'].includes(k));break;
+  case 95286:if(ctx.target)ctx.target.keywords=ctx.target.keywords.filter(k=>!bonusKeywords.includes(k));break;
   case 133039:summon(create(r,132796,u.golden),i+1);break;
   case 132955:chromadrake(r,p,n);break;
   case 132792:for(let k=0;k<n;k++)summon(generated(r,'beast','Маленький зверь',1,1),i+1);break;
@@ -189,6 +190,7 @@ exports.create=H=>{
  function damaged(ctx,u){if(id(u)===109879){const v=pick(ctx.r,(ctx.p.hand||[]).filter(t=>t.kind!=='spell'));buff(v,2*num(u),num(u));}}
  function reborn(ctx,u){for(const t of of(ctx.team,133081)){key(t,'shield');buff(t,7*num(t),7*num(t));}}
  function death(ctx,u,triggered=false){Extra?.death(ctx,u,triggered);H.Ab().deathrattle(ctx,u);const {r,p,team,summon}=ctx,n=num(u),s=hs(p),index=Math.max(0,ctx.index||0);if(u.deathrattle){s.deathrattles=(s.deathrattles||0)+1;}
+  for(let i=0;i<(u.skeletonRituals||0)*2;i++)summon(H.token(r,'undead',1,1),index+i);
   if(!triggered&&id(u)===95261)s.knightsDead=(s.knightsDead||0)+1;
   switch(id(u)){
    case 90425:{const killer=[...team,...(ctx.enemy||[])].find(t=>t.uid===u.lastDamager);if(killer)killer.health=0;break;}
@@ -219,14 +221,14 @@ exports.create=H=>{
    case 115565:{const k=1+Math.floor((p.stats?.spellsCast||0)/3);team.filter(t=>hasTribe(t,'naga')).forEach(t=>buff(t,2*k*n,k*n));break;}
   }
   if(!triggered)for(const t of [...team])if(t.avenge){t.avengeDeaths=(t.avengeDeaths||0)+1;if(t.avengeDeaths%t.avenge===0){if(id(t)===115610){for(let i=0;i<num(t);i++){const v=draw(r,p.tier,false,'undead');if(v&&give(r,p,v)){t.avengeCard=v.uid;(t.avengeCards||=[]).push(v.uid);}}}if(id(t)===120104)spell(r,p,'spell_110412',num(t));}}
-  sync(p,team);fillCombatSpace(ctx);
+  sync(p,team);
  }
  function recruitDeath(r,p,u){p.stats.deaths=(p.stats.deaths||0)+1;const ctx={r,p,team:p.board,enemy:[],summon:(v,i)=>{if(v&&p.board.length<7){p.board.splice(i,0,v);p.stats.summoned=(p.stats.summoned||0)+1;H.own?.(p,v);}},triggerDeath:t=>{for(let i=0,n=deathRepeats(p.board);i<n;i++)death(ctx,t,true);}};for(let i=0,n=deathRepeats(p.board);i<n;i++)death(ctx,u,i>0);}
  function finishCombat(p,team,initial){for(const u of [...team,...(p.lastDeaths||[])])if(id(u)===72062){const original=p.board.find(t=>t.uid===u.uid),start=initial.find(t=>t.uid===u.uid);if(original&&start&&!u.savedPersistence){buff(original,Math.max(0,u.attack-start.attack),Math.max(0,(u.maxHealth||u.health)-start.health));u.keywords.forEach(k=>key(original,k));u.savedPersistence=true;}}hs(p).beastCombatA=0;sync(p);}
  function healthRoller(p){return of(p.board||[],99199).find(u=>(u.malchezaarUses||0)<2*num(u));}
  function autoPlayArgs(p,u){const magnetic=u.keywords.includes('magnetic')?[...p.board].filter(t=>hasTribe(t,'mech')).sort((a,b)=>b.attack+b.health-a.attack-a.health)[0]:null;const target=magnetic||(bcTarget.has(id(u))?[...p.board,u].find(t=>hasTribe(t,bcTarget.get(id(u)))):null);return {target:target?.uid,magnetize:Boolean(magnetic),choice:choices.has(id(u))?'first':undefined};}
  function canAutoPlay(p,u){return !u.pendingRule&&(!bcTarget.has(id(u))||Boolean(autoPlayArgs(p,u).target));}
- const api={prepareShop,create,beetle,beetleBonus,give,generated,hs,id,num,strongestRepeat,deathRepeats,sellValue,stateBonus,sync,onRoll,shopBuff,spellBonus,gem,gemBonus,reward,discover,validatePlay,battlecry,onPlay,onSell,onRound,onEnd,onCast,onBuySpell,onSpent,preventDamage,onHeroDamage,activate,spellcraft,magnetize,consume,beginCombat,onSummon,onAttack,rally,afterAttack,damaged,reborn,death,recruitDeath,finishCombat,bcTarget,choices,healthRoller,autoPlayArgs,canAutoPlay,feedFodder,lockbox};
+ const api={prepareShop,create,beetle,beetleBonus,give,generated,hs,id,num,strongestRepeat,deathRepeats,sellValue,stateBonus,sync,onRoll,shopBuff,spellBonus,gem,gemBonus,reward,discover,validatePlay,battlecry,onPlay,onSell,onRound,onEnd,onCast,onBuySpell,onSpent,preventDamage,onHeroDamage,activate,spellcraft,magnetize,consume,beginCombat,fillCombatSpace,onSummon,onAttack,rally,afterAttack,damaged,reborn,death,recruitDeath,finishCombat,bcTarget,choices,healthRoller,autoPlayArgs,canAutoPlay,feedFodder,lockbox};
  Extra=require('./catalog-effects').create(H,api);
  for(const name of ['validatePlay','battlecry','onPlay','onSell','onRoll','onRound','onEnd','onCast','onSpent','onHeroDamage','beginCombat','onAttack','rally','reborn','finishCombat']){
   const original=api[name];api[name]=(...args)=>{if(name==='validatePlay')Extra.validatePlay(...args);if(name==='battlecry')Extra.beforeBattlecry(...args);if(name==='onRound')Extra.onRound(...args);original(...args);if(name==='battlecry'&&hs(args[1]).combinedChoiceUid===args[2].uid&&[113154,116182,132929,120223].includes(id(args[2])))original(args[0],args[1],args[2],{...args[3],choice:args[3].choice==='first'?'second':'first'});if(!['validatePlay','onRound'].includes(name))Extra[name](...args);};

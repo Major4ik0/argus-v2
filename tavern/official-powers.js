@@ -13,12 +13,15 @@ exports.create=(H,clone)=>{
  function options(r,p,tier,tribe=null,count=3,predicate=null,mode={zone:'hand'}){const a=H.discoverOptions(r,tier,true,tribe,predicate);while(a.length>count)release(r,a.pop());if(a.length){p.discoveries.push(a);p.discoveryModes.push(mode);}return a;}
  function copies(r,p,list,{plain=true,preserve=false,count=3,mode={zone:'hand'}}={}){const a=shuffle(r,[...new Map(list.filter(u=>u&&!u.deity&&H.catalog[u.id]).map(u=>[u.id,u])).values()]).slice(0,count).map(u=>clone(r,u,plain,preserve));if(a.length){p.discoveries.push(a);p.discoveryModes.push(mode);}return a;}
  function decision(r,p,purpose,choices,extra={}){if(!choices.length)return;p.decisions||=[];p.decisions.push({kind:'heroChoice',purpose,slotKey:p._activePower,round:r.round,title:extra.title||heroOf(p).title,options:choices.map(c=>({...copy(c),uid:'hc'+(++r.seq)})),...extra});}
+ const harborTier=p=>Math.min(6,p.tier+1,1+Math.floor(p.boughtThisRound/2));
  function definition(r,p){const h=heroOf(p),s=S(p),v={...h};
   if(h.id==='queen-azshara'&&(s.conquest||p.board.reduce((n,u)=>n+u.attack,0)>=30)){s.conquest=true;Object.assign(v,{title:'Наступление наг',text:'Раскопайте нагу.',passive:false,cost:1});}
   if(h.id==='ragnaros-the-firelord'&&s.unlocked)Object.assign(v,{title:'Сульфурас',text:'В конце вашего хода крайние левое и правое существа получают +8/+8.',passive:true});
   if(h.id==='lord-jaraxxus'&&s.portal)Object.assign(v,{title:'Портал в Круговерть Пустоты',text:'В начале вашего хода вы получаете 2 случайных демона.',passive:true});
   if(h.id==='kerrigan-queen-of-blades'){const stage=s.zergTier||1;v.cost=stage===1?6:8;v.passive=stage>=3;v.title=stage===1?'Омут рождения':stage===2?'Логово':'Улей';v.text=stage>=3?'Ваши зерги могут превращаться в зергов 2-го и 3-го уровня.':'Открывает зергов '+(stage+1)+'-го уровня. Каждый ход стоит на (1) меньше.';}
   if(h.id==='cariel-roame')v.text='Даёт '+(s.targets||1)+' случайным вашим существам +'+(s.attack||1)+' / +'+(s.health||1)+'. После каждого боя выберите улучшение.';
+  if(h.effect==='amberEarlyTimewarp')v.text=p.stats.spent<36?'Карты из первого визита откроются после траты ещё '+(36-p.stats.spent)+' золота.':'Карты из первого визита открыты.';
+  if(h.effect==='amberHarborSearch')v.text='Раскопайте существо уровня '+harborTier(p)+'. Каждые две покупки существ в этот ход повышают уровень раскопки.';
   if(h.id==='galewing'&&s.flight)v.text='Маршрут: '+s.flight.name+'. Прибытие на '+s.flight.due+'-м ходу.';
   return v;
  }
@@ -37,7 +40,7 @@ exports.create=(H,clone)=>{
  function updateProgress(r,p){const s=S(p);if(id(p)==='queen-azshara'&&p.board.reduce((n,u)=>n+u.attack,0)>=30)s.conquest=true;checkThorim(r,p);}
  function onRound(r,p){const h=heroOf(p),s=S(p);if(s.round===r.round)return;s.round=r.round;s.bought=[];s.turnCards=0;s.copiedThisTurn=false;
   if(['farseer-nobundo','heistbaron-togwaggle','kerrigan-queen-of-blades'].includes(h.id)&&r.round>(s.acquiredRound||1))s.discount=(s.discount||0)+1;
-  if(h.id==='a-f-kay'&&r.round<=2||h.id==='ambassador-faelin'&&r.round===1)p.gold=0;
+  if(h.id==='a-f-kay'&&r.round<=2||(h.id==='ambassador-faelin'||h.effect==='amberEarlyTimewarp')&&r.round===1)p.gold=0;
   if(h.id==='a-f-kay'&&r.round===3){options(r,p,3);options(r,p,4);}
   if(h.id==='nozdormu'){p.freeRefreshes++;p.freeRoll=false;}
   if(h.id==='tickatus'&&r.round%4===0)H.season().prize(r,p,1,Math.min(4,r.round/4));
@@ -142,6 +145,7 @@ exports.create=(H,clone)=>{
    case 'millificent-manastorm':{const a=H.discoverOptions(r,p.tier,false,'mech',c=>c.keywords.includes('magnetic'));if(a.length){p.discoveries.push(a);p.discoveryModes.push({zone:'hand'});}break;}
    case 'alexstrasza':{const opts=H.discoverOptions(r,p.tier,false,'dragon');if(opts.length){p.discoveries.push(opts);p.discoveryModes.push({zone:'hand'});}break;}
    case 'queen-azshara':{const opts=H.discoverOptions(r,p.tier,false,'naga');if(opts.length){p.discoveries.push(opts);p.discoveryModes.push({zone:'hand'});}break;}
+   case 'amber-harbor-guide':options(r,p,harborTier(p));break;
    case 'the-rat-king':{const tribe=s.ratTribe||r.activeTribes[0],opts=H.discoverOptions(r,p.tier,false,tribe);if(opts.length){p.discoveries.push(opts);p.discoveryModes.push({zone:'hand'});}break;}
    case 'professor-putricide':H.creations().begin(r,p,p._activePower);break;
    case 'etc-band-manager':{const pool=content().buddyPool.filter(n=>{const c=card(n);return c&&c.tier<=p.tier;}),a=shuffle(r,pool).slice(0,3).map(n=>make(r,n));if(a.length){p.discoveries.push(a);p.discoveryModes.push({zone:'hand'});}break;}

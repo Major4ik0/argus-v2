@@ -1,4 +1,5 @@
 'use strict';
+const {invocationIds}=require('./public/season15');
 const MinionInfo=require('./public/minion-info');
 const SpellValues=require('./public/spell-values');
 exports.create=H=>{
@@ -13,6 +14,7 @@ exports.create=H=>{
   function targetFor(p,s,uid){return (s.target==='shop'?p.shop.filter(Boolean):[...p.board,...(s.target==='friendly'?p.shop.filter(Boolean):[])]).find(u=>u.uid===uid);}
   function validate(r,p,s,args={}){
     if(s.unplayable)fail('Эта карта преобразуется в руке в начале следующего хода.');
+    if(s.unlockSpent>p.stats.spent)fail('Для этой карты нужно потратить ещё '+(s.unlockSpent-p.stats.spent)+' золота.');
     if(s.lockedUntil>r.round)fail('Карта станет доступна в раунде '+s.lockedUntil+'.');
     if(s.playChoices&&!['first','second'].includes(args.choice))fail('Выберите один из двух эффектов.');
     const u=s.target?targetFor(p,s,args.uid):null;
@@ -54,6 +56,14 @@ exports.create=H=>{
     }
     if(s.playChoices)H.Minions().onChoiceSpell(r,p,s);H.Ab().onPlay(r,p,s);H.mergeTriples(r,p);return s;
   }
+  function recast(r,p,s,preferred){
+    if(s.spellEffect==='heroCard')return;
+    const args=autoArgs(r,p,s);
+    if(s.target&&preferred&&targetFor(p,s,preferred.uid)&&(!s.targetTribe||hasTribe(preferred,s.targetTribe)))args.uid=preferred.uid;
+    let u;
+    try{u=validate(r,p,s,args);}catch{return;}
+    resolve(r,p,s,u,args,false);
+  }
   function apply(r,p,id,args={}){const s=make(r,id),board=args.board||p.board;const u=s.target?[...board,...p.shop.filter(Boolean)].find(t=>t.uid===args.uid):null;resolve(r,p,s,u,args,false);return s;}
   function resolve(r,p,s,u,args={},fromHand=true){
     const M=H.Minions(),board=args.board||p.board,context={...p,board},repeats=SpellValues.repetitions(s,context,!!s.target&&board.includes(u));
@@ -67,6 +77,50 @@ exports.create=H=>{
       case 'chamber':H.Ab().deityBuff(r,p,...SpellValues.buff(s,context,s.a,s.h));break;
       case 'corruptedCoin':p.gold+=2;break;
       case 'buff':boost(u,s.a,s.h);break;
+      case 'beastBlessing':{
+        const state=M.hs(p);
+        state.beastBlessingA=(state.beastBlessingA||0)+1;
+        state.beastBlessingH=(state.beastBlessingH||0)+1;
+        M.sync(p,board);
+        break;
+      }
+      case 'dragonGrowth':
+        for(const dragon of board.filter(t=>hasTribe(t,'dragon')))dragon.emberGrowth=(dragon.emberGrowth||0)+2;
+        break;
+      case 'emberGrowth':
+        if(u)u.emberGrowth=(u.emberGrowth||0)+3;
+        break;
+      case 'skeletonDeath':
+        if(u){u.skeletonRituals=(u.skeletonRituals||0)+1;u.deathrattle=true;}
+        break;
+      case 'randomTavernCasts':{
+        const options=spells.filter(card=>card.shopEligible!==false&&card.tier<=p.tier&&
+          card.spellEffect!=='randomTavernCasts'&&(!card.subtype||card.subtype==='tavern')&&
+          (!card.requiresTribe||r.activeTribes.includes(card.requiresTribe)));
+        for(let i=0;i<2;i++){
+          for(const card of shuffle(r,options)){
+            const spell=make(r,card.id);
+            const targets=spell.target?[u,...board,...p.shop.filter(Boolean)].filter(Boolean):[null];
+            const choice=spell.playChoices?pick(r,['first','second']):undefined;
+            let resolved=false;
+            for(const target of new Set(targets)){
+              const castArgs={uid:target?.uid,choice};
+              let valid;
+              try{valid=validate(r,{...p,board},spell,castArgs);}catch{continue;}
+              resolve(r,p,spell,valid,{...castArgs,board},false);
+              resolved=true;break;
+            }
+            if(resolved)break;
+          }
+        }
+        break;
+      }
+      case 'giveInvocations':
+        for(const id of invocationIds)give(r,p,make(r,id));
+        break;
+      case 'shieldAttack':
+        board.filter(t=>t.keywords.includes('shield')).forEach(t=>boost(t,s.a,0));
+        break;
       case 'elementalInvocation':
         boost(u,s.a,s.h);
         if(u&&hasTribe(u,'elemental')&&!u.keywords.includes(s.invocationKeyword)){
@@ -135,5 +189,5 @@ exports.create=H=>{
   function autoArgs(r,p,s){const list=s.target==='friendly'?[...p.board,...p.shop.filter(Boolean)]:p.board;const u=[...list].filter(t=>(!s.targetTribe||hasTribe(t,s.targetTribe))&&(!['tribeRecruit','naturalBlessing'].includes(s.spellEffect)||t.tribe!=='neutral')).sort((a,b)=>b.attack+b.health-a.attack-a.health)[0];return {uid:u?.uid,choice:s.playChoices?'first':undefined};}
   function beforeCombat(r,p,own,enemy){if(own[0]&&p.nextDouble)own[0].attack*=2**Math.min(10,p.nextDouble);for(let i=0;i<(p.nextInitiative||0);i++){const t=pick(r,enemy);if(t)t.health=1;}p.nextDouble=0;p.nextInitiative=0;}
   function afterCombat(p,winner,side){if(p.confidence){p.extraGold+=p.confidence*(winner===side?3:winner===-1?1:0);p.confidence=0;}}
-  return {make,tripleReward,apply,drawSpell,slots,fill,price,cast,buy,autoArgs,validate,beforeCombat,afterCombat,catalog:catalogSpells};
+  return {make,tripleReward,apply,recast,drawSpell,slots,fill,price,cast,buy,autoArgs,validate,beforeCombat,afterCombat,catalog:catalogSpells};
 };

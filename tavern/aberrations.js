@@ -3,7 +3,8 @@ exports.create=H=>{
  const id=u=>u?.ruleId,n=u=>u.golden?2:1,active=r=>r.activeTribes.includes('aberration'),combatTeams=new WeakMap(),teamOf=p=>combatTeams.get(p)?.()||p.board;
  const state=(r,p)=>p.aberrationState||(p.aberrationState={deity:r.deityId||130610,attack:1,health:1,discards:0,groups:{},deaths:0,awakened:false});
  const definitions=()=>Object.values(H.catalog),definition=number=>definitions().find(c=>c.ruleId===number);
- function setup(r){r.deityId=active(r)?H.pick(r,[130610,132532]):null;r.paradoxId=H.pick(r,[134704,134710,134708,...(r.activeTribes.includes('undead')||r.deityId===132532?[]:[134706]),...(r.deityId===132532?[]:[134716])]);}
+ function setup(r){r.deityId=active(r)?H.pick(r,[130610,132532,'amber_rift_keeper']):null;r.paradoxId=H.pick(r,[134704,134710,134708,...(r.activeTribes.includes('undead')||r.deityId===132532?[]:[134706]),...(r.deityId===132532?[]:[134716])]);}
+ const threshold=s=>definition(s.deity)?.threshold||4;
  const inPool=(r,c)=>!c.paradoxVariant||c.ruleId===r.paradoxId;
  function create(r,number,golden=false){const c=definition(number);if(!c)return null;const u=H.unit(r,c.id,golden);u.copies=0;u.poolCopies={};u.rewarded=golden;return u;}
  function deityBuff(r,p,a,h){if(!active(r))return;const s=state(r,p);s.attack+=a;s.health+=h;for(const u of (combatTeams.get(p)?.()||[]).filter(u=>u.deity&&u.health>0))H.buff(u,a*n(u),h*n(u));}
@@ -60,8 +61,15 @@ exports.create=H=>{
  }}
  function fillCombatSpace(ctx){if(!active(ctx.r))return;const {r,p,team,summon}=ctx,s=state(r,p);if(!s.pending||s.awakened||team.length>=7)return;const god=create(r,s.deity,!!s.golden);god.attack=s.attack*(s.golden?2:1);god.health=s.health*(s.golden?2:1);god.maxHealth=god.health;god.deity=true;s.awakened=true;s.pending=false;summon(god,Math.min(s.lastDeathIndex??team.length,team.length));
   if(s.deity===130610)distribute(r,team.filter(t=>t!==god&&t.health>0),god.attack*n(god),god.health*n(god));
+  if(s.deity==='amber_rift_keeper'){
+   const at=team.indexOf(god);
+   for(const neighbor of [team[at-1],team[at+1]].filter(Boolean)){
+    if(!neighbor.keywords.includes('resilient'))neighbor.keywords.push('resilient');
+    if(god.golden)H.buff(neighbor,2,2);
+   }
+  }
  }
- function onDeath(ctx,u){if(!active(ctx.r)||u.deity||!H.hasTribe(u,'aberration'))return;const s=state(ctx.r,ctx.p);s.dead.push(structuredClone(u));s.lastDeathIndex=ctx.index;s.deaths++;if(s.deaths>=4&&!s.awakened)s.pending=true;}
+ function onDeath(ctx,u){if(!active(ctx.r)||u.deity||!H.hasTribe(u,'aberration'))return;const s=state(ctx.r,ctx.p);s.dead.push(structuredClone(u));s.lastDeathIndex=ctx.index;s.deaths++;if(s.deaths>=threshold(s)&&!s.awakened)s.pending=true;}
  function deathrattle(ctx,u){const {r,p,team,summon}=ctx;switch(id(u)){
   case 133104:for(let i=0;i<n(u);i++)summon(tentacle(r),ctx.index);team.forEach(t=>H.buff(t,n(u),0));break;
   case 131700:for(let i=0;i<n(u);i++)H.give(r,p,randomSpell(r,p,1));break;
@@ -74,6 +82,6 @@ exports.create=H=>{
  }}
  function afterAttack(ctx,u){if(id(u)!==131702)return;const living=ctx.enemy.filter(t=>t.health>0),max=Math.max(...living.map(t=>t.health)),target=H.pick(ctx.r,living.filter(t=>t.health===max));if(target)ctx.hit(target,u.attack*n(u),u);}
  function rally(ctx,u){if(id(u)!==134708)return;const counts={};for(const t of ctx.team)for(const tribe of ctx.r.activeTribes)if(H.hasTribe(t,tribe))counts[tribe]=(counts[tribe]||0)+1;const maximum=Math.max(...Object.values(counts)),tribe=H.pick(ctx.r,Object.keys(counts).filter(t=>counts[t]===maximum));for(let k=0;k<n(u);k++)H.give(ctx.r,ctx.p,H.draw(ctx.r,ctx.p.tier,false,tribe));}
- function view(r,p,combat=false){if(!active(r))return null;const s=state(r,p),c=definition(s.deity);return {id:s.deity,name:c?.name||'Божество',image:s.golden?c?.goldenImage:c?.image,golden:!!s.golden,attack:s.attack*(s.golden?2:1),health:s.health*(s.golden?2:1),text:s.golden?c?.goldenText:c?.text,progress:combat?Math.min(4,s.deaths):0,threshold:4,awakened:combat&&s.awakened,discarded:s.discards};}
+ function view(r,p,combat=false){if(!active(r))return null;const s=state(r,p),c=definition(s.deity);return {id:s.deity,name:c?.name||'Божество',image:s.golden?c?.goldenImage:c?.image,golden:!!s.golden,attack:s.attack*(s.golden?2:1),health:s.health*(s.golden?2:1),text:s.golden?c?.goldenText:c?.text,progress:combat?Math.min(threshold(s),s.deaths):0,threshold:threshold(s),awakened:combat&&s.awakened,discarded:s.discards};}
  return {setup,inPool,state,create,view,sync,deityBuff,onAdded,onPlayed,discard,battlecry,onPlay,onSell,activate,onEnd,onCast,onBattlecry,beginCombat,endCombat,onDeath,fillCombatSpace,deathrattle,afterAttack,rally};
 };

@@ -44,16 +44,22 @@ exports.create=H=>{
  function onCast(r,p,s,target,board=p.board){if(tavern(s)){const n=trinkets(p,112399).length+2*trinkets(p,115226).length;if(n){H.minions().hs(p).undeadA=(p.hs.undeadA||0)+n;H.minions().sync(p,board);}}check(r,p,board);}
  function onDiscover(r,p,u){if(reward(p,90916))give(r,p,H.clone(r,u));check(r,p);}
  function onEnd(r,p){if(p.anomaly===118670&&r.round%2===0&&p.board[0])give(r,p,H.clone(r,p.board[0],true,false));p.maxGold+=trinkets(p,111448).length;check(r,p);}
- function beforeCombat(r,p,ctx){const team=ctx.team;
+ function beforeCombat(r,p,ctx){const team=ctx.team;state(p).charmUsed=false;
   if(reward(p,89473))for(const u of [...new Set([team[0],team.at(-1)].filter(Boolean))])if(!u.golden){const base=H.catalog[u.id];buff(u,base?.attack||u.attack,base?.health||u.health);u.golden=true;u.rewarded=true;H.minions().stateBonus(u,p);}
   if(reward(p,89481)&&team.length<7){const u=[...team].sort((a,b)=>b.health-a.health)[0];if(u)ctx.summon(H.clone(r,u),team.length);}
   if(trinkets(p,111488).length)for(const u of team)if(u.tribe==='neutral')buff(u,2*u.attack,2*u.health);
   check(r,p,team);
+ }
+ function onAttack(ctx,u){
+  const {p,team}=ctx,s=state(p);
+  if(!trinkets(p,'amber_echo_charm').length||s.charmUsed||!hasTribe(u,'beast'))return;
+  const target=team.find(t=>t!==u&&t.health>0&&t.deathrattle);
+  if(target){s.charmUsed=true;ctx.triggerDeath(target);}
  }
  function afterCombat(r,p,winner,side){if(reward(p,93074)){const u=p.lastDeaths?.filter(u=>!u.deity).at(-1);if(u)give(r,p,H.clone(r,u,true,false));}if(p.anomaly===102455){if(winner===side)H.discover(r,p,p.tier);else if(winner!==-1)give(r,p,H.draw(r,Math.max(1,p.tier-1),true));}check(r,p);}
  const buyCost=(r,p,cost)=>p.anomaly===102085&&!p.boughtThisRound?0:reward(p,104818)?Math.min(cost,2):cost;
  const spellDiscount=p=>reward(p,110298)?1:0;
  const extraEnd=p=>trinkets(p,120873).length;
  const shopMinTier=p=>trinkets(p,113101).length?3:1;
- return {questOffers,trinketOffers,initialize,choose,settle,onRound,onShop,onBuy,onBuySpell,onPlay,onCast,onDiscover,onEnd,beforeCombat,afterCombat,check,buyCost,spellDiscount,extraEnd,shopMinTier,spellDiscover,reward,metric};
+ return {questOffers,trinketOffers,initialize,choose,settle,onRound,onShop,onBuy,onBuySpell,onPlay,onCast,onDiscover,onEnd,beforeCombat,onAttack,afterCombat,check,buyCost,spellDiscount,extraEnd,shopMinTier,spellDiscover,reward,metric};
 };

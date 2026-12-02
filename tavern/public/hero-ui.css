@@ -116,3 +116,6 @@
  .compact-hero .power-slot{width:48px}
 }
 @media(prefers-reduced-motion:reduce){.hero-tooltip{transition:none}}
+
+.hero-art-symbol{display:grid;place-items:center;min-height:1em;aspect-ratio:4/5;background:radial-gradient(ellipse at 50% 30%,#71502a,#281d17 75%);color:#f5d894;font-size:1.75em;border-radius:8px}
+.hero-art-symbol.full-card{font-size:4em}

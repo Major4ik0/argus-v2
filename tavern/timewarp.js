@@ -25,13 +25,14 @@ exports.create=H=>{
   const shop=p.timewarp,u=shop?.active&&shop.offers.find(c=>c.uid===uid&&!c.bought);if(!u)H.fail('Эта карта хрономалии недоступна.');
   if(shop.chronum<u.chronumCost)H.fail('Недостаточно хронума.');
   if(u.powerHero&&(H.powers().slots(p).length>=2||H.powers().slots(p).some(s=>s.heroId===u.powerHero)))H.fail('Эта вторая способность уже недоступна.');
+  if(!u.castWhenBought&&p.hand.length>=10)H.fail('В руке максимум 10 карт.');
   shop.chronum-=u.chronumCost;u.bought=true;
   if(u.powerHero)H.powers().add(r,p,u.powerHero);
   else if(u.castWhenBought)H.season().cast(r,p,u,null,{});
-  else {const card=u.kind==='spell'?H.spell(r,u.id):H.unit(r,u.id);card.copies=0;card.poolCopies={};p.hand.push(card);H.own(p,card);p.stats.cardsAdded=(p.stats.cardsAdded||0)+1;}
+  else {const card=u.kind==='spell'?H.spell(r,u.id):H.unit(r,u.id);card.copies=0;card.poolCopies={};if(shop.source==='amber-oracle'){card.unlockSpent=36;card.lockedUntil=Number.MAX_SAFE_INTEGER;}H.give(r,p,card);}
   H.mergeTriples(r,p);
  }
  function onRound(r,p){if(r.features.timewarp&&[6,9].includes(r.round))open(r,p,r.round===6?'lesser':'greater');}
- function auto(r,p){let guard=0;while(p.timewarp?.active&&guard++<20){const affordable=p.timewarp.offers.filter(u=>!u.bought&&u.chronumCost<=p.timewarp.chronum);if(affordable.length){const u=affordable.find(c=>c.powerHero)||H.pick(r,affordable);buy(r,p,u.uid);}else close(r,p);}}
+ function auto(r,p){let guard=0;while(p.timewarp?.active&&guard++<20){const affordable=p.timewarp.offers.filter(u=>!u.bought&&u.chronumCost<=p.timewarp.chronum&&(u.castWhenBought||p.hand.length<10));if(affordable.length){const u=affordable.find(c=>c.powerHero)||H.pick(r,affordable);buy(r,p,u.uid);}else close(r,p);}}
  return {open,close,buy,onRound,auto,options,eligible};
 };
