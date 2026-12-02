@@ -13,15 +13,15 @@ def _sync_authenticate_ad(username: str, password: str) -> bool:
     if not clean_user or not clean_pass:
         return False
 
-    # 1. Резервный dev-режим (для начального администратора и суперпользователей)
+    # 1. Резервный dev-режим (только в APP_ENV=dev)
     allowed_dev_users = {
         "admin",
         "24-zhuravlev.a.d",
         getattr(settings, "initial_admin", "admin").lower(),
     }
-    if getattr(settings, "dev_mode", False):
-        dev_pass = getattr(settings, "dev_password", "admin")
-        if clean_user.lower() in allowed_dev_users and clean_pass == dev_pass:
+    if not getattr(settings, "is_prod", False) and getattr(settings, "dev_mode", False):
+        dev_pass = getattr(settings, "dev_password", "")
+        if dev_pass and clean_user.lower() in allowed_dev_users and clean_pass == dev_pass:
             print(f"[AUTH DEV] Вход через DEV-пароль: {clean_user}")
             return True
 

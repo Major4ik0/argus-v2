@@ -24,6 +24,7 @@ import {
   Calendar,
   Maximize2,
   Check,
+  KeyRound,
 } from 'lucide-react'
 import { AdminKioskTab } from './AdminKioskTab'
 import { fetchKioskSettings, updateKioskSettings } from '../api'
@@ -39,9 +40,15 @@ export interface AdminPermissions {
 }
 
 export interface AdminUserItem {
+  id?: number
   username: string
+  full_name?: string
+  role?: 'owner' | 'admin' | 'editor' | 'viewer' | string
+  is_active?: boolean
+  has_password?: boolean
   added_by: string
   created_at: string
+  updated_at?: string
   is_superadmin: boolean
   permissions: AdminPermissions
 }
@@ -79,6 +86,7 @@ export interface SystemMonitoringData {
     id: number
     teacher_id: number
     teacher_name: string
+    military_rank?: string
     academic_degree?: string
     confidence: number
     recognized_at: string
@@ -191,6 +199,9 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
   // Вкладка: Пользователи и права
   const [admins, setAdmins] = useState<AdminUserItem[]>([])
   const [newUsername, setNewUsername] = useState('')
+  const [newFullName, setNewFullName] = useState('')
+  const [newRole, setNewRole] = useState<'owner' | 'admin' | 'editor' | 'viewer'>('admin')
+  const [newPassword, setNewPassword] = useState('')
   const [newPermissions, setNewPermissions] = useState<AdminPermissions>({
     can_view_admin: true,
     can_edit_schedule: true,
@@ -199,6 +210,8 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
     can_view_kafedra: true,
     can_view_journal: true,
   })
+  const [passwordEditUser, setPasswordEditUser] = useState<string | null>(null)
+  const [passwordEditValue, setPasswordEditValue] = useState('')
   const [adminsLoading, setAdminsLoading] = useState(false)
   const [accessError, setAccessError] = useState<string | null>(null)
   const [accessSuccess, setAccessSuccess] = useState<string | null>(null)
@@ -321,7 +334,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
     }
   }, [isOpen])
 
-  // Добавление пользователя с гранулярными правами
+  // Добавление пользователя в PostgreSQL с ролью, паролем и гранулярными правами
   const handleAddAdmin = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newUsername.trim()) return
@@ -331,19 +344,71 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
     try {
       const res = await axios.post('/api/v1/admin/users/add', {
         username: newUsername.trim(),
+        full_name: newFullName.trim() || undefined,
+        role: newRole,
+        password: newPassword.trim() || undefined,
+        is_active: true,
         current_user: currentUser,
         permissions: newPermissions,
       })
       if (res.data.success) {
-        setAccessSuccess(`Пользователь ${newUsername.trim()} успешно добавлен`)
+        setAccessSuccess(`Пользователь ${newUsername.trim()} сохранен в PostgreSQL`)
         setNewUsername('')
+        setNewFullName('')
+        setNewPassword('')
         await loadAdmins()
       }
     } catch (err: unknown) {
       if (axios.isAxiosError(err) && err.response?.data?.detail) {
         setAccessError(err.response.data.detail)
       } else {
-        setAccessError('Не удалось добавить администратора')
+        setAccessError('Не удалось добавить пользователя')
+      }
+    }
+  }
+
+  // Смена роли или активности пользователя
+  const handleUpdateUserMeta = async (
+    targetUser: string,
+    patch: { role?: string; is_active?: boolean }
+  ) => {
+    setAccessError(null)
+    try {
+      await axios.put(`/api/v1/admin/users/${targetUser}`, {
+        current_user: currentUser,
+        ...patch,
+      })
+      await loadAdmins()
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err) && err.response?.data?.detail) {
+        setAccessError(err.response.data.detail)
+      } else {
+        setAccessError('Не удалось обновить пользователя')
+      }
+    }
+  }
+
+  // Смена пароля пользователя
+  const handleSaveUserPassword = async (targetUser: string) => {
+    if (!passwordEditValue.trim() || passwordEditValue.trim().length < 4) {
+      setAccessError('Пароль должен содержать минимум 4 символа')
+      return
+    }
+    setAccessError(null)
+    try {
+      await axios.put(`/api/v1/admin/users/${targetUser}/password`, {
+        current_user: currentUser,
+        password: passwordEditValue.trim(),
+      })
+      setAccessSuccess(`Пароль пользователя ${targetUser} обновлен`)
+      setPasswordEditUser(null)
+      setPasswordEditValue('')
+      await loadAdmins()
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err) && err.response?.data?.detail) {
+        setAccessError(err.response.data.detail)
+      } else {
+        setAccessError('Не удалось сменить пароль')
       }
     }
   }
@@ -641,9 +706,9 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                           <span className="font-semibold text-slate-900 dark:text-white">
                             {log.teacher_name}
                           </span>
-                          {log.academic_degree && (
+                          {(log.military_rank || log.academic_degree) && (
                             <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                              {log.academic_degree}
+                              {log.military_rank || log.academic_degree}
                             </span>
                           )}
                         </div>
@@ -682,29 +747,86 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
           {/* ================= ВКЛАДКА 2: ПРАВА И ДОСТУП ================= */}
           {activeTab === 'access' && (
             <div className="space-y-4">
-              {/* Форма добавления пользователя с чекбоксами прав */}
+              {/* Форма добавления пользователя с ролью, паролем и чекбоксами прав */}
               <form onSubmit={handleAddAdmin} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
-                  Назначение прав новому пользователю
+                  Создание / назначение пользователя системы (PostgreSQL)
                 </span>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative flex-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  <div className="relative">
                     <User className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Доменный логин (например: ivanov.i.i)"
+                      placeholder="Логин (ivanov.i.i)"
                       value={newUsername}
                       onChange={(e) => setNewUsername(e.target.value)}
                       className="w-full pl-9 pr-3 py-2 rounded-xl border text-xs bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-indigo-500"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition shrink-0"
+                  <input
+                    type="text"
+                    placeholder="ФИО (опционально)"
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border text-xs bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-indigo-500"
+                  />
+                  <select
+                    value={newRole}
+                    onChange={(e) => {
+                      const r = e.target.value as 'owner' | 'admin' | 'editor' | 'viewer'
+                      setNewRole(r)
+                      if (r === 'owner' || r === 'admin') {
+                        setNewPermissions({
+                          can_view_admin: true,
+                          can_edit_schedule: true,
+                          can_manage_kiosk: true,
+                          can_manage_theming: true,
+                          can_view_kafedra: true,
+                          can_view_journal: true,
+                        })
+                      } else if (r === 'editor') {
+                        setNewPermissions({
+                          can_view_admin: false,
+                          can_edit_schedule: true,
+                          can_manage_kiosk: false,
+                          can_manage_theming: false,
+                          can_view_kafedra: true,
+                          can_view_journal: true,
+                        })
+                      } else {
+                        setNewPermissions({
+                          can_view_admin: false,
+                          can_edit_schedule: false,
+                          can_manage_kiosk: false,
+                          can_manage_theming: false,
+                          can_view_kafedra: false,
+                          can_view_journal: false,
+                        })
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border text-xs bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
                   >
-                    <UserPlus className="w-4 h-4" />
-                    <span>Выдать доступ</span>
-                  </button>
+                    <option value="admin">Роль: Администратор (admin)</option>
+                    <option value="editor">Роль: Редактор (editor)</option>
+                    <option value="owner">Роль: Владелец (owner)</option>
+                    <option value="viewer">Роль: Наблюдатель (viewer)</option>
+                  </select>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      placeholder="Пароль (для локального входа)"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border text-xs bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="submit"
+                      className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition shrink-0"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>Сохранить</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Настройка прав при создании */}
@@ -802,19 +924,69 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                       className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/30 transition text-xs"
                     >
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-slate-900 dark:text-white">
                             {admin.username}
                           </span>
-                          {admin.is_superadmin && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
-                              Главный администратор
+                          {admin.full_name && admin.full_name !== admin.username && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              ({admin.full_name})
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              admin.is_superadmin || admin.role === 'owner'
+                                ? 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800'
+                                : admin.role === 'admin'
+                                ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-800'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {admin.role || (admin.is_superadmin ? 'owner' : 'admin')}
+                          </span>
+                          {admin.is_active === false && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
+                              Отключен
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">
-                          Назначил: {admin.added_by} • {admin.created_at}
+                        <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-2">
+                          <span>Назначил: {admin.added_by} • {admin.created_at}</span>
+                          {admin.has_password && (
+                            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                              <KeyRound className="w-3 h-3" />
+                              Локальный пароль
+                            </span>
+                          )}
                         </div>
+                        {passwordEditUser === admin.username && (
+                          <div className="mt-2 flex items-center gap-1.5">
+                            <input
+                              type="password"
+                              placeholder="Новый пароль (мин. 4 симв.)"
+                              value={passwordEditValue}
+                              onChange={(e) => setPasswordEditValue(e.target.value)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveUserPassword(admin.username)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
+                            >
+                              Сохранить
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPasswordEditUser(null)
+                                setPasswordEditValue('')
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-[11px]"
+                            >
+                              Отмена
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       {/* Чекбоксы разрешений */}
@@ -897,14 +1069,54 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                           <span>Электронный журнал</span>
                         </label>
 
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordEditUser(admin.username)
+                            setPasswordEditValue('')
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition"
+                          title="Сменить пароль"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                        </button>
+
                         {!admin.is_superadmin && (
-                          <button
-                            onClick={() => handleRemoveAdmin(admin.username)}
-                            className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition ml-2"
-                            title="Отозвать доступ"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <>
+                            <select
+                              value={admin.role || 'admin'}
+                              onChange={(e) => handleUpdateUserMeta(admin.username, { role: e.target.value })}
+                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                              title="Роль пользователя"
+                            >
+                              <option value="admin">admin</option>
+                              <option value="editor">editor</option>
+                              <option value="viewer">viewer</option>
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateUserMeta(admin.username, { is_active: admin.is_active === false })
+                              }
+                              className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                                admin.is_active === false
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              }`}
+                              title={admin.is_active === false ? 'Активировать' : 'Отключить'}
+                            >
+                              {admin.is_active === false ? 'Вкл' : 'Откл'}
+                            </button>
+
+                            <button
+                              onClick={() => handleRemoveAdmin(admin.username)}
+                              className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition ml-1"
+                              title="Удалить пользователя"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>

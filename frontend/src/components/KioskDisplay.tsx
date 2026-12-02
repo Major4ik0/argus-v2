@@ -20,6 +20,7 @@ import {
   Moon,
   FlipHorizontal,
   Volume2,
+  AlertTriangle,
 } from 'lucide-react'
 import {
   fetchCarouselSchedule,
@@ -31,50 +32,14 @@ import type {
   CarouselSchedule,
   TeacherWeeklySchedule,
   TeacherDepartmentSchedule,
-  DepartmentFacultyLegend,
-  TeacherWeeklyLesson,
 } from '../types/schedule'
 import { renderGroupBadge } from '../utils/groupFormat'
-
-const DEFAULT_FACULTIES: DepartmentFacultyLegend[] = [
-  { name: 'АСУ, РЭС', color: '#FFAAFF' },
-  { name: 'ПиПК', color: '#FFFF00' },
-  { name: 'СФ', color: '#AAFF00' },
-  { name: 'ВВОТП', color: '#95E7FF' },
-]
-
-// 7 дней недели: 1 - Пн ... 6 - Сб, 7 - Воскресенье (Выходной)
-const BASE_DAYS = [
-  { id: 1, name: 'Понедельник', short: 'ПН', isWeekend: false },
-  { id: 2, name: 'Вторник', short: 'ВТ', isWeekend: false },
-  { id: 3, name: 'Среда', short: 'СР', isWeekend: false },
-  { id: 4, name: 'Четверг', short: 'ЧТ', isWeekend: false },
-  { id: 5, name: 'Пятница', short: 'ПТ', isWeekend: false },
-  { id: 6, name: 'Суббота', short: 'СБ', isWeekend: false },
-  { id: 7, name: 'Воскресенье', short: 'ВС', isWeekend: true },
-]
-
-// Поиск пары по id дня недели (1..7) и номеру пары (1..4)
-// ВАЖНО: l.lesson_num исключен из поиска номера пары, чтобы не путать тему занятия (КР 1) с номером пары
-const findLesson = (
-  lessons: TeacherWeeklyLesson[] | undefined,
-  dayId: number,
-  periodNum: number
-): TeacherWeeklyLesson | undefined => {
-  if (!lessons || !Array.isArray(lessons)) return undefined
-  return lessons.find((l: any) => {
-    const lDow = Number(l.day_of_week ?? l.day ?? l.nday)
-    const lPair = Number(l.pair_number ?? l.period_num ?? l.pair)
-    return lDow === dayId && lPair === periodNum
-  })
-}
-
-const PAIR_ROWS = [
-  { num: 1, name: '1-2', time: '09:00 - 10:35' },
-  { num: 2, name: '3-4', time: '10:45 - 12:20' },
-  { num: 3, name: '5-6', time: '13:00 - 14:35' },
-  { num: 4, name: '7-8', time: '14:45 - 16:20' },
-]
+import {
+  DEFAULT_FACULTIES,
+  BASE_DAYS,
+  PAIR_ROWS,
+  findLesson,
+} from '../utils/kioskHelpers'
 
 export const KioskDisplay: React.FC = () => {
   // Время и дата
@@ -191,6 +156,7 @@ export const KioskDisplay: React.FC = () => {
   // Последний распознанный преподаватель
   const [lastRecognizedTeacher, setLastRecognizedTeacher] = useState<{
     full_name: string
+    military_rank?: string
     academic_degree?: string
   } | null>(null)
 
@@ -299,9 +265,22 @@ export const KioskDisplay: React.FC = () => {
       })
       .catch(() => {})
 
+    const handleLocalScheduleUpdate = () => {
+      loadKioskData()
+      if (currentTeacherIdRef.current) {
+        fetchTeacherWeeklySchedule(currentTeacherIdRef.current)
+          .then((data) => {
+            if (data) setActiveTeacherSchedule(data)
+          })
+          .catch(() => {})
+      }
+    }
+    window.addEventListener('schedule_updated', handleLocalScheduleUpdate)
+
     const refreshInterval = setInterval(loadKioskData, 5 * 60 * 1000)
     return () => {
       window.removeEventListener('kiosk_settings_updated', handleLocalSettingsUpdate)
+      window.removeEventListener('schedule_updated', handleLocalScheduleUpdate)
       clearInterval(refreshInterval)
     }
   }, [])
@@ -381,6 +360,10 @@ export const KioskDisplay: React.FC = () => {
       }
     })
   }, [currentTime, startDayMode])
+
+  const orderedDateSet = useMemo(() => {
+    return new Set(orderedDays.map((d) => d.dateStr))
+  }, [orderedDays])
 
   // 4. Аккуратная пошаговая прокрутка строго по одному преподавателю с настраиваемым темпом
   const scrollIntervalRef = useRef<any>(null)
@@ -476,7 +459,8 @@ export const KioskDisplay: React.FC = () => {
     setRecognitionConfidence(confidence)
     setLastRecognizedTeacher({
       full_name: teacherName,
-      academic_degree: activeTeacherSchedule?.academic_degree,
+      military_rank: activeTeacherSchedule?.military_rank || activeTeacherSchedule?.academic_degree,
+      academic_degree: activeTeacherSchedule?.military_rank || activeTeacherSchedule?.academic_degree,
     })
 
     // Защита от дублирования и параллельного спама:
@@ -495,11 +479,13 @@ export const KioskDisplay: React.FC = () => {
     try {
       const schedule = await fetchTeacherWeeklySchedule(teacherId)
       if (schedule.success) {
+        const rankPrefix = schedule.military_rank || schedule.rank || schedule.academic_degree
         setActiveTeacherSchedule(schedule)
-        setTeacherGreeting(`Здравствуйте, ${teacherName}!`)
+        setTeacherGreeting(rankPrefix ? `Здравствуйте, ${rankPrefix} ${teacherName}!` : `Здравствуйте, ${teacherName}!`)
         setLastRecognizedTeacher({
           full_name: teacherName,
-          academic_degree: schedule.academic_degree,
+          military_rank: rankPrefix,
+          academic_degree: rankPrefix,
         })
         setMode('teacher')
       }
@@ -547,23 +533,28 @@ export const KioskDisplay: React.FC = () => {
     setIsFaceDetected(false) // Ручной выбор мышкой
     currentTeacherIdRef.current = t.teacher_id
 
+    const rankPrefix = t.military_rank || t.rank || t.academic_degree
     setActiveTeacherSchedule({
       success: true,
       teacher_id: t.teacher_id,
       teacher_name: t.full_name,
-      academic_degree: t.academic_degree,
+      military_rank: t.military_rank,
+      military_rank_short: t.military_rank_short,
+      rank: t.rank,
+      academic_degree: rankPrefix,
       cathedra_name: t.cathedra_name,
       photo_url: t.photo_url,
       week_name: carouselData?.week_name || 'Текущая учебная неделя',
       lessons: t.lessons || [],
       total_lessons: (t.lessons || []).length,
     })
-    setTeacherGreeting(t.academic_degree ? `${t.academic_degree} ${t.full_name}` : t.full_name)
+    setTeacherGreeting(rankPrefix ? `${rankPrefix} ${t.full_name}` : t.full_name)
     setRecognitionConfidence(1.0)
     setTimerSeconds(maxTimerSeconds)
     setLastRecognizedTeacher({
       full_name: t.full_name,
-      academic_degree: t.academic_degree,
+      military_rank: rankPrefix,
+      academic_degree: rankPrefix,
     })
     setMode('teacher')
 
@@ -767,7 +758,7 @@ export const KioskDisplay: React.FC = () => {
                     : 'bg-sky-100 text-sky-800 border border-sky-300'
                 }`}
               >
-                ТАБЛО КАФЕДРЫ
+                ТАБЛО
               </span>
             </div>
             <div
@@ -775,7 +766,7 @@ export const KioskDisplay: React.FC = () => {
                 isDark ? 'text-slate-400' : 'text-slate-500'
               }`}
             >
-              {carouselData?.cathedra_title || 'Расписание занятий преподавателей кафедры'}
+              {carouselData?.cathedra_title || 'Расписание занятий преподавателей'}
             </div>
           </div>
         </div>
@@ -888,8 +879,30 @@ export const KioskDisplay: React.FC = () => {
         </div>
       </header>
 
-      {/* ================= ОСНОВНАЯ ЗОНА ОТОБРАЖЕНИЯ ================= */}
-      <main className="flex-1 min-h-0 w-full p-2 2xl:p-3 overflow-hidden flex flex-row gap-2 2xl:gap-3">
+        {/* ================= ОСНОВНАЯ ЗОНА ОТОБРАЖЕНИЯ ================= */}
+      <main className="flex-1 min-h-0 w-full p-2 2xl:p-3 overflow-hidden flex flex-col gap-2 2xl:gap-2.5">
+        {(carouselData?.operational_alerts?.length || activeTeacherSchedule?.operational_alerts?.length) ? (
+          <div
+            className={`px-3 py-1.5 rounded-xl border flex items-center gap-2.5 text-xs shrink-0 shadow-sm ${
+              isDark
+                ? 'bg-amber-950/60 border-amber-600/60 text-amber-200'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-black uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
+              <AlertTriangle className="w-4 h-4" />
+              <span>Срочная замена / перенос аудитории</span>
+            </div>
+            <div className="flex-1 truncate font-semibold">
+              {(carouselData?.operational_alerts || activeTeacherSchedule?.operational_alerts || [])
+                .slice(0, 3)
+                .map((a) => `${a.created_at ? `[${a.created_at}] ` : ''}${a.title}`)
+                .join('  •  ')}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex-1 min-h-0 w-full flex flex-row gap-2 2xl:gap-3">
         {mode === 'carousel' ? (
           /* ================= РЕЖИМ 1: СВОДНАЯ СЕТКА РАСПИСАНИЯ ПО ORGANIZE.UI (ВЕРТИКАЛЬНЫЕ ПАРЫ) ================= */
           <div
@@ -1093,9 +1106,9 @@ export const KioskDisplay: React.FC = () => {
                                     )}
                                   </div>
 
-                                  {/* Должность / ученая степень */}
+                                  {/* Воинское звание преподавателя из БД */}
                                   <span className="text-[8px] 2xl:text-[9px] font-extrabold text-sky-500 uppercase tracking-wide mb-0.5 block leading-tight truncate max-w-full px-0.5">
-                                    {teacher.academic_degree || teacher.rank || 'Преподаватель'}
+                                    {teacher.military_rank || teacher.rank || teacher.academic_degree || 'Преподаватель'}
                                   </span>
 
                                   {/* ФИО преподавателя */}
@@ -1132,7 +1145,7 @@ export const KioskDisplay: React.FC = () => {
 
                             {/* 7 ячеек занятий по дням недели */}
                             {orderedDays.map((day) => {
-                              const event = findLesson(teacher.lessons, day.id, pairNum)
+                              const event = findLesson(teacher.lessons, day.id, pairNum, day.dateStr, orderedDateSet)
                               const isToday = currentDayId === day.id
 
                               if (!event) {
@@ -1199,10 +1212,23 @@ export const KioskDisplay: React.FC = () => {
                                 >
                                   {/* Карточка пары: 4 белые плашки на фоне факультета */}
                                   <div
-                                    className="w-full h-full p-1 2xl:p-1.5 rounded-lg flex flex-col justify-center items-center gap-0.5 select-none transition-transform hover:scale-[1.01] shadow-sm border border-slate-300/40"
+                                    className={`relative w-full h-full p-1 2xl:p-1.5 rounded-lg flex flex-col justify-center items-center gap-0.5 select-none transition-transform hover:scale-[1.01] shadow-sm border ${
+                                      event.has_operational_change
+                                        ? 'border-amber-500 ring-2 ring-amber-400/70'
+                                        : 'border-slate-300/40'
+                                    }`}
                                     style={{ backgroundColor: fColor }}
                                     title={`${lessonTypeStr}\n${roomStr}\nГруппы: ${allGroupsTooltip}\n${courseStr}`}
                                   >
+                                    {event.has_operational_change && (
+                                      <span
+                                        className="absolute -top-1 -right-1 px-1 py-0.5 rounded bg-amber-500 text-slate-950 text-[8px] font-black uppercase flex items-center gap-0.5 shadow"
+                                        title="Оперативное изменение на сегодня"
+                                      >
+                                        <AlertTriangle className="w-2.5 h-2.5" />
+                                        <span>Замена</span>
+                                      </span>
+                                    )}
                                     {/* 1. Тип занятия */}
                                     <div className={`w-full bg-white text-slate-900 font-extrabold rounded-full text-center shadow-xs border border-slate-200/60 leading-tight truncate ${pillFontClass}`}>
                                       {lessonTypeStr}
@@ -1292,7 +1318,7 @@ export const KioskDisplay: React.FC = () => {
                           : 'bg-sky-100 text-sky-800 border-sky-300'
                       }`}
                     >
-                      {activeTeacherSchedule?.academic_degree || 'Преподаватель'}
+                      {activeTeacherSchedule?.military_rank || activeTeacherSchedule?.rank || activeTeacherSchedule?.academic_degree || 'Преподаватель'}
                     </span>
                   </div>
                   <div
@@ -1438,7 +1464,9 @@ export const KioskDisplay: React.FC = () => {
                       const lesson = findLesson(
                         activeTeacherSchedule?.lessons,
                         day.id,
-                        pairRow.num
+                        pairRow.num,
+                        day.dateStr,
+                        orderedDateSet
                       )
                       const isToday = currentDayId === day.id
                       const fColor = lesson?.faculty_color || '#FFAAFF'
@@ -1520,6 +1548,7 @@ export const KioskDisplay: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </main>
 
       {/* ================= ПЛАВАЮЩЕЕ ПЕРЕТАСКИВАЕМОЕ ОКНО ВИДЕОКАМЕРЫ (НА ЛЮБОМ ЭКРАНЕ) ================= */}

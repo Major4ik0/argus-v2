@@ -22,7 +22,8 @@ class TeacherWorkloadCard(BaseModel):
     cathedra_name: Optional[str] = Field(default=None, description="Название кафедры")
     pmk_id: Optional[int] = Field(default=None, description="ID ПМК (1 или 2)")
     pmk_name: Optional[str] = Field(default=None, description="Название ПМК (например, 'ПМК 1')")
-    academic_degree: Optional[str] = Field(default=None, description="Ученая степень/звание")
+    academic_degree: Optional[str] = Field(default=None, description="Воинское звание")
+    military_rank: Optional[str] = Field(default=None, description="Воинское звание из БД")
 
     # Разбивка по часам (1 пара = 2 академических часа)
     lectures_hours: int = Field(default=0, description="Лекции (акад. часы)")
@@ -60,6 +61,7 @@ class TeacherWorkloadDetailResponse(BaseModel):
     pmk_name: Optional[str] = None
     cathedra_name: Optional[str] = None
     academic_degree: Optional[str] = None
+    military_rank: Optional[str] = None
     total_hours: int = 0
     total_lessons: int = 0
     lectures_hours: int = 0

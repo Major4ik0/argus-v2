@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import os
 import json
 import logging
 import asyncio
@@ -210,29 +211,32 @@ class SettingsService:
 
         current_config = await self.get_config(conn=conn)
 
-        # Реакция на изменение камеры / распознавания
-        try:
-            cam_source_changed = str(old_settings.get("camera_source")) != str(current_config.get("camera_source"))
-            is_active_changed = old_settings.get("is_active") != current_config.get("is_active")
+        # Реакция на изменение камеры / распознавания (в embedded-режиме перезапускаем локально, в worker-режиме через NOTIFY)
+        vision_mode = os.environ.get("VISION_MODE", "worker").strip().lower()
+        if vision_mode == "embedded":
+            try:
+                cam_source_changed = str(old_settings.get("camera_source")) != str(current_config.get("camera_source"))
+                is_active_changed = old_settings.get("is_active") != current_config.get("is_active")
 
-            if cam_source_changed or is_active_changed:
-                face_recognition_service.restart_camera(
-                    camera_source=str(current_config.get("camera_source", "0")),
-                    threshold=float(current_config.get("camera_similarity_threshold", 0.45)),
-                    idle_timeout=int(current_config.get("carousel_interval", 6)),
-                    is_active=bool(current_config.get("is_active", True)),
-                    flip_horizontal=bool(current_config.get("camera_mirror", True)),
-                )
-            else:
-                face_recognition_service.recognition_threshold = float(current_config.get("camera_similarity_threshold", 0.45))
-                face_recognition_service.idle_timeout = int(current_config.get("carousel_interval", 6))
-                face_recognition_service.is_active = bool(current_config.get("is_active", True))
-                face_recognition_service.set_flip_horizontal(bool(current_config.get("camera_mirror", True)))
-        except Exception as cam_err:
-            logger.error(f"[SettingsService] Ошибка обновления параметров камеры: {cam_err}")
+                if cam_source_changed or is_active_changed:
+                    face_recognition_service.restart_camera(
+                        camera_source=str(current_config.get("camera_source", "0")),
+                        threshold=float(current_config.get("camera_similarity_threshold", 0.45)),
+                        idle_timeout=int(current_config.get("carousel_interval", 6)),
+                        is_active=bool(current_config.get("is_active", True)),
+                        flip_horizontal=bool(current_config.get("camera_mirror", True)),
+                    )
+                else:
+                    face_recognition_service.recognition_threshold = float(current_config.get("camera_similarity_threshold", 0.45))
+                    face_recognition_service.idle_timeout = int(current_config.get("carousel_interval", 6))
+                    face_recognition_service.is_active = bool(current_config.get("is_active", True))
+                    face_recognition_service.set_flip_horizontal(bool(current_config.get("camera_mirror", True)))
+            except Exception as cam_err:
+                logger.error(f"[SettingsService] Ошибка обновления параметров камеры: {cam_err}")
 
-        # Рассылка SETTINGS_UPDATED всем клиентам
+        # Рассылка SETTINGS_UPDATED всем клиентам и воркеру через PostgreSQL NOTIFY
         try:
+            from .pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
             broadcast_payload = {
                 "event": "SETTINGS_UPDATED",
                 "settings": {
@@ -258,7 +262,7 @@ class SettingsService:
                     "is_active": current_config.get("is_active", True),
                 }
             }
-            await face_recognition_service.ws_manager.broadcast(broadcast_payload)
+            await broadcast_cluster_event(broadcast_payload, conn=active_conn, channel=CHANNEL_SETTINGS_SYNC)
         except Exception as ws_err:
             logger.warning(f"[SettingsService] Ошибка рассылки WebSocket: {ws_err}")
 

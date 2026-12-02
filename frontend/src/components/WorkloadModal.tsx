@@ -431,9 +431,9 @@ export const WorkloadModal: React.FC<WorkloadModalProps> = ({ isOpen, onClose })
                           <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700/50">
                             {teacher.pmk_name || `ПМК ${teacher.pmk_id}`}
                           </span>
-                          {teacher.academic_degree && (
+                          {(teacher.military_rank || teacher.academic_degree) && (
                             <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {teacher.academic_degree}
+                              {teacher.military_rank || teacher.academic_degree}
                             </span>
                           )}
                         </div>
@@ -709,10 +709,10 @@ export const WorkloadModal: React.FC<WorkloadModalProps> = ({ isOpen, onClose })
                       <span>{teacherDetail?.cathedra_name || 'Кафедра АСУ'}</span>
                       <span>•</span>
                       <span className="text-sky-600 dark:text-sky-400">{teacherDetail?.pmk_name}</span>
-                      {teacherDetail?.academic_degree && (
+                      {(teacherDetail?.military_rank || teacherDetail?.academic_degree) && (
                         <>
                           <span>•</span>
-                          <span className="text-slate-500 dark:text-slate-400">{teacherDetail.academic_degree}</span>
+                          <span className="text-slate-500 dark:text-slate-400">{teacherDetail.military_rank || teacherDetail.academic_degree}</span>
                         </>
                       )}
                     </div>

@@ -122,6 +122,7 @@ export interface SmartTeacherRecommendation {
   firstname?: string
   patronymic?: string
   degree_short?: string
+  military_rank?: string
   degree_id?: number
   id_pmk?: number
   pmk_name?: string
@@ -179,6 +180,7 @@ export interface TeacherRecommendation {
   firstname?: string
   patronymic?: string
   degree_short?: string
+  military_rank?: string
   degree_id?: number
   id_pmk?: number
   total_count: number
@@ -218,6 +220,7 @@ export interface TeacherWorkloadCard {
   pmk_id?: number
   pmk_name?: string
   academic_degree?: string
+  military_rank?: string
   lectures_hours: number
   practical_hours: number
   lab_hours: number
@@ -246,6 +249,7 @@ export interface TeacherWorkloadDetailResponse {
   pmk_name?: string
   cathedra_name?: string
   academic_degree?: string
+  military_rank?: string
   total_hours: number
   total_lessons: number
   lectures_hours: number
@@ -315,9 +319,24 @@ export interface ExcelImportStats {
   skipped: number
 }
 
+export interface ScheduleConflictItem {
+  conflict_type: 'room' | 'teacher' | 'group' | string
+  severity?: string
+  sheid?: number
+  course_name?: string
+  group_name?: string
+  teacher_name?: string
+  room_name?: string
+  row_index?: number
+  date?: string
+  group?: string
+  message: string
+}
+
 export interface ExcelImportResponse {
   success: boolean
   message: string
+  import_batch_id?: string | null
   total_rows: number
   imported_count: number
   updated_count: number
@@ -328,9 +347,45 @@ export interface ExcelImportResponse {
   unmatched_groups?: string[]
   stats?: ExcelImportStats
   errors: ExcelRowError[]
+  conflicts?: ScheduleConflictItem[]
   created_ids: number[]
   detected_dates?: string[]
   target_variant_name?: string
+}
+
+export interface ExcelImportBatch {
+  import_batch_id: string
+  filename: string
+  actor_username: string
+  target_variant_id?: number | null
+  target_variant_name?: string | null
+  imported_count: number
+  updated_count: number
+  status: 'applied' | 'rolled_back' | string
+  created_at: string
+  rolled_back_at?: string | null
+  rolled_back_by?: string | null
+}
+
+export interface ScheduleVariantCalendar {
+  sh_var_id: number
+  sh_var_name: string
+  s_year_id?: number | null
+  week_start?: string | null
+  week_end?: string | null
+  updated_at?: string | null
+  lessons_count: number
+}
+
+export interface OperationalAlert {
+  id: number
+  sheid?: number | null
+  event_date: string
+  change_type: string
+  title: string
+  details?: Record<string, any>
+  actor_username?: string
+  created_at?: string
 }
 
 export interface UnifiedKioskConfig {
@@ -397,6 +452,9 @@ export interface TeacherBiometricStatus {
   cathedra_id?: number
   cathedra_name?: string
   degree_short?: string
+  military_rank?: string
+  military_rank_short?: string
+  rank?: string
   has_photo: boolean
   photos_count?: number
   photo_url?: string
@@ -459,6 +517,7 @@ export interface TeacherWeeklyLesson {
   faculty_name?: string
   faculty_short_name?: string
   faculty_color?: string
+  has_operational_change?: boolean
 }
 
 export interface TeacherWeeklySchedule {
@@ -466,11 +525,15 @@ export interface TeacherWeeklySchedule {
   teacher_id: number
   teacher_name: string
   academic_degree?: string
+  military_rank?: string
+  military_rank_short?: string
+  rank?: string
   cathedra_name?: string
   photo_url?: string
   week_name: string
   lessons: TeacherWeeklyLesson[]
   total_lessons: number
+  operational_alerts?: OperationalAlert[]
 }
 
 export interface DepartmentFacultyLegend {
@@ -482,6 +545,8 @@ export interface TeacherDepartmentSchedule {
   teacher_id: number
   full_name: string
   rank?: string
+  military_rank?: string
+  military_rank_short?: string
   academic_degree?: string
   cathedra_name?: string
   photo_url?: string
@@ -505,4 +570,5 @@ export interface CarouselSchedule {
   faculties?: DepartmentFacultyLegend[]
   department_teachers?: TeacherDepartmentSchedule[]
   slides: CarouselSlide[]
+  operational_alerts?: OperationalAlert[]
 }

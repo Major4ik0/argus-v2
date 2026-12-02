@@ -15,9 +15,15 @@ from starlette.responses import RedirectResponse
 from .core.config import settings
 from .core import database as db_module
 from .core.database import init_db_pool, close_db_pool, get_db_connection
+from .core.security import AuthenticatedUser, require_permission
 from .api.v1.router import api_router
 from .api.v1.logs import setup_log_broadcaster
-from .api.v1.admin import resolve_argus_token, get_user_permissions, ARGUS_SESSION_COOKIE
+from .api.v1.admin import (
+    get_admin_health_status,
+    resolve_argus_token,
+    get_user_permissions,
+    ARGUS_SESSION_COOKIE,
+)
 from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
 from .tavern import router as tavern_router, tavern_lifespan
@@ -27,6 +33,10 @@ logger = logging.getLogger("argus.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Проверка политики безопасности окружения и логирование приоритетов конфигурации
+    settings.enforce_environment_policy(raise_on_error=True)
+    settings.log_startup_summary(logger)
+
     # Действия при старте
     try:
         await init_db_pool()
@@ -34,10 +44,35 @@ async def lifespan(app: FastAPI):
         print(f"[PostgreSQL] Ошибка при старте пула БД: {e}")
     app.state.db_pool = db_module.pool
 
-    # Инициализация сервиса распознавания лиц
+    # Инициализация шины событий PostgreSQL LISTEN/NOTIFY и режима видеоаналитики
     loop = asyncio.get_running_loop()
     face_recognition_service.ws_manager.set_loop(loop)
     setup_log_broadcaster(loop)
+
+    vision_mode = os.environ.get("VISION_MODE", "worker").strip().lower()
+
+    async def _on_vision_event(payload: dict) -> None:
+        if payload.get("event") == "TEACHER_DETECTED":
+            face_recognition_service._active_teacher_id = payload.get("teacher_id")
+        elif payload.get("event") == "TIMEOUT_EXPIRED":
+            face_recognition_service._active_teacher_id = None
+        await face_recognition_service.ws_manager.broadcast(payload)
+
+    async def _on_biometrics_sync(_payload: dict) -> None:
+        active_pool = getattr(app.state, "db_pool", None) or db_module.pool
+        if active_pool:
+            await face_recognition_service.load_biometrics_from_db(active_pool)
+
+    async def _on_settings_sync(payload: dict) -> None:
+        await face_recognition_service.ws_manager.broadcast(payload)
+
+    from .services.pg_event_bus import PgEventBusListener
+    event_bus_listener = PgEventBusListener(
+        on_vision_event=_on_vision_event,
+        on_biometrics_sync=_on_biometrics_sync,
+        on_settings_sync=_on_settings_sync,
+    )
+    event_bus_listener.start()
 
     def db_log_callback(teacher_id: int, confidence: float):
         async def _log():
@@ -55,38 +90,40 @@ async def lifespan(app: FastAPI):
 
     try:
         active_pool = getattr(app.state, "db_pool", None) or db_module.pool
-        if active_pool:
-            # Если дисковый кэш был пуст, выполняем синхронизацию из PostgreSQL
-            if len(face_recognition_service.known_face_encodings) == 0:
-                await face_recognition_service.load_biometrics_from_db(active_pool)
+        if active_pool and len(face_recognition_service.known_face_encodings) == 0:
+            await face_recognition_service.load_biometrics_from_db(active_pool)
 
-            # 2. Загрузка параметров табло и запуск камеры
-            async with active_pool.acquire() as conn:
-                repo = KioskRepository(conn)
-                settings_dict = await repo.get_settings()
-                face_recognition_service.start(
-                    camera_source=str(settings_dict.get("camera_source", "0")),
-                    threshold=float(settings_dict.get("recognition_threshold", 0.48)),
-                    idle_timeout=int(settings_dict.get("idle_timeout", 6)),
-                    is_active=bool(settings_dict.get("is_active", True)),
-                    flip_horizontal=bool(settings_dict.get("camera_flip", True)),
-                )
+        if vision_mode == "embedded":
+            if active_pool:
+                async with active_pool.acquire() as conn:
+                    repo = KioskRepository(conn)
+                    settings_dict = await repo.get_settings()
+                    face_recognition_service.start(
+                        camera_source=str(settings_dict.get("camera_source", "0")),
+                        threshold=float(settings_dict.get("recognition_threshold", 0.48)),
+                        idle_timeout=int(settings_dict.get("idle_timeout", 6)),
+                        is_active=bool(settings_dict.get("is_active", True)),
+                        flip_horizontal=bool(settings_dict.get("camera_flip", True)),
+                    )
+            else:
+                face_recognition_service.start()
         else:
-            # Если база данных недоступна, запускаем камеру с настройками по умолчанию
-            face_recognition_service.start()
+            logger.info("Режим VISION_MODE=%s: захват камеры вынесен в отдельный воркер vision_worker.", vision_mode)
     except Exception as e:
-        print(f"Ошибка запуска видеоаналитики киоска: {e}")
+        print(f"Ошибка инициализации видеоаналитики киоска: {e}")
 
     async with tavern_lifespan(app):
         yield
 
     # Действия при остановке
-    try:
-        from .journal.main import cam as journal_cam
-        journal_cam.stop_threads()
-    except Exception:
-        pass
-    face_recognition_service.stop()
+    await event_bus_listener.stop()
+    if vision_mode == "embedded":
+        try:
+            from .journal.main import cam as journal_cam
+            journal_cam.stop_threads()
+        except Exception:
+            pass
+        face_recognition_service.stop()
     await close_db_pool()
 
 
@@ -259,6 +296,14 @@ async def health_check(conn: asyncpg.Connection = Depends(get_db_connection)):
         "database": "connected",
         "postgres_version": db_version,
     }
+
+
+@app.get("/api/admin/health-status", tags=["admin"], summary="Мониторинг состояния служб АРГУС")
+async def api_admin_health_status_alias(
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    return await get_admin_health_status(actor=actor, conn=conn)
 
 
 if os.path.exists(STATIC_DIR):

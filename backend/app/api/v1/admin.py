@@ -15,9 +15,33 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request, Response
 from pydantic import BaseModel
 
 from ...services.ad_auth import authenticate_ad
+from ...services.admin_service import (
+    AdminService,
+    ADMIN_ROLE_KEYS,
+    OWNER_LOGINS,
+    PERMISSION_KEYS,
+    SUPERADMINS,
+    default_permissions_dict,
+    get_user_permissions_sync,
+    is_superadmin_sync,
+    is_user_admin_sync,
+    resolve_session_cache,
+    verify_password,
+)
 from ...core.config import settings, DB_CONFIG_PATH, write_db_config_file, write_security_config_file
 from ...core.database import get_db_connection, restart_db_pool
+from ...core.sql_utils import MILITARY_RANK_TITLE_EXPR
+from ...services.health_service import build_health_status
+from ...core.security import (
+    ARGUS_SESSION_COOKIE,
+    AuthenticatedUser,
+    extract_argus_token,
+    require_owner,
+    require_permission,
+)
+from ...services.audit_service import AuditService, log_audit_event
 from ...services.camera import camera_service as face_recognition_service
+from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
 from ...services.settings_service import settings_service, UnifiedConfigSchema
 from ...repositories.kiosk import KioskRepository
 from .logs import router as logs_router
@@ -26,33 +50,8 @@ router = APIRouter()
 router.include_router(logs_router)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data")
-ADMINS_FILE = os.path.join(DATA_DIR, "admins.json")
 SETTINGS_FILE = os.path.join(DATA_DIR, "site_settings.json")
-SESSIONS_FILE = os.path.join(DATA_DIR, "argus_sessions.json")
-ARGUS_SESSION_COOKIE = "argus_session"
 os.makedirs(DATA_DIR, exist_ok=True)
-
-SUPERADMINS = {
-    "24-zhuravlev.a.d",
-    getattr(settings, "initial_admin", "admin").lower(),
-    "admin",
-}
-
-PERMISSION_KEYS = (
-    "can_view_admin",
-    "can_edit_schedule",
-    "can_manage_kiosk",
-    "can_manage_theming",
-    "can_view_kafedra",
-    "can_view_journal",
-)
-
-ADMIN_ROLE_KEYS = (
-    "can_view_admin",
-    "can_edit_schedule",
-    "can_manage_kiosk",
-    "can_manage_theming",
-)
 
 
 class AdminPermissions(BaseModel):
@@ -64,118 +63,12 @@ class AdminPermissions(BaseModel):
     can_view_journal: bool = True
 
 
-def _token_digest(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def _load_sessions() -> Dict[str, Dict[str, str]]:
-    if not os.path.exists(SESSIONS_FILE):
-        return {}
-    try:
-        with open(SESSIONS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _save_sessions(sessions: Dict[str, Dict[str, str]]) -> None:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(SESSIONS_FILE, "w", encoding="utf-8") as f:
-        json.dump(sessions, f, ensure_ascii=False, indent=2)
-
-
-def remember_argus_session(token: str, username: str, ttl_hours: int = 24 * 7) -> None:
-    clean_user = username.strip()
-    if not token or not clean_user:
-        return
-    now = datetime.now(timezone.utc)
-    sessions = _load_sessions()
-    # Удаляем просроченные сессии при записи
-    active: Dict[str, Dict[str, str]] = {}
-    for k, v in sessions.items():
-        try:
-            exp = datetime.fromisoformat(v.get("expires_at", ""))
-            if exp > now:
-                active[k] = v
-        except Exception:
-            continue
-    active[_token_digest(token)] = {
-        "username": clean_user,
-        "expires_at": (now + timedelta(hours=ttl_hours)).isoformat(),
-    }
-    _save_sessions(active)
-
-
 def resolve_argus_token(token: Optional[str]) -> Optional[str]:
-    if not token or token in ("guest_session", "dev_token"):
-        return None
-    sessions = _load_sessions()
-    entry = sessions.get(_token_digest(token))
-    if not entry:
-        return None
-    try:
-        exp = datetime.fromisoformat(entry.get("expires_at", ""))
-        if exp <= datetime.now(timezone.utc):
-            return None
-    except Exception:
-        return None
-    username = entry.get("username", "").strip()
-    return username or None
-
-
-def revoke_argus_session(token: Optional[str]) -> None:
-    if not token:
-        return
-    digest = _token_digest(token)
-    sessions = _load_sessions()
-    if digest in sessions:
-        sessions.pop(digest, None)
-        _save_sessions(sessions)
-
-
-def extract_argus_token(request: Request, explicit_token: Optional[str] = None) -> Optional[str]:
-    if explicit_token and explicit_token.strip():
-        return explicit_token.strip()
-    auth = request.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        tok = auth[7:].strip()
-        if tok:
-            return tok
-    cookie_tok = request.cookies.get(ARGUS_SESSION_COOKIE)
-    if cookie_tok and cookie_tok.strip():
-        return cookie_tok.strip()
-    return None
+    return resolve_session_cache(token)
 
 
 def _default_permissions_dict(value: bool = True) -> Dict[str, bool]:
-    return {k: value for k in PERMISSION_KEYS}
-
-
-def _load_admins() -> list:
-    if os.path.exists(ADMINS_FILE):
-        try:
-            with open(ADMINS_FILE, "r", encoding="utf-8") as f:
-                admins = json.load(f)
-        except Exception:
-            admins = []
-    else:
-        admins = []
-
-    for a in admins:
-        if "permissions" not in a or not isinstance(a["permissions"], dict):
-            a["permissions"] = _default_permissions_dict(True)
-        else:
-            for k in PERMISSION_KEYS:
-                if k not in a["permissions"]:
-                    a["permissions"][k] = True
-    return admins
-
-
-def _save_admins(admins: list):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(ADMINS_FILE, "w", encoding="utf-8") as f:
-        json.dump(admins, f, ensure_ascii=False, indent=2)
+    return default_permissions_dict(value)
 
 
 def _load_site_settings() -> dict:
@@ -200,31 +93,15 @@ def _save_site_settings(data: dict):
 
 
 def is_user_admin(username: str) -> bool:
-    u = username.strip().lower()
-    if u in SUPERADMINS:
-        return True
-    admins = _load_admins()
-    for a in admins:
-        if a.get("username", "").lower() == u:
-            perms = a.get("permissions", {})
-            return any(bool(perms.get(k, True)) for k in ADMIN_ROLE_KEYS)
-    return False
+    return is_user_admin_sync(username)
 
 
 def is_superadmin(username: str) -> bool:
-    return username.strip().lower() in SUPERADMINS
+    return is_superadmin_sync(username)
 
 
 def get_user_permissions(username: str) -> Dict[str, bool]:
-    u = username.strip().lower()
-    if is_superadmin(u):
-        return _default_permissions_dict(True)
-    admins = _load_admins()
-    for a in admins:
-        if a.get("username", "").lower() == u:
-            perms = a.get("permissions", {})
-            return {k: bool(perms.get(k, True)) for k in PERMISSION_KEYS}
-    return _default_permissions_dict(False)
+    return get_user_permissions_sync(username)
 
 
 class LoginRequest(BaseModel):
@@ -237,28 +114,57 @@ class LoginResponse(BaseModel):
     is_admin: bool
     is_superadmin: bool
     username: str
+    full_name: str = ""
+    role: str = "viewer"
     token: str
     message: str
     permissions: AdminPermissions
 
 
 class AdminUserItem(BaseModel):
+    id: Optional[int] = None
     username: str
+    full_name: str = ""
+    role: str = "admin"
+    is_active: bool = True
+    has_password: bool = False
     added_by: str
     created_at: str
+    updated_at: str = ""
     is_superadmin: bool = False
     permissions: AdminPermissions
 
 
 class AddAdminRequest(BaseModel):
     username: str
-    current_user: str
+    current_user: str = ""
+    full_name: Optional[str] = None
+    role: str = "admin"
+    password: Optional[str] = None
+    is_active: bool = True
     permissions: Optional[AdminPermissions] = None
 
 
 class UpdatePermissionsRequest(BaseModel):
-    current_user: str
+    current_user: str = ""
     permissions: AdminPermissions
+    role: Optional[str] = None
+    full_name: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class UpdateUserRequest(BaseModel):
+    current_user: str = ""
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+    password: Optional[str] = None
+    is_active: Optional[bool] = None
+    permissions: Optional[AdminPermissions] = None
+
+
+class UpdatePasswordRequest(BaseModel):
+    current_user: str = ""
+    password: str
 
 
 class SiteSettingsResponse(BaseModel):
@@ -271,8 +177,13 @@ class UpdateSiteSettingsRequest(BaseModel):
     kiosk_theme: Optional[str] = None
 
 
-@router.post("/login", response_model=LoginResponse, summary="Авторизация через доменную сеть")
-async def login(payload: LoginRequest, response: Response):
+@router.post("/login", response_model=LoginResponse, summary="Авторизация (PostgreSQL / Active Directory)")
+async def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     username = payload.login.strip()
     password = payload.password.strip()
 
@@ -282,21 +193,68 @@ async def login(payload: LoginRequest, response: Response):
             detail="Введите логин и пароль"
         )
 
-    # 1. Проверка пароля в Active Directory / OpenLDAP
-    is_authenticated = await authenticate_ad(username, password)
-    if not is_authenticated:
+    service = AdminService(conn)
+    db_user = await service.get_user_by_username(username)
+
+    if db_user is not None and not db_user.get("is_active", True):
+        await log_audit_event(
+            conn,
+            request=request,
+            actor_username=username.lower(),
+            actor_role=db_user.get("role", "viewer"),
+            action_type="LOGIN_FAILED",
+            entity_type="auth",
+            entity_id=username.lower(),
+            details={"reason": "user_disabled"},
+        )
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный логин или пароль доменной сети"
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Учетная запись отключена администратором",
         )
 
-    # 2. Определение прав и сохранение серверной сессии
-    user_is_admin = is_user_admin(username)
-    user_is_super = is_superadmin(username)
-    perms_dict = get_user_permissions(username)
+    # 1. Проверка локального пароля из PostgreSQL (public.argus_users)
+    is_authenticated = False
+    if db_user and db_user.get("password_hash"):
+        is_authenticated = verify_password(password, db_user["password_hash"])
+
+    # 2. Если локальный пароль не задан или не совпал — проверка в Active Directory / OpenLDAP / Dev-режиме
+    if not is_authenticated:
+        is_authenticated = await authenticate_ad(username, password)
+
+    if not is_authenticated:
+        await log_audit_event(
+            conn,
+            request=request,
+            actor_username=username.lower(),
+            actor_role=db_user["role"] if db_user else "unknown",
+            action_type="LOGIN_FAILED",
+            entity_type="auth",
+            entity_id=username.lower(),
+            details={"reason": "invalid_credentials"},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный логин или пароль"
+        )
+
+    # 3. Определение роли и прав из PostgreSQL + сохранение серверной сессии в PostgreSQL
+    if db_user:
+        user_role = db_user["role"]
+        user_is_super = bool(db_user["is_superadmin"])
+        perms_dict = dict(db_user["permissions"])
+        user_is_admin = user_role in ("owner", "admin") or any(
+            bool(perms_dict.get(k, False)) for k in ADMIN_ROLE_KEYS
+        )
+        full_name = db_user.get("full_name") or username
+    else:
+        user_is_super = username.strip().lower() in OWNER_LOGINS
+        user_role = "owner" if user_is_super else "viewer"
+        user_is_admin = user_is_super
+        perms_dict = _default_permissions_dict(user_is_super)
+        full_name = username
 
     token = secrets.token_hex(32)
-    remember_argus_session(token, username)
+    await service.remember_session(token, username)
     response.set_cookie(
         ARGUS_SESSION_COOKIE,
         token,
@@ -306,11 +264,24 @@ async def login(payload: LoginRequest, response: Response):
         path="/",
     )
 
+    await log_audit_event(
+        conn,
+        request=request,
+        actor_username=username.lower(),
+        actor_role=user_role,
+        action_type="LOGIN_SUCCESS",
+        entity_type="auth",
+        entity_id=username.lower(),
+        details={"is_admin": user_is_admin, "is_superadmin": user_is_super},
+    )
+
     return LoginResponse(
         success=True,
         is_admin=user_is_admin,
         is_superadmin=user_is_super,
         username=username,
+        full_name=full_name,
+        role=user_role,
         token=token,
         message="Авторизация успешна",
         permissions=AdminPermissions(**perms_dict)
@@ -318,9 +289,26 @@ async def login(payload: LoginRequest, response: Response):
 
 
 @router.post("/logout", summary="Завершение сессии АРГУС")
-async def logout(request: Request, response: Response):
+async def logout(
+    request: Request,
+    response: Response,
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     tok = extract_argus_token(request)
-    revoke_argus_session(tok)
+    service = AdminService(conn)
+    actor_name = await service.resolve_session(tok)
+    await service.revoke_session(tok)
+    if actor_name:
+        db_user = await service.get_user_by_username(actor_name)
+        await log_audit_event(
+            conn,
+            request=request,
+            actor_username=actor_name.lower(),
+            actor_role=db_user["role"] if db_user else "unknown",
+            action_type="LOGOUT",
+            entity_type="auth",
+            entity_id=actor_name.lower(),
+        )
     response.delete_cookie(ARGUS_SESSION_COOKIE, path="/")
     response.delete_cookie("journal_session", path="/journal")
     response.delete_cookie("kafedra_session", path="/kafedra/")
@@ -328,147 +316,291 @@ async def logout(request: Request, response: Response):
 
 
 @router.get("/me/permissions", summary="Актуальные права текущего пользователя")
-async def get_my_permissions(request: Request, token: Optional[str] = None):
+async def get_my_permissions(
+    request: Request,
+    token: Optional[str] = None,
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     tok = extract_argus_token(request, token)
-    username = resolve_argus_token(tok)
+    service = AdminService(conn)
+    username = await service.resolve_session(tok)
     if not username:
         return {
             "authenticated": False,
             "username": "",
+            "full_name": "",
+            "role": "viewer",
             "is_admin": False,
             "is_superadmin": False,
             "permissions": _default_permissions_dict(False),
         }
+
+    db_user = await service.get_user_by_username(username)
+    if db_user:
+        if not db_user.get("is_active", True):
+            return {
+                "authenticated": False,
+                "username": "",
+                "full_name": "",
+                "role": "viewer",
+                "is_admin": False,
+                "is_superadmin": False,
+                "permissions": _default_permissions_dict(False),
+            }
+        perms = dict(db_user["permissions"])
+        user_is_admin = db_user["role"] in ("owner", "admin") or any(
+            bool(perms.get(k, False)) for k in ADMIN_ROLE_KEYS
+        )
+        return {
+            "authenticated": True,
+            "username": username,
+            "full_name": db_user.get("full_name") or username,
+            "role": db_user["role"],
+            "is_admin": user_is_admin,
+            "is_superadmin": bool(db_user["is_superadmin"]),
+            "permissions": perms,
+        }
+
+    is_sa = username.strip().lower() in OWNER_LOGINS
     return {
         "authenticated": True,
         "username": username,
-        "is_admin": is_user_admin(username),
-        "is_superadmin": is_superadmin(username),
-        "permissions": get_user_permissions(username),
+        "full_name": username,
+        "role": "owner" if is_sa else "viewer",
+        "is_admin": is_sa,
+        "is_superadmin": is_sa,
+        "permissions": _default_permissions_dict(is_sa),
     }
 
 
-@router.get("/users", response_model=List[AdminUserItem], summary="Список администраторов с правами")
-async def list_admins():
-    raw = _load_admins()
-    result = []
-    # Добавляем суперпользователя в список для видимости
-    for sa in sorted(list(SUPERADMINS)):
-        if not any(a["username"].lower() == sa.lower() for a in raw):
-            result.append(AdminUserItem(
-                username=sa,
-                added_by="Система",
-                created_at="Бессрочно",
-                is_superadmin=True,
-                permissions=AdminPermissions(**_default_permissions_dict(True))
-            ))
-
-    for a in raw:
-        perms = a.get("permissions", {})
-        result.append(AdminUserItem(
-            username=a["username"],
-            added_by=a.get("added_by", "admin"),
-            created_at=a.get("created_at", ""),
-            is_superadmin=is_superadmin(a["username"]),
-            permissions=AdminPermissions(
-                **{k: bool(perms.get(k, True)) for k in PERMISSION_KEYS}
-            )
-        ))
-    return result
-
-
-@router.post("/users/add", summary="Назначение администратора с выбором прав")
-async def add_admin(payload: AddAdminRequest):
-    if not is_superadmin(payload.current_user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Только главный администратор может назначать пользователей"
+@router.get("/users", response_model=List[AdminUserItem], summary="Список пользователей и прав из PostgreSQL")
+async def list_admins(
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    service = AdminService(conn)
+    users = await service.list_users()
+    return [
+        AdminUserItem(
+            id=u["id"],
+            username=u["username"],
+            full_name=u["full_name"],
+            role=u["role"],
+            is_active=u["is_active"],
+            has_password=u["has_password"],
+            added_by=u["added_by"],
+            created_at=u["created_at"],
+            updated_at=u["updated_at"],
+            is_superadmin=u["is_superadmin"],
+            permissions=AdminPermissions(**u["permissions"]),
         )
+        for u in users
+    ]
 
+
+@router.post("/users/add", summary="Создание/обновление пользователя админки в PostgreSQL")
+async def add_admin(
+    payload: AddAdminRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     target_user = payload.username.strip().lower()
     if not target_user:
         raise HTTPException(status_code=400, detail="Укажите логин")
 
-    admins = _load_admins()
-    perms_dict = payload.permissions.dict() if payload.permissions else _default_permissions_dict(True)
+    service = AdminService(conn)
+    perms_dict = payload.permissions.model_dump() if payload.permissions else None
+    user_item = await service.upsert_user(
+        username=target_user,
+        added_by=actor.username,
+        full_name=payload.full_name,
+        role=payload.role,
+        permissions=perms_dict,
+        password=payload.password,
+        is_active=payload.is_active,
+    )
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="USER_UPSERT",
+        entity_type="argus_users",
+        entity_id=target_user,
+        details={"role": user_item["role"], "is_active": user_item["is_active"], "permissions": user_item["permissions"]},
+    )
+    return {
+        "success": True,
+        "message": f"Пользователь {target_user} сохранен в PostgreSQL",
+        "user": {
+            "id": user_item["id"],
+            "username": user_item["username"],
+            "full_name": user_item["full_name"],
+            "role": user_item["role"],
+            "is_active": user_item["is_active"],
+            "has_password": user_item["has_password"],
+            "permissions": user_item["permissions"],
+        },
+    }
 
-    found = False
-    for a in admins:
-        if a["username"].lower() == target_user:
-            a["permissions"] = perms_dict
-            found = True
-            break
 
-    if not found:
-        admins.append({
-            "username": target_user,
-            "added_by": payload.current_user,
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "permissions": perms_dict
-        })
+@router.put("/users/{username}", summary="Обновление данных пользователя (роль, ФИО, статус, пароль, права)")
+async def update_user(
+    username: str,
+    payload: UpdateUserRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    u = username.strip().lower()
+    service = AdminService(conn)
+    existing = await service.get_user_by_username(u)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Пользователь '{u}' не найден")
 
-    _save_admins(admins)
-    return {"success": True, "message": f"Пользователь {target_user} успешно обновлен"}
+    next_perms = payload.permissions.model_dump() if payload.permissions else existing["permissions"]
+    updated = await service.update_user_permissions(
+        username=u,
+        permissions=next_perms,
+        role=payload.role,
+        full_name=payload.full_name,
+        is_active=payload.is_active,
+    )
+    if payload.password and payload.password.strip():
+        await service.update_user_password(u, payload.password)
+        updated = await service.get_user_by_username(u)
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="USER_UPDATE",
+        entity_type="argus_users",
+        entity_id=u,
+        details={
+            "role": updated["role"] if updated else payload.role,
+            "is_active": updated["is_active"] if updated else payload.is_active,
+            "password_changed": bool(payload.password and payload.password.strip()),
+        },
+    )
+    return {"success": True, "message": f"Данные пользователя {u} обновлены", "user": updated}
 
 
-@router.put("/users/{username}/permissions", summary="Изменение прав пользователя")
-async def update_permissions(username: str, payload: UpdatePermissionsRequest):
-    if not is_superadmin(payload.current_user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Только главный администратор может изменять права"
-        )
-
+@router.put("/users/{username}/permissions", summary="Изменение прав и роли пользователя")
+async def update_permissions(
+    username: str,
+    payload: UpdatePermissionsRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     u = username.strip().lower()
     if is_superadmin(u):
-        raise HTTPException(status_code=400, detail="Права главного администратора не подлежат ограничению")
+        raise HTTPException(status_code=400, detail="Права владельца системы не подлежат ограничению")
 
-    admins = _load_admins()
-    updated = False
-    for a in admins:
-        if a["username"].lower() == u:
-            a["permissions"] = payload.permissions.dict()
-            updated = True
-            break
-
+    service = AdminService(conn)
+    updated = await service.update_user_permissions(
+        username=u,
+        permissions=payload.permissions.model_dump(),
+        role=payload.role,
+        full_name=payload.full_name,
+        is_active=payload.is_active,
+    )
     if not updated:
-        admins.append({
-            "username": u,
-            "added_by": payload.current_user,
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "permissions": payload.permissions.dict()
-        })
+        await service.upsert_user(
+            username=u,
+            added_by=actor.username,
+            role=payload.role or "admin",
+            permissions=payload.permissions.model_dump(),
+        )
 
-    _save_admins(admins)
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="USER_PERMISSIONS_UPDATE",
+        entity_type="argus_users",
+        entity_id=u,
+        details={"role": payload.role, "permissions": payload.permissions.model_dump()},
+    )
     return {"success": True, "message": f"Права пользователя {u} обновлены"}
 
 
-@router.delete("/users/{username}", summary="Отзыв прав администратора")
-async def remove_admin(username: str, current_user: str):
-    if not is_superadmin(current_user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Недостаточно прав для выполнения операции"
-        )
+@router.put("/users/{username}/password", summary="Смена пароля пользователя")
+async def update_user_password(
+    username: str,
+    payload: UpdatePasswordRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    clean_pw = (payload.password or "").strip()
+    if len(clean_pw) < 4:
+        raise HTTPException(status_code=400, detail="Пароль должен содержать минимум 4 символа")
+    service = AdminService(conn)
+    ok = await service.update_user_password(username, clean_pw)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Пользователь '{username}' не найден")
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="USER_PASSWORD_CHANGE",
+        entity_type="argus_users",
+        entity_id=username.strip().lower(),
+    )
+    return {"success": True, "message": f"Пароль пользователя {username} обновлен"}
 
+
+@router.delete("/users/{username}", summary="Удаление пользователя / отзыв прав администратора")
+async def remove_admin(
+    username: str,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     u = username.strip().lower()
     if is_superadmin(u):
-        raise HTTPException(status_code=400, detail="Невозможно удалить главного администратора")
+        raise HTTPException(status_code=400, detail="Невозможно удалить владельца системы")
 
-    admins = _load_admins()
-    new_admins = [a for a in admins if a["username"].lower() != u]
-    _save_admins(new_admins)
+    service = AdminService(conn)
+    deleted = await service.delete_user(u)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Пользователь {username} не найден или защищен от удаления")
 
-    return {"success": True, "message": f"Права пользователя {username} отозваны"}
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="USER_DELETE",
+        entity_type="argus_users",
+        entity_id=u,
+    )
+    return {"success": True, "message": f"Пользователь {username} удален"}
 
 
 @router.get("/settings", response_model=SiteSettingsResponse, summary="Текущие настройки тем оформления сайта и табло")
-async def get_site_settings():
-    return _load_site_settings()
+async def get_site_settings(conn: asyncpg.Connection = Depends(get_db_connection)):
+    current = _load_site_settings()
+    try:
+        rows = await conn.fetch(
+            "SELECT key, value FROM public.kiosk_settings WHERE key IN ('site_theme', 'kiosk_theme');"
+        )
+        for r in rows:
+            if r["value"] in ("light", "dark"):
+                current[r["key"]] = r["value"]
+    except Exception:
+        pass
+    return current
 
 
 @router.post("/settings", response_model=SiteSettingsResponse, summary="Сохранение настроек тем оформления сайта и табло")
-async def update_site_settings(payload: UpdateSiteSettingsRequest):
+async def update_site_settings(
+    payload: UpdateSiteSettingsRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_theming")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     current = _load_site_settings()
     if payload.site_theme in ("light", "dark"):
         current["site_theme"] = payload.site_theme
@@ -476,14 +608,42 @@ async def update_site_settings(payload: UpdateSiteSettingsRequest):
         current["kiosk_theme"] = payload.kiosk_theme
     _save_site_settings(current)
 
-    # Оповещаем все открытые экраны табло через WebSocket об изменении темы
     try:
-        face_recognition_service.ws_manager.broadcast_from_thread({
-            "event": "THEME_CHANGED",
-            "kiosk_theme": current["kiosk_theme"],
-            "site_theme": current["site_theme"],
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        })
+        for k in ("site_theme", "kiosk_theme"):
+            await conn.execute(
+                """
+                INSERT INTO public.kiosk_settings (key, value)
+                VALUES ($1, $2)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+                """,
+                k,
+                current[k],
+            )
+    except Exception:
+        pass
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SETTINGS_UPDATE",
+        entity_type="site_settings",
+        entity_id="themes",
+        details=current,
+    )
+
+    # Оповещаем все открытые экраны табло через WebSocket + PostgreSQL NOTIFY об изменении темы
+    try:
+        await broadcast_cluster_event(
+            {
+                "event": "THEME_CHANGED",
+                "kiosk_theme": current["kiosk_theme"],
+                "site_theme": current["site_theme"],
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            },
+            conn=conn,
+            channel=CHANNEL_SETTINGS_SYNC,
+        )
     except Exception:
         pass
 
@@ -495,7 +655,10 @@ async def update_site_settings(payload: UpdateSiteSettingsRequest):
 # =====================================================================
 
 @router.get("/config", summary="Получить полную конфигурацию терминала")
-async def get_admin_config(conn: Optional[asyncpg.Connection] = Depends(get_db_connection)):
+async def get_admin_config(
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "can_manage_kiosk")),
+    conn: Optional[asyncpg.Connection] = Depends(get_db_connection),
+):
     """
     Отдает полный объект конфигурации из public.kiosk_settings.
     При недоступности БД возвращает дефолтные параметры без ошибки 500.
@@ -506,22 +669,47 @@ async def get_admin_config(conn: Optional[asyncpg.Connection] = Depends(get_db_c
 @router.put("/config", summary="Обновить конфигурацию терминала")
 async def update_admin_config(
     payload: Dict[str, Any],
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "can_manage_kiosk")),
     conn: Optional[asyncpg.Connection] = Depends(get_db_connection),
 ):
     """
     Обновляет параметры конфигурации в PostgreSQL и рассылает WebSocket-сообщение
     SETTINGS_UPDATED на все подключенные экраны /display.
     """
-    return await settings_service.update_config(payload, conn=conn)
+    res = await settings_service.update_config(payload, conn=conn)
+    if conn is not None:
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="CONFIG_UPDATE",
+            entity_type="kiosk_settings",
+            entity_id="terminal",
+            details={"keys": sorted(list(payload.keys()))},
+        )
+    return res
 
 
 @router.post("/kiosk/reload", summary="Перезагрузка всех подключенных экранов табло")
-async def reload_kiosk_screens():
+async def reload_kiosk_screens(
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "can_manage_kiosk")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     """
-    Отправляет в WebSocket событие RELOAD_PAGE, при получении которого
+    Отправляет в WebSocket и шину NOTIFY событие RELOAD_PAGE, при получении которого
     клиенты /display выполняют window.location.reload().
     """
-    await face_recognition_service.ws_manager.broadcast({"event": "RELOAD_PAGE"})
+    await broadcast_cluster_event({"event": "RELOAD_PAGE"}, conn=conn, channel=CHANNEL_SETTINGS_SYNC)
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="KIOSK_RELOAD",
+        entity_type="kiosk",
+        entity_id="screens",
+    )
     return {
         "success": True,
         "message": "Команда перезагрузки отправлена на экраны табло",
@@ -538,32 +726,57 @@ class SecurityConfigPayload(BaseModel):
 
 
 @router.get("/security/config", summary="Параметры безопасности и доменной авторизации")
-async def get_security_config():
+async def get_security_config(
+    actor: AuthenticatedUser = Depends(require_owner),
+):
     return {
+        "app_env": settings.env_mode,
         "ad_server": settings.ad_server,
         "ad_domain": settings.ad_domain,
         "initial_admin": settings.initial_admin,
-        "dev_mode": settings.dev_mode,
-        "dev_password": settings.dev_password,
+        "dev_mode": False if settings.is_prod else settings.dev_mode,
+        "dev_password": "" if settings.is_prod else settings.dev_password,
     }
 
 
 @router.post("/security/config", summary="Сохранение параметров безопасности и доменной авторизации")
-async def save_security_config(payload: SecurityConfigPayload):
+async def save_security_config(
+    payload: SecurityConfigPayload,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    if settings.is_prod and payload.dev_mode:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="В режиме APP_ENV=prod запрещено включать dev_mode",
+        )
     data = {
         "ad_server": payload.ad_server.strip(),
         "ad_domain": payload.ad_domain.strip(),
         "initial_admin": payload.initial_admin.strip(),
-        "dev_mode": payload.dev_mode,
-        "dev_password": payload.dev_password or settings.dev_password,
+        "dev_mode": False if settings.is_prod else payload.dev_mode,
+        "dev_password": "" if settings.is_prod else (payload.dev_password or settings.dev_password),
     }
     write_security_config_file(data)
-    settings.apply_custom_security_config()
+    settings.apply_custom_security_config(respect_env=True)
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SECURITY_CONFIG_UPDATE",
+        entity_type="security_config",
+        entity_id="ad",
+        details={"ad_server": data["ad_server"], "ad_domain": data["ad_domain"], "dev_mode": data["dev_mode"]},
+    )
     return {"success": True, "message": "Параметры безопасности сохранены"}
 
 
 @router.get("/monitoring", summary="Сводный мониторинг работы сайта, БД и камеры")
-async def get_system_monitoring(conn: asyncpg.Connection = Depends(get_db_connection)):
+async def get_system_monitoring(
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     """
     Возвращает статус работоспособности всех узлов:
     - База данных PostgreSQL (количество занятий, преподавателей, звонков)
@@ -580,34 +793,69 @@ async def get_system_monitoring(conn: asyncpg.Connection = Depends(get_db_connec
     teachers_count = await conn.fetchval("SELECT count(DISTINCT mid) FROM public.cathedra_personnel WHERE id_pmk IN (1, 2);")
     enrolled_count = await conn.fetchval("SELECT count(*) FROM public.teacher_biometrics WHERE embedding IS NOT NULL;")
 
-    # Камера и AI
-    vision_status = {
-        "is_active": face_recognition_service.is_active,
-        "is_running": face_recognition_service._running,
-        "camera_connected": getattr(face_recognition_service, "_camera_connected", False),
-        "camera_error": getattr(face_recognition_service, "_last_camera_error", None),
-        "camera_source": face_recognition_service.camera_source,
-        "recognition_threshold": face_recognition_service.recognition_threshold,
-        "detector_model": getattr(face_recognition_service, "detector_model_name", "InsightFace SCRFD (det_10g.onnx)"),
-        "recognizer_model": getattr(face_recognition_service, "recognizer_model_name", "InsightFace ArcFace (w600k_r50.onnx)"),
-        "enrolled_teachers_count": len(face_recognition_service.known_teachers),
-        "active_teacher_id": face_recognition_service._active_teacher_id,
-        "ws_active_clients": len(face_recognition_service.ws_manager.active_connections),
-    }
+    # Камера и AI (если процесс работает в режиме воркера — читаем heartbeat из argus_worker_status)
+    worker_row = None
+    if not face_recognition_service._running:
+        try:
+            worker_row = await conn.fetchrow(
+                """
+                SELECT is_active, is_running, camera_connected, camera_error, camera_source,
+                       recognition_threshold, enrolled_teachers_count, active_teacher_id,
+                       detector_model, recognizer_model, updated_at
+                FROM public.argus_worker_status
+                WHERE worker_name = 'vision_worker'
+                  AND updated_at >= NOW() - INTERVAL '15 seconds'
+                LIMIT 1;
+                """
+            )
+        except Exception:
+            worker_row = None
+
+    if worker_row:
+        vision_status = {
+            "mode": "worker",
+            "is_active": bool(worker_row["is_active"]),
+            "is_running": bool(worker_row["is_running"]),
+            "camera_connected": bool(worker_row["camera_connected"]),
+            "camera_error": worker_row["camera_error"],
+            "camera_source": worker_row["camera_source"],
+            "recognition_threshold": float(worker_row["recognition_threshold"] or 0.48),
+            "detector_model": worker_row["detector_model"] or "InsightFace SCRFD",
+            "recognizer_model": worker_row["recognizer_model"] or "InsightFace ArcFace",
+            "enrolled_teachers_count": int(worker_row["enrolled_teachers_count"] or 0),
+            "active_teacher_id": worker_row["active_teacher_id"],
+            "ws_active_clients": len(face_recognition_service.ws_manager.active_connections),
+        }
+    else:
+        vision_status = {
+            "mode": os.environ.get("VISION_MODE", "worker"),
+            "is_active": face_recognition_service.is_active,
+            "is_running": face_recognition_service._running,
+            "camera_connected": getattr(face_recognition_service, "_camera_connected", False),
+            "camera_error": getattr(face_recognition_service, "_last_camera_error", None),
+            "camera_source": face_recognition_service.camera_source,
+            "recognition_threshold": face_recognition_service.recognition_threshold,
+            "detector_model": getattr(face_recognition_service, "detector_model_name", "InsightFace SCRFD (det_10g.onnx)"),
+            "recognizer_model": getattr(face_recognition_service, "recognizer_model_name", "InsightFace ArcFace (w600k_r50.onnx)"),
+            "enrolled_teachers_count": len(face_recognition_service.known_teachers),
+            "active_teacher_id": face_recognition_service._active_teacher_id,
+            "ws_active_clients": len(face_recognition_service.ws_manager.active_connections),
+        }
 
     # Последние подходы
-    recent_logs = await conn.fetch("""
-        SELECT 
+    recent_logs = await conn.fetch(f"""
+        SELECT DISTINCT ON (kl.id)
             kl.id,
             kl.teacher_id,
             TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-            ad.shortname AS academic_degree,
+            {MILITARY_RANK_TITLE_EXPR} AS military_rank,
             kl.confidence,
             kl.recognized_at
         FROM public.kiosk_recognition_logs kl
         JOIN public.people p ON kl.teacher_id = p.mid
-        LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
-        ORDER BY kl.recognized_at DESC
+        LEFT JOIN public.cathedra_personnel cp ON p.mid = cp.mid
+        LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
+        ORDER BY kl.id DESC, kl.recognized_at DESC
         LIMIT 10;
     """)
 
@@ -617,7 +865,8 @@ async def get_system_monitoring(conn: asyncpg.Connection = Depends(get_db_connec
             "id": r["id"],
             "teacher_id": r["teacher_id"],
             "teacher_name": r["full_name"],
-            "academic_degree": r["academic_degree"],
+            "academic_degree": r["military_rank"],
+            "military_rank": r["military_rank"],
             "confidence": round(float(r["confidence"] or 0.0), 3),
             "recognized_at": r["recognized_at"].strftime("%d.%m.%Y %H:%M:%S") if r["recognized_at"] else "",
         })
@@ -663,8 +912,39 @@ class DatabaseConfigPayload(BaseModel):
     password: Optional[str] = None
 
 
+@router.get("/health-status", summary="Мониторинг состояния служб АРГУС (AD/LDAP, камера/RTSP, СПО, диск, ошибки)")
+async def get_admin_health_status(
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    return await build_health_status(conn)
+
+
+@router.get("/audit", summary="Журнал аудита действий администраторов")
+async def get_audit_log(
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    username: Optional[str] = None,
+    action_type: Optional[str] = None,
+    entity_type: Optional[str] = None,
+    page: int = 1,
+    limit: int = 50,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    return await AuditService(conn).query_logs(
+        date_from=date_from,
+        date_to=date_to,
+        username=username,
+        action_type=action_type,
+        entity_type=entity_type,
+        page=max(1, page),
+        limit=min(max(10, limit), 200),
+    )
+
+
 @router.get("/database/config", response_model=DatabaseConfigResponse)
-async def get_database_config():
+async def get_database_config(actor: AuthenticatedUser = Depends(require_owner)):
     """Текущие параметры подключения к PostgreSQL."""
     is_custom = DB_CONFIG_PATH.exists()
     return DatabaseConfigResponse(
@@ -678,7 +958,10 @@ async def get_database_config():
 
 
 @router.post("/database/test")
-async def test_database_connection(payload: DatabaseConfigPayload):
+async def test_database_connection(
+    payload: DatabaseConfigPayload,
+    actor: AuthenticatedUser = Depends(require_owner),
+):
     """Тестовое подключение к PostgreSQL с переданными реквизитами."""
     actual_password = payload.password
     if not actual_password or actual_password == "••••••••":
@@ -716,7 +999,11 @@ async def test_database_connection(payload: DatabaseConfigPayload):
 
 
 @router.post("/database/save")
-async def save_database_config(payload: DatabaseConfigPayload, request: Request):
+async def save_database_config(
+    payload: DatabaseConfigPayload,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
+):
     """Сохранение конфигурации БД, перезапуск пула и автозагрузка биометрии."""
     if not payload.host or not payload.db_name or not payload.user:
         raise HTTPException(
@@ -787,6 +1074,20 @@ async def save_database_config(payload: DatabaseConfigPayload, request: Request)
         await face_recognition_service.load_biometrics_from_db(new_pool)
     except Exception as e:
         print(f"Предупреждение: ошибка перезагрузки биометрии после смены БД: {e}")
+
+    try:
+        async with new_pool.acquire() as audit_conn:
+            await log_audit_event(
+                audit_conn,
+                request=request,
+                actor=actor,
+                action_type="DB_CONFIG_UPDATE",
+                entity_type="database_config",
+                entity_id=config_dict["db_name"],
+                details={"host": config_dict["host"], "port": config_dict["port"], "user": config_dict["user"]},
+            )
+    except Exception:
+        pass
 
     return {
         "success": True,

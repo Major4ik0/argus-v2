@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, ConfigDict
 
 
@@ -33,6 +33,9 @@ class TeacherBiometricStatusItem(BaseModel):
     cathedra_id: Optional[int] = None
     cathedra_name: Optional[str] = None
     degree_short: Optional[str] = None
+    military_rank: Optional[str] = None
+    military_rank_short: Optional[str] = None
+    rank: Optional[str] = None
     has_photo: bool = False
     photos_count: int = 0
     photo_url: Optional[str] = None
@@ -87,7 +90,7 @@ class KioskStatsSummary(BaseModel):
 class TeacherWeeklyLessonItem(BaseModel):
     """Занятие в недельном расписании преподавателя."""
     sheid: int
-    day_of_week: int = Field(..., ge=1, le=6, description="1 - Пн .. 6 - Сб")
+    day_of_week: int = Field(..., ge=1, le=7, description="1 - Пн .. 7 - Вс")
     day_name: str
     date_str: Optional[str] = None
     pair_number: int = Field(..., ge=1, le=4, description="Номер пары 1..4")
@@ -108,6 +111,7 @@ class TeacherWeeklyLessonItem(BaseModel):
     faculty_name: Optional[str] = None
     faculty_short_name: Optional[str] = None
     faculty_color: Optional[str] = None
+    has_operational_change: bool = False
 
 
 class TeacherWeeklyScheduleResponse(BaseModel):
@@ -116,11 +120,15 @@ class TeacherWeeklyScheduleResponse(BaseModel):
     teacher_id: int
     teacher_name: str
     academic_degree: Optional[str] = None
+    military_rank: Optional[str] = None
+    military_rank_short: Optional[str] = None
+    rank: Optional[str] = None
     cathedra_name: Optional[str] = None
     photo_url: Optional[str] = None
     week_name: str
     lessons: List[TeacherWeeklyLessonItem] = []
     total_lessons: int = 0
+    operational_alerts: List[Dict[str, Any]] = []
 
 
 class DepartmentFacultyLegendItem(BaseModel):
@@ -134,6 +142,8 @@ class TeacherDepartmentScheduleItem(BaseModel):
     teacher_id: int
     full_name: str
     rank: Optional[str] = None
+    military_rank: Optional[str] = None
+    military_rank_short: Optional[str] = None
     academic_degree: Optional[str] = None
     cathedra_name: Optional[str] = None
     photo_url: Optional[str] = None
@@ -159,6 +169,7 @@ class CarouselScheduleResponse(BaseModel):
     faculties: List[DepartmentFacultyLegendItem] = []
     department_teachers: List[TeacherDepartmentScheduleItem] = []
     slides: List[CarouselSlideItem] = []
+    operational_alerts: List[Dict[str, Any]] = []
 
 
 class CameraSnapshotResponse(BaseModel):

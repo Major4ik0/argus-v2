@@ -1,0 +1,82 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: argus-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-organaizer12}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-12345678}
+    ports:
+      - "${PG_EXPOSED_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-organaizer12}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: argus-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      APP_ENV: ${APP_ENV:-dev} # Для боевого сервера задайте APP_ENV=prod, ненулевой DB_PASSWORD и ADMIN_INITIAL_PASSWORD
+      VISION_MODE: worker
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-12345678}
+      DB_NAME: ${DB_NAME:-organaizer12}
+      AD_SERVER: ${AD_SERVER:-127.0.0.1}
+      AD_DOMAIN: ${AD_DOMAIN:-academy.org}
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${UVICORN_WORKERS:-2}"]
+    volumes:
+      # Постоянные тома: пользовательские файлы, БД-конфиг и загрузки переживают пересборку контейнера
+      - argus_data:/app/backend/data
+      - argus_uploads:/app/backend/uploads
+      - ./models:/app/models
+
+  vision-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: argus-vision-worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      VISION_JOURNAL_ENABLED: "true"
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-12345678}
+      DB_NAME: ${DB_NAME:-organaizer12}
+      AD_SERVER: ${AD_SERVER:-127.0.0.1}
+      AD_DOMAIN: ${AD_DOMAIN:-academy.org}
+    command: ["python", "-m", "app.workers.vision_worker"]
+    volumes:
+      - argus_data:/app/backend/data
+      - argus_uploads:/app/backend/uploads
+      - ./models:/app/models
+
+volumes:
+  # ВАЖНО: именованный volume PostgreSQL сохраняет public.argus_users, public.argus_sessions
+  # и данные расписания при пересборке и обновлении образов (`docker compose up -d --build`).
+  postgres_data:
+    name: argus_postgres_data
+  argus_data:
+    name: argus_backend_data
+  argus_uploads:
+    name: argus_backend_uploads

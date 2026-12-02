@@ -14,8 +14,10 @@ import {
   RefreshCw,
   Check,
   AlertTriangle,
+  RotateCcw,
 } from 'lucide-react'
 import type { ExcelImportResponse } from '../types/schedule'
+import { rollbackExcelBatch } from '../api'
 
 export interface ExcelImportModalProps {
   isOpen: boolean
@@ -47,6 +49,8 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const [isFinished, setIsFinished] = useState(false)
   const [scheduleVariants, setScheduleVariants] = useState<Array<{ sh_var_id: number; sh_var_name: string }>>([])
   const [selectedVariantId, setSelectedVariantId] = useState<number | ''>('')
+  const [rollingBackBatchId, setRollingBackBatchId] = useState<string | null>(null)
+  const [rollbackNotice, setRollbackNotice] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   React.useEffect(() => {
@@ -214,6 +218,12 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const allErrors = files.flatMap((f) =>
     (f.result?.errors || []).map((err) => ({ file: f.file.name, ...err }))
   )
+  const allConflicts = files.flatMap((f) =>
+    (f.result?.conflicts || []).map((c) => ({ file: f.file.name, ...c }))
+  )
+  const batchIdsToRollback = files
+    .map((f) => ({ file: f.file.name, batchId: f.result?.import_batch_id }))
+    .filter((x): x is { file: string; batchId: string } => Boolean(x.batchId))
   const allDetectedDates = Array.from(
     new Set(files.flatMap((f) => f.result?.detected_dates || []))
   )
@@ -224,7 +234,22 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     allUnmatchedTeachers.length > 0 ||
     allUnmatchedCourses.length > 0 ||
     allUnmatchedGroups.length > 0 ||
-    allErrors.length > 0
+    allErrors.length > 0 ||
+    allConflicts.length > 0
+
+  const handleRollbackBatch = async (batchId: string) => {
+    setRollingBackBatchId(batchId)
+    setRollbackNotice(null)
+    try {
+      const res = await rollbackExcelBatch(batchId)
+      setRollbackNotice(res.message)
+      onSuccess()
+    } catch (err: any) {
+      setRollbackNotice(err?.response?.data?.detail || 'Не удалось выполнить откат импорта')
+    } finally {
+      setRollingBackBatchId(null)
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md animate-fadeIn">
@@ -416,6 +441,21 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                         </div>
                       )}
 
+                      {allConflicts.length > 0 && (
+                        <div>
+                          <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400 mb-1">
+                            Обнаружены конфликты слотов (аудитория/преподаватель/группа): {allConflicts.length}
+                          </div>
+                          <div className="space-y-1 text-amber-800 dark:text-amber-200 text-[11px] max-h-28 overflow-y-auto">
+                            {allConflicts.slice(0, 25).map((c: any, idx: number) => (
+                              <div key={idx}>
+                                • [{c.file}] {c.date || ''} — {c.message}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {allErrors.length > 0 && (
                         <div>
                           <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -436,8 +476,29 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
               )}
             </div>
 
+            {rollbackNotice && (
+              <div className="p-2.5 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 font-medium">
+                {rollbackNotice}
+              </div>
+            )}
+
             {/* Две понятные кнопки управления по завершении */}
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex items-center gap-2">
+                {batchIdsToRollback.map((b) => (
+                  <button
+                    key={b.batchId}
+                    type="button"
+                    disabled={rollingBackBatchId === b.batchId}
+                    onClick={() => handleRollbackBatch(b.batchId)}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-100 transition disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Откатить импорт ({b.file})</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={resetAll}
@@ -455,6 +516,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                 <Check className="w-4 h-4" />
                 <span>Готово / Закрыть</span>
               </button>
+              </div>
             </div>
           </div>
         ) : (

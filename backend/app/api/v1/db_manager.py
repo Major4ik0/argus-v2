@@ -5,14 +5,42 @@ import asyncio
 from typing import List, Dict, Any, Optional
 from datetime import datetime, date
 import asyncpg
-from fastapi import APIRouter, HTTPException, Depends, status, Query
+from fastapi import APIRouter, HTTPException, Depends, Request, status, Query
 from pydantic import BaseModel, Field
 
 from ...core.database import get_db_connection
+from ...core.security import AuthenticatedUser, require_owner, require_permission
+from ...services.audit_service import log_audit_event
 
 logger = logging.getLogger("argus.db_manager")
 
 router = APIRouter()
+
+PROTECTED_EXTERNAL_TABLES = {
+    "people",
+    "groupname",
+    "courses",
+    "nnz_schedule",
+    "nnz_schedule_variants",
+}
+NO_BATCH_DELETE_TABLES = {
+    "people",
+    "groupname",
+    "courses",
+    "nnz_schedule_variants",
+    "eventtools",
+    "cathedra_personnel",
+}
+MAX_BATCH_DELETE_SIZE = 25
+
+
+async def _notify_if_schedule_table(table_name: str) -> None:
+    if table_name == "nnz_schedule":
+        try:
+            from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
+            await broadcast_cluster_event({"event": "SCHEDULE_UPDATED"}, channel=CHANNEL_SETTINGS_SYNC)
+        except Exception:
+            pass
 
 # Белый список таблиц, доступных для визуального управления через админ-панель
 WHITELISTED_TABLES: Dict[str, Dict[str, Any]] = {
@@ -56,6 +84,65 @@ WHITELISTED_TABLES: Dict[str, Dict[str, Any]] = {
 
 class BatchDeletePayload(BaseModel):
     ids: List[int] = Field(..., description="Список идентификаторов (PK) для группового удаления")
+    confirm: bool = Field(False, description="Подтверждение опасной операции массового удаления")
+
+
+async def _check_referential_integrity(
+    conn: asyncpg.Connection,
+    table_name: str,
+    record_id: int,
+) -> None:
+    """Явная проверка ссылочной целостности внешних таблиц СПО (включая массивные поля)."""
+    conflicts: List[str] = []
+    if table_name == "people":
+        sched_cnt = await conn.fetchval(
+            "SELECT COUNT(*) FROM public.nnz_schedule WHERE $1 = ANY(teacher_mid);",
+            record_id,
+        ) or 0
+        if sched_cnt:
+            conflicts.append(f"занятия в расписании ({sched_cnt})")
+        cp_cnt = await conn.fetchval(
+            "SELECT COUNT(*) FROM public.cathedra_personnel WHERE mid = $1;",
+            record_id,
+        ) or 0
+        if cp_cnt:
+            conflicts.append(f"кадровые назначения ПМК ({cp_cnt})")
+        bio_cnt = await conn.fetchval(
+            "SELECT COUNT(*) FROM public.teacher_biometrics WHERE teacher_id = $1;",
+            record_id,
+        ) or 0
+        if bio_cnt:
+            conflicts.append(f"биометрия ({bio_cnt})")
+    elif table_name == "groupname":
+        cnt = await conn.fetchval(
+            "SELECT COUNT(*) FROM public.nnz_schedule WHERE gid = $1;",
+            record_id,
+        ) or 0
+        if cnt:
+            conflicts.append(f"занятия в расписании ({cnt})")
+    elif table_name == "courses":
+        cnt = await conn.fetchval(
+            "SELECT COUNT(*) FROM public.nnz_schedule WHERE cid = $1;",
+            record_id,
+        ) or 0
+        if cnt:
+            conflicts.append(f"занятия в расписании ({cnt})")
+    elif table_name == "nnz_schedule_variants":
+        cnt = await conn.fetchval(
+            "SELECT COUNT(*) FROM public.nnz_schedule WHERE sh_var_id = $1;",
+            record_id,
+        ) or 0
+        if cnt:
+            conflicts.append(f"занятия в варианте расписания ({cnt})")
+
+    if conflicts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Удаление записи #{record_id} из '{table_name}' заблокировано проверкой ссылочной целостности. "
+                f"Найдены зависимости: {', '.join(conflicts)}."
+            ),
+        )
 
 
 async def get_table_columns_meta(conn: asyncpg.Connection, table_name: str) -> List[Dict[str, Any]]:
@@ -268,6 +355,8 @@ async def get_table_data(
 async def create_table_row(
     table_name: str,
     payload: Dict[str, Any],
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -317,6 +406,16 @@ async def create_table_row(
         new_row = await conn.fetchrow(sql, *values_to_insert)
         if not new_row:
             raise HTTPException(status_code=500, detail="Не удалось получить созданную запись")
+        await _notify_if_schedule_table(table_name)
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="DB_ROW_CREATE",
+            entity_type=f"db:{table_name}",
+            entity_id=new_row.get(WHITELISTED_TABLES[table_name]["primary_key"], ""),
+            details={"fields": fields_to_insert},
+        )
         return dict(new_row)
     except asyncpg.UniqueViolationError as uve:
         raise HTTPException(
@@ -341,6 +440,8 @@ async def update_table_row(
     table_name: str,
     record_id: int,
     payload: Dict[str, Any],
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Обновление строки по ее первичному ключу."""
@@ -387,6 +488,16 @@ async def update_table_row(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Запись с ключом {record_id} не найдена в таблице {table_name}",
             )
+        await _notify_if_schedule_table(table_name)
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="DB_ROW_UPDATE",
+            entity_type=f"db:{table_name}",
+            entity_id=record_id,
+            details={"updated_fields": [k for k in payload.keys() if k in col_by_name and k != pk_col]},
+        )
         return dict(updated_row)
     except asyncpg.ForeignKeyViolationError:
         raise HTTPException(
@@ -405,17 +516,28 @@ async def update_table_row(
 async def delete_table_row(
     table_name: str,
     record_id: int,
+    request: Request,
+    confirm: bool = Query(False, description="Явное подтверждение удаления защищенной записи"),
+    actor: AuthenticatedUser = Depends(require_owner),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
     Удаление записи по первичному ключу.
-    При нарушении целостности внешнего ключа возвращает понятное русское сообщение.
+    Для внешних таблиц СПО требует подтверждения и проходит проверку ссылочной целостности.
     """
     if table_name not in WHITELISTED_TABLES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Таблица '{table_name}' не входит в белый список",
         )
+
+    if table_name in PROTECTED_EXTERNAL_TABLES and not confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Удаление записи из защищенной таблицы '{table_name}' требует явного подтверждения (confirm=true)",
+        )
+
+    await _check_referential_integrity(conn, table_name, record_id)
 
     pk_col = WHITELISTED_TABLES[table_name]["primary_key"]
     sql = f"DELETE FROM public.{table_name} WHERE {pk_col} = $1 RETURNING {pk_col};"
@@ -427,14 +549,22 @@ async def delete_table_row(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Запись с ключом #{record_id} не найдена в таблице {table_name}",
             )
+        await _notify_if_schedule_table(table_name)
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="DB_ROW_DELETE",
+            entity_type=f"db:{table_name}",
+            entity_id=record_id,
+        )
         return {
             "success": True,
             "message": f"Запись #{record_id} успешно удалена из таблицы '{WHITELISTED_TABLES[table_name]['display_name']}'",
         }
-    except asyncpg.ForeignKeyViolationError as fve:
-        err_text = str(fve)
+    except asyncpg.ForeignKeyViolationError:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_409_CONFLICT,
             detail=(
                 f"Невозможно удалить запись #{record_id}, так как на нее ссылаются строки в связанных таблицах. "
                 f"Сначала удалите или переназначьте связанные занятия или назначения."
@@ -454,17 +584,40 @@ async def delete_table_row(
 async def batch_delete_table_rows(
     table_name: str,
     payload: BatchDeletePayload,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_owner),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
-    """Групповое удаление записей по списку ID внутри транзакции."""
+    """Ограниченное групповое удаление записей по списку ID с защитой внешних справочников."""
     if table_name not in WHITELISTED_TABLES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Таблица '{table_name}' не входит в белый список",
         )
 
+    if table_name in NO_BATCH_DELETE_TABLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Массовое удаление записей в таблице '{table_name}' запрещено "
+                f"для защиты ссылочной целостности СПО «Образование-МО»."
+            ),
+        )
+
     if not payload.ids:
         return {"success": True, "deleted_count": 0}
+
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Для пакетного удаления требуется явное подтверждение (confirm=true)",
+        )
+
+    if len(payload.ids) > MAX_BATCH_DELETE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Превышен лимит пакетного удаления: максимум {MAX_BATCH_DELETE_SIZE} записей за операцию",
+        )
 
     pk_col = WHITELISTED_TABLES[table_name]["primary_key"]
     sql = f"DELETE FROM public.{table_name} WHERE {pk_col} = ANY($1::bigint[]);"
@@ -472,14 +625,23 @@ async def batch_delete_table_rows(
     try:
         async with conn.transaction():
             result = await conn.execute(sql, payload.ids)
-            # result обычно имеет вид "DELETE 3"
             parts = result.split()
             count = int(parts[-1]) if len(parts) >= 2 else len(payload.ids)
-            return {
-                "success": True,
-                "deleted_count": count,
-                "message": f"Удалено записей: {count}",
-            }
+        await _notify_if_schedule_table(table_name)
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="DB_BATCH_DELETE",
+            entity_type=f"db:{table_name}",
+            entity_id=",".join(str(i) for i in payload.ids[:10]),
+            details={"count": count, "ids_count": len(payload.ids)},
+        )
+        return {
+            "success": True,
+            "deleted_count": count,
+            "message": f"Удалено записей: {count}",
+        }
     except asyncpg.ForeignKeyViolationError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

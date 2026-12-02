@@ -642,10 +642,10 @@ export const SwapModal: React.FC<SwapModalProps> = ({
                                 <span className="font-semibold text-xs text-slate-900 dark:text-white truncate">
                                   {rec.full_name}
                                 </span>
-                                {rec.degree_short && (
+                                {(rec.military_rank || rec.degree_short) && (
                                   <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-0.5">
                                     <GraduationCap className="w-2.5 h-2.5" />
-                                    {rec.degree_short}
+                                    {rec.military_rank || rec.degree_short}
                                   </span>
                                 )}
                                 <span className="text-[9px] font-mono px-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">

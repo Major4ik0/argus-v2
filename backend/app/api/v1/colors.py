@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 import hashlib
 from typing import List, Dict, Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 import asyncpg
 
 from ...core.database import get_db_connection
+from ...core.security import AuthenticatedUser, require_permission
+from ...services.audit_service import log_audit_event
 
 router = APIRouter()
 
@@ -134,7 +136,9 @@ async def get_all_faculty_colors(conn: asyncpg.Connection = Depends(get_db_conne
 async def update_faculty_color(
     idfaculty: int,
     payload: UpdateFacultyColorRequest,
-    conn: asyncpg.Connection = Depends(get_db_connection)
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_theming")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Сохранение нового цвета факультета в БД."""
     await init_faculty_colors_table(conn)
@@ -153,6 +157,16 @@ async def update_faculty_color(
         """, payload.color, idfaculty)
     except Exception:
         pass
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="FACULTY_COLOR_UPDATE",
+        entity_type="faculty_colors",
+        entity_id=idfaculty,
+        details={"color": payload.color},
+    )
 
     return {"success": True, "idfaculty": idfaculty, "color": payload.color}
 

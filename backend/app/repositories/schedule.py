@@ -5,7 +5,8 @@ from datetime import date, timedelta
 import calendar
 import asyncpg
 
-from ..core.calendar_utils import resolve_faculty
+from ..core.calendar_utils import resolve_faculty, get_academic_week_base_monday
+from ..services.schedule_meta_service import ensure_variant_calendar_entry
 
 
 class ScheduleRepository:
@@ -71,87 +72,141 @@ class ScheduleRepository:
 
     async def get_sh_var_id_by_date(self, target_date: date, s_year_id: Optional[int] = None) -> Optional[int]:
         """
-        Определяет вариант расписания (sh_var_id) для конкретной недели:
-        1. По точному совпадению даты понедельника в названии (например, '13.10.2025').
-        2. По вычисленному диапазону недели через CTE с широким охватом шаблонов.
-        3. По номеру учебной недели (например, '7 неделя').
-        4. Если не найден — автоматически создаёт вариант расписания на эту неделю, чтобы занятия не терялись.
+        Определяет канонический вариант расписания (sh_var_id) для конкретной недели:
+        1. По точному совпадению даты понедельника в названии (например, '30.11.2026').
+        2. По вычисленному диапазону недели через CTE (с корректным DATE_TRUNC('week', ...) на понедельник).
+        3. По номеру учебной недели с границей слова.
+        4. Если не найден — автоматически создаёт вариант расписания на эту неделю с корректным s_year_id.
         5. Fallback на существующий вариант из базы данных.
         """
         target_monday = target_date - timedelta(days=target_date.isoweekday() - 1)
         target_sunday = target_monday + timedelta(days=6)
         monday_str = target_monday.strftime("%d.%m.%Y")
 
-        acad_start_year = target_date.year if target_date.month >= 9 else target_date.year - 1
-        acad_start_date = date(acad_start_year, 9, 1)
-        study_week = max(1, ((target_date - acad_start_date).days // 7) + 1)
+        # Если неделя 1 учебного года начинается в конце августа (например, 31.08.2026 - 06.09.2026),
+        # её учебный год определяется по четвергу/воскресенью этой недели (где 1 сентября).
+        week_ref_date = target_sunday
+        acad_start_year = week_ref_date.year if week_ref_date.month >= 9 else week_ref_date.year - 1
+        if s_year_id is None:
+            s_year_id = await self.get_study_year_id_by_date(week_ref_date)
 
-        # 1. Быстрый и надёжный поиск по строке даты понедельника
+        acad_base_monday = get_academic_week_base_monday(acad_start_year)
+        study_week = max(1, ((target_monday - acad_base_monday).days // 7) + 1)
+
+        # 1. Приоритет: независимая таблица календаря вариантов argus_variant_calendar
+        sql_calendar = """
+            SELECT nsv.sh_var_id
+            FROM public.argus_variant_calendar avc
+            JOIN public.nnz_schedule_variants nsv ON nsv.sh_var_id = avc.variant_id
+            WHERE $2::date BETWEEN avc.week_start AND avc.week_end
+            ORDER BY
+                CASE WHEN $1::integer IS NOT NULL AND nsv.s_year_id = $1 THEN 0 ELSE 1 END,
+                CASE WHEN EXISTS (SELECT 1 FROM public.nnz_schedule ns WHERE ns.sh_var_id = nsv.sh_var_id) THEN 0 ELSE 1 END,
+                nsv.sh_var_id ASC
+            LIMIT 1;
+        """
+        try:
+            cal_row = await self.conn.fetchrow(sql_calendar, s_year_id, target_date)
+            if cal_row and cal_row["sh_var_id"]:
+                return cal_row["sh_var_id"]
+        except Exception:
+            pass
+
+        # 2. Fallback: точное совпадение даты понедельника в названии
         sql_direct = """
-            SELECT sh_var_id 
-            FROM public.nnz_schedule_variants 
-            WHERE ($1::integer IS NULL OR s_year_id = $1)
-              AND sh_var_name LIKE $2
-            ORDER BY sh_var_id DESC 
+            SELECT nsv.sh_var_id 
+            FROM public.nnz_schedule_variants nsv
+            WHERE nsv.sh_var_name LIKE $2
+            ORDER BY
+                CASE WHEN $1::integer IS NOT NULL AND nsv.s_year_id = $1 THEN 0 ELSE 1 END,
+                CASE WHEN EXISTS (SELECT 1 FROM public.nnz_schedule ns WHERE ns.sh_var_id = nsv.sh_var_id) THEN 0 ELSE 1 END,
+                nsv.sh_var_id ASC
             LIMIT 1;
         """
         row = await self.conn.fetchrow(sql_direct, s_year_id, f"%{monday_str}%")
         if row and row["sh_var_id"]:
+            try:
+                await ensure_variant_calendar_entry(self.conn, row["sh_var_id"], target_monday, target_sunday)
+            except Exception:
+                pass
             return row["sh_var_id"]
 
-        # 2. Поиск по вычисленной дате внутри недели через CTE
+        # 3. Fallback: поиск по вычисленной дате внутри недели через CTE + COALESCE из argus_variant_calendar
         sql_date = """
         WITH schedule_variants AS (
             SELECT 
                 nsv.sh_var_id, 
                 nsv.sh_var_name, 
                 nsv.s_year_id,
-                CASE 
-                    -- Любой вариант с датой в скобках (DD.MM.YYYY
-                    WHEN nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
-                        TO_DATE(TRIM(SPLIT_PART(SPLIT_PART(nsv.sh_var_name, '(', 2), '-', 1)), 'DD.MM.YYYY')
-                    -- Формат: "Вариант расписания 5 неделя"
-                    WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
-                        ($1::date + (CAST(substring(nsv.sh_var_name from 'расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
-                    -- Формат: "Неделя 5"
-                    WHEN nsv.sh_var_name ~* 'неделя\\s+(\\d+)' THEN
-                        ($1::date + (CAST(substring(nsv.sh_var_name from 'неделя\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
-                    ELSE NULL
-                END AS week_start_date
+                (avc.variant_id IS NOT NULL OR nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}') AS has_explicit_date,
+                COALESCE(
+                    avc.week_start,
+                    CASE 
+                        -- Любой вариант с датой в скобках (DD.MM.YYYY
+                        WHEN nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
+                            DATE_TRUNC('week', TO_DATE(substring(nsv.sh_var_name from '\\((\\d{2}\\.\\d{2}\\.\\d{4})'), 'DD.MM.YYYY'))::date
+                        -- Формат с явным учебным годом: "Вариант расписания 5 неделя 2026-2027"
+                        WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' AND nsv.sh_var_name ~ '(\\d{4})\\s*[-/]\\s*\\d{4}' THEN
+                            (DATE_TRUNC('week', MAKE_DATE(CAST(substring(nsv.sh_var_name from '(\\d{4})\\s*[-/]\\s*\\d{4}') AS INTEGER), 9, 1))::date
+                             + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        -- Формат: "Вариант расписания 5 неделя"
+                        WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
+                            ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        -- Формат: "Неделя 5"
+                        WHEN nsv.sh_var_name ~* 'недел[яи]\\s+(\\d+)' THEN
+                            ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)недел[яи]\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        ELSE NULL
+                    END
+                ) AS week_start_date
             FROM public.nnz_schedule_variants nsv
+            LEFT JOIN public.argus_variant_calendar avc ON avc.variant_id = nsv.sh_var_id
             WHERE nsv.sh_var_name IS NOT NULL
-              AND ($2::int IS NULL OR nsv.s_year_id = $2)
+              AND (avc.variant_id IS NOT NULL OR nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' OR $2::int IS NULL OR nsv.s_year_id = $2)
         )
-        SELECT sh_var_id 
-        FROM schedule_variants
-        WHERE week_start_date IS NOT NULL
-          AND $3::date BETWEEN week_start_date AND (week_start_date + INTERVAL '6 days')::date
-        ORDER BY sh_var_id DESC
+        SELECT sv.sh_var_id 
+        FROM schedule_variants sv
+        WHERE sv.week_start_date IS NOT NULL
+          AND $3::date BETWEEN sv.week_start_date AND (sv.week_start_date + INTERVAL '6 days')::date
+        ORDER BY
+            sv.has_explicit_date DESC,
+            CASE WHEN $2::int IS NOT NULL AND sv.s_year_id = $2 THEN 0 ELSE 1 END,
+            CASE WHEN EXISTS (SELECT 1 FROM public.nnz_schedule ns WHERE ns.sh_var_id = sv.sh_var_id) THEN 0 ELSE 1 END,
+            sv.sh_var_id ASC
         LIMIT 1;
         """
-        row = await self.conn.fetchrow(sql_date, acad_start_date, s_year_id, target_date)
+        row = await self.conn.fetchrow(sql_date, acad_base_monday, s_year_id, target_date)
         if row and row["sh_var_id"]:
+            try:
+                await ensure_variant_calendar_entry(self.conn, row["sh_var_id"], target_monday, target_sunday)
+            except Exception:
+                pass
             return row["sh_var_id"]
 
-        # 3. Поиск по номеру учебной недели
+        # 4. Поиск по номеру учебной недели с границей числа
         week_sql = """
-            SELECT sh_var_id 
-            FROM public.nnz_schedule_variants 
-            WHERE ($1::integer IS NULL OR s_year_id = $1)
-              AND (sh_var_name ILIKE $2 OR sh_var_name ILIKE $3)
-            ORDER BY sh_var_id DESC
+            SELECT nsv.sh_var_id 
+            FROM public.nnz_schedule_variants nsv
+            WHERE ($1::integer IS NULL OR nsv.s_year_id = $1)
+              AND (nsv.sh_var_name ~* $2 OR nsv.sh_var_name ~* $3)
+            ORDER BY
+                CASE WHEN EXISTS (SELECT 1 FROM public.nnz_schedule ns WHERE ns.sh_var_id = nsv.sh_var_id) THEN 0 ELSE 1 END,
+                nsv.sh_var_id ASC
             LIMIT 1;
         """
         week_row = await self.conn.fetchrow(
             week_sql,
             s_year_id,
-            f"%{study_week} недел%",
-            f"%неделя {study_week}%"
+            rf"(^|[^0-9]){study_week}\s+недел",
+            rf"недел[яи]\s+{study_week}([^0-9]|$)"
         )
         if week_row and week_row["sh_var_id"]:
+            try:
+                await ensure_variant_calendar_entry(self.conn, week_row["sh_var_id"], target_monday, target_sunday)
+            except Exception:
+                pass
             return week_row["sh_var_id"]
 
-        # 4. Если вариант не найден, автоматически создаем вариант для этой недели
+        # 5. Если вариант не найден, автоматически создаем вариант и фиксируем в argus_variant_calendar
         if s_year_id:
             new_var_name = f"Неделя {study_week} ({target_monday.strftime('%d.%m.%Y')} - {target_sunday.strftime('%d.%m.%Y')})"
             try:
@@ -160,6 +215,7 @@ class ScheduleRepository:
                     new_var_name, s_year_id
                 )
                 if new_var_id:
+                    await ensure_variant_calendar_entry(self.conn, new_var_id, target_monday, target_sunday)
                     return new_var_id
             except Exception:
                 pass
@@ -385,15 +441,36 @@ class ScheduleRepository:
         if not sh_var_id:
             sh_var_id = await self.get_default_variant()
 
+        s_year_id = None
+        if sh_var_id:
+            s_year_id = await self.conn.fetchval(
+                "SELECT s_year_id FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
+                sh_var_id
+            )
+
         period = data["period"]
         if period <= 4:
-            period = await self.get_period_lid(None, period)
+            period = await self.get_period_lid(s_year_id, period)
+
+        idcathedra = data.get("idcathedra")
+        if not idcathedra and data.get("teacher_mid"):
+            idcathedra = await self.conn.fetchval(
+                "SELECT cid FROM public.cathedra_personnel WHERE mid = $1 LIMIT 1;",
+                data["teacher_mid"][0]
+            )
+        if not idcathedra and data.get("gid"):
+            idcathedra = await self.conn.fetchval(
+                "SELECT idcathedra FROM public.groupname WHERE gid = $1 LIMIT 1;",
+                data["gid"]
+            )
+        if not idcathedra:
+            idcathedra = await self.conn.fetchval("SELECT cid FROM public.cathedra_personnel LIMIT 1;") or 151
 
         sql = """
             INSERT INTO public.nnz_schedule (
                 day_of_week, period, gid, cid, pair_type_id,
-                teacher_mid, rid, sh_var_id, idcathedra
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                teacher_mid, rid, sh_var_id, idcathedra, lesson_num
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING sheid;
         """
         sheid = await self.conn.fetchval(
@@ -406,7 +483,8 @@ class ScheduleRepository:
             data["teacher_mid"],
             data.get("rid", []),
             sh_var_id,
-            data.get("idcathedra")
+            idcathedra,
+            data.get("lesson_num"),
         )
         return sheid
 
@@ -602,45 +680,46 @@ class ScheduleRepository:
         first_date = date(y, m, 1)
         last_date = date(y, m, last_day_num)
 
-        # 1. Проверяем наличие учебного года в базе
-        study_year_id = await self.get_study_year_id_by_date(first_date)
-        if not study_year_id:
-            return []
-
-        # Дата 1 сентября текущего учебного года
+        # 1. Получаем границы месяца и корректный понедельник начала учебного года
         acad_start_year = y if m >= 9 else y - 1
-        acad_start_date = date(acad_start_year, 9, 1)
+        acad_base_monday = get_academic_week_base_monday(acad_start_year)
 
-        # 2. Полный запрос расписания
+        # 2. Полный запрос расписания (единый источник истины: все варианты, попадающие в календарный месяц)
         sql = """
         WITH schedule_variants AS (
             SELECT 
                 nsv.sh_var_id, 
                 nsv.sh_var_name, 
                 nsv.s_year_id,
-                CASE 
-                    -- Любой формат с датой в скобках (DD.MM.YYYY
-                    WHEN nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
-                        TO_DATE(TRIM(SPLIT_PART(SPLIT_PART(nsv.sh_var_name, '(', 2), '-', 1)), 'DD.MM.YYYY')
-                    -- Формат 2: "Вариант расписания 5 неделя"
-                    WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
-                        ($1::date + (CAST(substring(nsv.sh_var_name from 'расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
-                    -- Формат 3: "Неделя 5"
-                    WHEN nsv.sh_var_name ~* 'неделя\\s+(\\d+)' THEN
-                        ($1::date + (CAST(substring(nsv.sh_var_name from 'неделя\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
-                    ELSE NULL
-                END AS week_start_date
+                COALESCE(
+                    avc.week_start,
+                    CASE 
+                        -- Любой формат с датой в скобках (DD.MM.YYYY
+                        WHEN nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
+                            DATE_TRUNC('week', TO_DATE(substring(nsv.sh_var_name from '\\((\\d{2}\\.\\d{2}\\.\\d{4})'), 'DD.MM.YYYY'))::date
+                        -- Формат 2 с явным годом: "Вариант расписания 5 неделя 2026-2027"
+                        WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' AND nsv.sh_var_name ~ '(\\d{4})\\s*[-/]\\s*\\d{4}' THEN
+                            (DATE_TRUNC('week', MAKE_DATE(CAST(substring(nsv.sh_var_name from '(\\d{4})\\s*[-/]\\s*\\d{4}') AS INTEGER), 9, 1))::date
+                             + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        -- Формат 2 без года: "Вариант расписания 5 неделя"
+                        WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
+                            ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        -- Формат 3: "Неделя 5"
+                        WHEN nsv.sh_var_name ~* 'недел[яи]\\s+(\\d+)' THEN
+                            ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)недел[яи]\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                        ELSE NULL
+                    END
+                ) AS week_start_date,
+                avc.week_end AS calendar_week_end
             FROM public.nnz_schedule_variants nsv
-            WHERE nsv.sh_var_name IS NOT NULL
-              AND ($2::integer IS NULL OR nsv.s_year_id = $2 OR nsv.s_year_id IS NULL)
+            LEFT JOIN public.argus_variant_calendar avc ON avc.variant_id = nsv.sh_var_id
+            WHERE nsv.sh_var_name IS NOT NULL OR avc.variant_id IS NOT NULL
         ),
         filtered_variants AS (
             SELECT sv.* FROM schedule_variants sv
             WHERE sv.week_start_date IS NOT NULL
-            AND (
-                (EXTRACT(YEAR FROM sv.week_start_date)::integer = $3 AND EXTRACT(MONTH FROM sv.week_start_date)::integer = $4)
-                OR (EXTRACT(YEAR FROM sv.week_start_date + INTERVAL '6 days')::integer = $5 AND EXTRACT(MONTH FROM sv.week_start_date + INTERVAL '6 days')::integer = $6)
-            )
+              AND sv.week_start_date <= $3::date
+              AND COALESCE(sv.calendar_week_end, (sv.week_start_date + INTERVAL '6 days')::date) >= $2::date
         ),
         schedule_with_teachers AS (
             SELECT 
@@ -682,27 +761,27 @@ class ScheduleRepository:
             TO_CHAR(fv.week_start_date + (nnz_s.day_of_week - 1) * INTERVAL '1 day', 'YYYY-MM-DD') AS event_date,
             pr.name AS period_name,
             CASE 
-                WHEN pr.name ILIKE '%1-2%' OR pr.short_time ILIKE '%1%' THEN 1
-                WHEN pr.name ILIKE '%3-4%' OR pr.short_time ILIKE '%2%' THEN 2
-                WHEN pr.name ILIKE '%5-6%' OR pr.short_time ILIKE '%3%' THEN 3
-                WHEN pr.name ILIKE '%7-8%' OR pr.short_time ILIKE '%4%' THEN 4
+                WHEN pr.name ILIKE '%1-2%' OR pr.short_time ILIKE '%1%' OR nnz_s.period = 1 THEN 1
+                WHEN pr.name ILIKE '%3-4%' OR pr.short_time ILIKE '%2%' OR nnz_s.period = 2 THEN 2
+                WHEN pr.name ILIKE '%5-6%' OR pr.short_time ILIKE '%3%' OR nnz_s.period = 3 THEN 3
+                WHEN pr.name ILIKE '%7-8%' OR pr.short_time ILIKE '%4%' OR nnz_s.period = 4 THEN 4
                 ELSE 1
             END AS pair_number,
             CASE 
-                WHEN pr.name ILIKE '%1-2%' OR pr.short_time ILIKE '%1%' THEN 0
-                WHEN pr.name ILIKE '%3-4%' OR pr.short_time ILIKE '%2%' THEN 1
-                WHEN pr.name ILIKE '%5-6%' OR pr.short_time ILIKE '%3%' THEN 2
-                WHEN pr.name ILIKE '%7-8%' OR pr.short_time ILIKE '%4%' THEN 3
+                WHEN pr.name ILIKE '%1-2%' OR pr.short_time ILIKE '%1%' OR nnz_s.period = 1 THEN 0
+                WHEN pr.name ILIKE '%3-4%' OR pr.short_time ILIKE '%2%' OR nnz_s.period = 2 THEN 1
+                WHEN pr.name ILIKE '%5-6%' OR pr.short_time ILIKE '%3%' OR nnz_s.period = 3 THEN 2
+                WHEN pr.name ILIKE '%7-8%' OR pr.short_time ILIKE '%4%' OR nnz_s.period = 4 THEN 3
                 ELSE 0
             END AS pair_index,
-            crs.alias AS course_alias,
-            crs.title AS course_title,
+            COALESCE(crs.alias, 'Занятие') AS course_alias,
+            COALESCE(crs.title, crs.alias, 'Занятие') AS course_title,
             COALESCE(r_main.short_name, 'Ауд. не указана') AS room_name,
-            e.alias AS event_type,
-            COALESCE(swg.group_names, g_main.name) AS group_name,
-            COALESCE(swg.group_names, g_main.name) AS group_names,
-            COALESCE(swg.all_groups, ARRAY[g_main.name]::text[]) AS all_groups,
-            COALESCE(swg.all_groups, ARRAY[g_main.name]::text[]) AS groups,
+            COALESCE(e.alias, 'Пара') AS event_type,
+            COALESCE(swg.group_names, g_main.name, 'Группа') AS group_name,
+            COALESCE(swg.group_names, g_main.name, 'Группа') AS group_names,
+            COALESCE(swg.all_groups, ARRAY[COALESCE(g_main.name, 'Группа')]::text[]) AS all_groups,
+            COALESCE(swg.all_groups, ARRAY[COALESCE(g_main.name, 'Группа')]::text[]) AS groups,
             COALESCE(swg.groups_count, 1) AS groups_count,
             g_main.idfaculty AS faculty_id,
             COALESCE(f."shortName", f.faculty, '') AS faculty_short_name,
@@ -731,13 +810,13 @@ class ScheduleRepository:
         FROM filtered_variants fv
         JOIN public.nnz_schedule nnz_s ON nnz_s.sh_var_id = fv.sh_var_id
         LEFT JOIN public.people p_main ON p_main.mid = nnz_s.teacher_mid[1]
-        JOIN public.courses crs ON crs.cid = nnz_s.cid
+        LEFT JOIN public.courses crs ON crs.cid = nnz_s.cid
         LEFT JOIN public.rooms r_main ON r_main.rid = nnz_s.rid[1]
-        JOIN public.eventtools e ON nnz_s.pair_type_id = e.typeid
-        JOIN public.groupname g_main ON nnz_s.gid = g_main.gid
+        LEFT JOIN public.eventtools e ON nnz_s.pair_type_id = e.typeid
+        LEFT JOIN public.groupname g_main ON nnz_s.gid = g_main.gid
         LEFT JOIN public.fuculty f ON f.idfaculty = g_main.idfaculty
         LEFT JOIN public.faculty_colors fc ON fc.idfaculty = f.idfaculty
-        JOIN public.periods pr ON nnz_s.period = pr.lid
+        LEFT JOIN public.periods pr ON nnz_s.period = pr.lid
         LEFT JOIN schedule_with_teachers swt ON swt.sheid = nnz_s.sheid
         LEFT JOIN schedule_with_rooms swr ON swr.sheid = nnz_s.sheid
         LEFT JOIN schedule_with_groups swg ON 
@@ -745,20 +824,17 @@ class ScheduleRepository:
             swg.day_of_week = nnz_s.day_of_week AND 
             swg.period = nnz_s.period AND 
             swg.cid = nnz_s.cid
-        WHERE (p_main.mid = ANY($7::integer[]) OR nnz_s.teacher_mid && $7::integer[])
-          AND (fv.week_start_date + (nnz_s.day_of_week - 1) * INTERVAL '1 day')::date BETWEEN $8 AND $9
+        WHERE (p_main.mid = ANY($4::integer[]) OR nnz_s.teacher_mid && $4::integer[])
+          AND (fv.week_start_date + (nnz_s.day_of_week - 1) * INTERVAL '1 day')::date BETWEEN $2::date AND $3::date
         ORDER BY event_date, period_id;
         """
 
         rows = await self.conn.fetch(
             sql,
-            acad_start_date,  # $1
-            study_year_id,    # $2
-            y, m,             # $3, $4
-            y, m,             # $5, $6
-            t_ids,            # $7
-            first_date,       # $8
-            last_date         # $9
+            acad_base_monday,  # $1
+            first_date,        # $2
+            last_date,         # $3
+            t_ids,             # $4
         )
 
         dedup_events: Dict[Tuple[str, int, int, int], Dict[str, Any]] = {}

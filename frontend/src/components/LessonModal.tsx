@@ -32,7 +32,7 @@ import type {
   PreferredTeacherConflict,
   FreeSlotItem,
 } from '../types/schedule'
-import { fetchSmartTeacherRecommendations, fetchSuggestedSlots } from '../api'
+import { fetchSmartTeacherRecommendations, fetchSuggestedSlots, checkSlotConflicts } from '../api'
 
 export interface LessonModalProps {
   isOpen: boolean
@@ -132,6 +132,7 @@ export const LessonModal: React.FC<LessonModalProps> = ({
   const [suggestedSlots, setSuggestedSlots] = useState<FreeSlotItem[]>([])
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false)
   const [isSlotsOpen, setIsSlotsOpen] = useState<boolean>(false)
+  const [slotConflicts, setSlotConflicts] = useState<string[]>([])
 
   // Dropdown refs for click-outside
   const courseWrapRef = useRef<HTMLDivElement>(null)
@@ -395,6 +396,46 @@ export const LessonModal: React.FC<LessonModalProps> = ({
       .map((id) => refs?.groups?.find((g) => (g.id || g.gid) === id)?.name)
       .filter(Boolean) as string[]
   }, [selectedGroupIds, refs])
+
+  // Автоматическая проверка конфликтов по аудитории, преподавателю и группе
+  useEffect(() => {
+    if (!isOpen || !date) {
+      setSlotConflicts([])
+      return
+    }
+    if (!selectedTeacherIds[0] && !selectedGroupIds[0] && selectedRoomIds.length === 0) {
+      setSlotConflicts([])
+      return
+    }
+    let cancelled = false
+    checkSlotConflicts({
+      date,
+      period: periodId,
+      teacher_id: selectedTeacherIds[0],
+      group_id: selectedGroupIds[0],
+      room_ids: selectedRoomIds,
+      exclude_sheid: mode === 'edit' && event ? event.schedule_id || event.sheid : undefined,
+    })
+      .then((res) => {
+        if (cancelled) return
+        if (res?.has_conflict) {
+          const all = res.conflict_lesson?.all_conflicts
+          if (Array.isArray(all) && all.length > 0) {
+            setSlotConflicts(all.map((c: any) => c.message).filter(Boolean))
+          } else if (res.message) {
+            setSlotConflicts([res.message])
+          }
+        } else {
+          setSlotConflicts([])
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSlotConflicts([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen, mode, event, date, periodId, selectedTeacherIds, selectedGroupIds, selectedRoomIds])
 
   const groupStreamResult = useMemo(() => {
     return formatGroupStreams(selectedGroupNames)
@@ -686,6 +727,21 @@ export const LessonModal: React.FC<LessonModalProps> = ({
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {/* Live Slot Conflicts Banner */}
+          {slotConflicts.length > 0 && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-amber-800 dark:text-amber-200 text-xs space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>Обнаружены пересечения расписания ({slotConflicts.length}):</span>
+              </div>
+              {slotConflicts.map((msg, idx) => (
+                <div key={idx} className="pl-5 text-[11px]">
+                  • {msg}
+                </div>
+              ))}
             </div>
           )}
 
@@ -1188,10 +1244,10 @@ export const LessonModal: React.FC<LessonModalProps> = ({
                                     <span className="font-semibold text-slate-900 dark:text-white truncate">
                                       {rec.full_name}
                                     </span>
-                                    {rec.degree_short && (
+                                    {(rec.military_rank || rec.degree_short) && (
                                       <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-0.5">
                                         <GraduationCap className="w-2.5 h-2.5" />
-                                        {rec.degree_short}
+                                        {rec.military_rank || rec.degree_short}
                                       </span>
                                     )}
                                     {rec.badge_text && (
@@ -1318,10 +1374,10 @@ export const LessonModal: React.FC<LessonModalProps> = ({
                                   <span className="font-semibold text-slate-900 dark:text-white truncate">
                                     {rec.full_name}
                                   </span>
-                                  {rec.degree_short && (
+                                  {(rec.military_rank || rec.degree_short) && (
                                     <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-0.5">
                                       <GraduationCap className="w-2.5 h-2.5" />
-                                      {rec.degree_short}
+                                      {rec.military_rank || rec.degree_short}
                                     </span>
                                   )}
                                 </div>

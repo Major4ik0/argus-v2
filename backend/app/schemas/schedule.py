@@ -52,6 +52,7 @@ class ScheduleCreateSchema(BaseModel):
     rid: Optional[List[int]] = Field(default=[], description="Массив ID аудиторий")
     sh_var_id: Optional[int] = Field(default=None, description="ID варианта расписания")
     idcathedra: Optional[int] = Field(default=None, description="ID кафедры")
+    lesson_num: Optional[int] = Field(default=None, description="Номер занятия по теме")
 
 
 class ScheduleUpdateSchema(BaseModel):
@@ -65,6 +66,7 @@ class ScheduleUpdateSchema(BaseModel):
     rid: Optional[List[int]] = None
     sh_var_id: Optional[int] = None
     idcathedra: Optional[int] = None
+    lesson_num: Optional[int] = None
 
 
 class ScheduleMoveSchema(BaseModel):

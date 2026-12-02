@@ -1,17 +1,31 @@
-import React, { useEffect, useState, useMemo, useRef } from 'react'
+import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react'
 import axios from 'axios'
 import type { ReferencesData, ScheduleEvent, KioskSettings } from './types/schedule'
 import { fetchKioskSettings } from './api'
 import { useKioskSocket } from './context/WebSocketContext'
 import { ModernCard } from './components/ModernCard'
-import { FacultyColorsModal, type FacultyItem } from './components/FacultyColorsModal'
-import { LoginPage } from './components/LoginPage'
-import { AdminPanel } from './pages/AdminPanel'
-import { LessonModal } from './components/LessonModal'
-import { SwapModal } from './components/SwapModal'
-import { ExcelImportModal } from './components/ExcelImportModal'
-import { WorkloadModal } from './components/WorkloadModal'
-import { KioskDisplay } from './components/KioskDisplay'
+import type { FacultyItem } from './components/FacultyColorsModal'
+import {
+  MONTH_NAMES,
+  WEEKDAYS,
+  getTeacherColor,
+  getEventPairIndex,
+} from './utils/scheduleHelpers'
+
+const FacultyColorsModal = lazy(() =>
+  import('./components/FacultyColorsModal').then((m) => ({ default: m.FacultyColorsModal }))
+)
+const LoginPage = lazy(() =>
+  import('./components/LoginPage').then((m) => ({ default: m.LoginPage }))
+)
+const AdminPanel = lazy(() => import('./pages/AdminPanel'))
+const LessonModal = lazy(() => import('./components/LessonModal'))
+const SwapModal = lazy(() => import('./components/SwapModal'))
+const ExcelImportModal = lazy(() => import('./components/ExcelImportModal'))
+const WorkloadModal = lazy(() => import('./components/WorkloadModal'))
+const KioskDisplay = lazy(() =>
+  import('./components/KioskDisplay').then((m) => ({ default: m.KioskDisplay }))
+)
 import {
   ChevronLeft,
   ChevronRight,
@@ -48,56 +62,32 @@ import {
   AlertCircle,
 } from 'lucide-react'
 
-const MONTH_NAMES = [
-
-  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
-  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'
-]
-
-const WEEKDAYS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб']
-
-const PALETTE = [
-  '#6366f1', '#ec4899', '#10b981', '#f59e0b', '#06b6d4', '#8b5cf6',
-  '#14b8a6', '#f43f5e', '#3b82f6', '#84cc16', '#a855f7', '#eab308'
-]
-
-const getTeacherColor = (id: number) => PALETTE[id % PALETTE.length]
-
-const getEventPairIndex = (e: ScheduleEvent): number => {
-  if (typeof e.pair_index === 'number' && e.pair_index >= 0 && e.pair_index <= 3) {
-    return e.pair_index
-  }
-  if (typeof e.pair_number === 'number' && e.pair_number >= 1 && e.pair_number <= 4) {
-    return e.pair_number - 1
-  }
-  if (typeof e.period_number === 'number' && e.period_number >= 1 && e.period_number <= 4) {
-    return e.period_number - 1
-  }
-  if (e.period_name) {
-    if (e.period_name.includes('1-2') || e.period_name.includes('1-я')) return 0
-    if (e.period_name.includes('3-4') || e.period_name.includes('2-я')) return 1
-    if (e.period_name.includes('5-6') || e.period_name.includes('3-я')) return 2
-    if (e.period_name.includes('7-8') || e.period_name.includes('4-я')) return 3
-  }
-  if (typeof e.period_id === 'number' && e.period_id >= 1 && e.period_id <= 4) {
-    return e.period_id - 1
-  }
-  return 0
-}
-
 export function App() {
   // Прямой переход на автономное информационное табло для монитора
   if (typeof window !== 'undefined' && (window.location.pathname === '/display' || window.location.pathname === '/kiosk')) {
-    return <KioskDisplay />
+    return (
+      <Suspense fallback={<div className="fixed inset-0 bg-slate-950" />}>
+        <KioskDisplay />
+      </Suspense>
+    )
   }
 
   // Прямой переход на автономную панель управления администратора
   if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
-    return <AdminPanel />
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-100" />}>
+        <AdminPanel />
+      </Suspense>
+    )
   }
 
   const [currentPage, setCurrentPage] = useState<'login' | 'schedule'>(() => {
-    return localStorage.getItem('auth_token') ? 'schedule' : 'login'
+    const tok = localStorage.getItem('auth_token')
+    if (tok === 'dev_token') {
+      localStorage.removeItem('auth_token')
+      return 'login'
+    }
+    return tok ? 'schedule' : 'login'
   })
 
   const [userRole, setUserRole] = useState<'user' | 'admin'>(() => {
@@ -352,11 +342,22 @@ export function App() {
     }
   }, [year, month, selectedTeachers, currentPage])
 
+  const loadScheduleRef = useRef(loadSchedule)
+  loadScheduleRef.current = loadSchedule
+
   useEffect(() => {
     if (lastMessage?.event === 'SCHEDULE_UPDATED') {
-      loadSchedule()
+      loadScheduleRef.current()
     }
   }, [lastMessage])
+
+  useEffect(() => {
+    const onLocalScheduleUpdated = () => {
+      loadScheduleRef.current()
+    }
+    window.addEventListener('schedule_updated', onLocalScheduleUpdated)
+    return () => window.removeEventListener('schedule_updated', onLocalScheduleUpdated)
+  }, [])
 
   const daysInMonth = useMemo(() => {
     return new Date(year, month + 1, 0).getDate()
@@ -720,6 +721,10 @@ export function App() {
           localStorage.setItem('user_role', nextRole)
           localStorage.setItem('is_superadmin', String(nextSuper))
           localStorage.setItem('user_permissions', JSON.stringify(res.data.permissions))
+        } else if (res.data && res.data.authenticated === false) {
+          localStorage.removeItem('auth_token')
+          localStorage.removeItem('user_permissions')
+          setCurrentPage('login')
         }
       })
       .catch(() => {})
@@ -833,7 +838,11 @@ export function App() {
   }, [currentPage, currentUsername, userRole, isSuperAdmin])
 
   if (currentPage === 'login') {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} />
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
+        <LoginPage onLoginSuccess={handleLoginSuccess} />
+      </Suspense>
+    )
   }
 
   const isAdmin = userRole === 'admin'
@@ -1759,63 +1768,75 @@ export function App() {
       </div>
 
       {/* МОДАЛЬНЫЕ ОКНА */}
-      <FacultyColorsModal
-        isOpen={isColorsModalOpen}
-        onClose={() => setIsColorsModalOpen(false)}
-        faculties={facultiesList}
-        onColorsUpdated={() => {
-          loadFacultyColors()
-          loadSchedule()
-        }}
-      />
+      <Suspense fallback={null}>
+        {isColorsModalOpen && (
+          <FacultyColorsModal
+            isOpen={isColorsModalOpen}
+            onClose={() => setIsColorsModalOpen(false)}
+            faculties={facultiesList}
+            onColorsUpdated={() => {
+              loadFacultyColors()
+              loadSchedule()
+            }}
+          />
+        )}
 
-      {isAdminModalOpen && (
-        <AdminPanel
-          isModal={true}
-          onClose={() => {
-            setIsAdminModalOpen(false)
-            syncMyPermissions()
-          }}
-          currentUser={currentUsername}
-        />
-      )}
+        {isAdminModalOpen && (
+          <AdminPanel
+            isModal={true}
+            onClose={() => {
+              setIsAdminModalOpen(false)
+              syncMyPermissions()
+            }}
+            currentUser={currentUsername}
+          />
+        )}
 
-      <LessonModal
-        isOpen={lessonModalConfig.isOpen}
-        mode={lessonModalConfig.mode}
-        event={lessonModalConfig.event}
-        defaultTeacherId={lessonModalConfig.defaultTeacherId}
-        defaultDate={lessonModalConfig.defaultDate}
-        defaultPeriodId={lessonModalConfig.defaultPeriodId}
-        refs={refs}
-        onClose={() => setLessonModalConfig((prev) => ({ ...prev, isOpen: false }))}
-        onSuccess={loadSchedule}
-      />
+        {lessonModalConfig.isOpen && (
+          <LessonModal
+            isOpen={lessonModalConfig.isOpen}
+            mode={lessonModalConfig.mode}
+            event={lessonModalConfig.event}
+            defaultTeacherId={lessonModalConfig.defaultTeacherId}
+            defaultDate={lessonModalConfig.defaultDate}
+            defaultPeriodId={lessonModalConfig.defaultPeriodId}
+            refs={refs}
+            onClose={() => setLessonModalConfig((prev) => ({ ...prev, isOpen: false }))}
+            onSuccess={loadSchedule}
+          />
+        )}
 
-      <SwapModal
-        isOpen={swapModalConfig.isOpen}
-        event={swapModalConfig.event}
-        refs={refs}
-        onClose={() => setSwapModalConfig({ isOpen: false, event: null })}
-        onSuccess={() => {
-          loadSchedule()
-          setIsSwapMode(false)
-        }}
-      />
+        {swapModalConfig.isOpen && (
+          <SwapModal
+            isOpen={swapModalConfig.isOpen}
+            event={swapModalConfig.event}
+            refs={refs}
+            onClose={() => setSwapModalConfig({ isOpen: false, event: null })}
+            onSuccess={() => {
+              loadSchedule()
+              setIsSwapMode(false)
+            }}
+          />
+        )}
 
-      <ExcelImportModal
-        isOpen={isExcelImportModalOpen}
-        onClose={() => setIsExcelImportModalOpen(false)}
-        onSuccess={loadSchedule}
-        onJumpToDate={(targetDate) => {
-          setCurrentDate(targetDate)
-        }}
-      />
+        {isExcelImportModalOpen && (
+          <ExcelImportModal
+            isOpen={isExcelImportModalOpen}
+            onClose={() => setIsExcelImportModalOpen(false)}
+            onSuccess={loadSchedule}
+            onJumpToDate={(targetDate) => {
+              setCurrentDate(targetDate)
+            }}
+          />
+        )}
 
-      <WorkloadModal
-        isOpen={isWorkloadModalOpen}
-        onClose={() => setIsWorkloadModalOpen(false)}
-      />
+        {isWorkloadModalOpen && (
+          <WorkloadModal
+            isOpen={isWorkloadModalOpen}
+            onClose={() => setIsWorkloadModalOpen(false)}
+          />
+        )}
+      </Suspense>
     </div>
 
   )

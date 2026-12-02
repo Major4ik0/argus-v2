@@ -82,6 +82,7 @@ class CourseTeacherRecommendation(BaseModel):
     firstname: Optional[str] = None
     patronymic: Optional[str] = None
     degree_short: Optional[str] = None
+    military_rank: Optional[str] = None
     degree_id: Optional[int] = None
     id_pmk: Optional[int] = None
     total_count: int
@@ -128,6 +129,7 @@ class UnifiedRecommendationItem(BaseModel):
     firstname: Optional[str] = None
     patronymic: Optional[str] = None
     degree_short: Optional[str] = None
+    military_rank: Optional[str] = None
     degree_id: Optional[int] = None
     id_pmk: Optional[int] = None
     pmk_name: Optional[str] = None
@@ -171,6 +173,7 @@ class SmartTeacherRecommendation(BaseModel):
     firstname: Optional[str] = None
     patronymic: Optional[str] = None
     degree_short: Optional[str] = None
+    military_rank: Optional[str] = None
     degree_id: Optional[int] = None
     id_pmk: Optional[int] = None
     pmk_name: Optional[str] = None

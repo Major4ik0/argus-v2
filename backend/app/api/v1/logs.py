@@ -6,7 +6,10 @@ import threading
 from datetime import datetime
 from collections import deque
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query
+
+from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, require_permission
+from ...services.admin_service import get_user_permissions_sync, is_superadmin_sync, resolve_session_cache
 
 router = APIRouter()
 
@@ -127,12 +130,22 @@ def setup_log_broadcaster(loop: asyncio.AbstractEventLoop):
 
 
 @router.websocket("/ws/logs")
-async def logs_websocket_endpoint(websocket: WebSocket):
+async def logs_websocket_endpoint(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+):
     """
     WebSocket эндпоинт для трансляции системных логов:
-    - Отдает последние 100 строк при установке соединения.
-    - Транслирует каждую новую запись: timestamp, level, message.
+    - Доступен только авторизованным пользователям с правом can_view_admin.
     """
+    tok = (token or "").strip() or (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip()
+    username = resolve_session_cache(tok)
+    if not username or not (
+        is_superadmin_sync(username) or get_user_permissions_sync(username).get("can_view_admin", False)
+    ):
+        await websocket.close(code=1008)
+        return
+
     await log_ws_manager.connect(websocket)
     try:
         while True:
@@ -148,7 +161,10 @@ async def logs_websocket_endpoint(websocket: WebSocket):
 
 
 @router.get("/logs", summary="Получить последние записи журнала логов")
-async def get_system_logs(limit: int = Query(100, ge=1, le=500)):
+async def get_system_logs(
+    limit: int = Query(100, ge=1, le=500),
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+):
     """Резервный REST эндпоинт для получения логов."""
     items = list(log_buffer)[-limit:]
     return {
@@ -158,7 +174,9 @@ async def get_system_logs(limit: int = Query(100, ge=1, le=500)):
 
 
 @router.post("/logs/clear", summary="Очистить буфер логов")
-async def clear_system_logs():
+async def clear_system_logs(
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+):
     """Очистка локального буфера логов."""
     log_buffer.clear()
     return {"success": True, "message": "Буфер логов очищен"}

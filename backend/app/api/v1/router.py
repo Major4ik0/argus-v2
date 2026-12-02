@@ -1,4 +1,5 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from ...core.security import require_permission
 from .references import router as references_router
 from .schedule import router as schedule_router
 from .workload import router as workload_router
@@ -22,5 +23,15 @@ api_router.include_router(colors_router, prefix="/colors", tags=["Цветова
 api_router.include_router(admin_router, prefix="/admin", tags=["admin"])
 api_router.include_router(kiosk_router, prefix="/kiosk", tags=["Информационное табло и биометрия"])
 api_router.include_router(teachers_router, prefix="/teachers", tags=["Галерея и биометрия преподавателей"])
-api_router.include_router(sync_router, prefix="/sync", tags=["Синхронизация БД"])
-api_router.include_router(db_manager_router, prefix="/db", tags=["Управление таблицами БД"])
+api_router.include_router(
+    sync_router,
+    prefix="/sync",
+    tags=["Синхронизация БД"],
+    dependencies=[Depends(require_permission("can_view_admin"))],
+)
+api_router.include_router(
+    db_manager_router,
+    prefix="/db",
+    tags=["Управление таблицами БД"],
+    dependencies=[Depends(require_permission("can_view_admin"))],
+)

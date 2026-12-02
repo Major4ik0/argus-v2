@@ -79,6 +79,23 @@ async def init_kiosk_tables() -> None:
         print(f"Ошибка инициализации таблиц киоска: {e}")
 
 
+async def init_auth_tables() -> None:
+    """Безопасная инициализация служебных таблиц пользователей, сессий, аудита и календаря в PostgreSQL."""
+    global pool
+    if not pool:
+        return
+    try:
+        from ..services.admin_service import AdminService
+        from ..services.schedule_meta_service import ensure_stage2_tables, sync_variant_calendar
+        async with pool.acquire() as conn:
+            service = AdminService(conn)
+            await service.init_tables_and_seed()
+            await ensure_stage2_tables(conn)
+            await sync_variant_calendar(conn)
+    except Exception as e:
+        print(f"Ошибка инициализации служебных таблиц: {e}")
+
+
 async def init_db_pool() -> Optional[asyncpg.Pool]:
     """Инициализация пула подключений к PostgreSQL с защитой от сбоев сети и недоступности БД."""
     global pool
@@ -95,6 +112,7 @@ async def init_db_pool() -> Optional[asyncpg.Pool]:
             command_timeout=10.0,
         )
         await init_kiosk_tables()
+        await init_auth_tables()
         print(f"[PostgreSQL] Пул подключений успешно инициализирован ({settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_NAME})")
         return pool
     except (asyncio.TimeoutError, TimeoutError) as e:
@@ -143,6 +161,7 @@ async def restart_db_pool() -> asyncpg.Pool:
         command_timeout=10.0,
     )
     await init_kiosk_tables()
+    await init_auth_tables()
     return pool
 
 

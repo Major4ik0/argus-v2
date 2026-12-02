@@ -1,8 +1,62 @@
 # -*- coding: utf-8 -*-
 import calendar
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Tuple, Dict, Any, Optional
+
+
+def get_academic_week_base_monday(acad_start_year: int) -> date:
+    """Возвращает понедельник 1-й учебной недели (недели, на которую приходится 1 сентября)."""
+    sept1 = date(acad_start_year, 9, 1)
+    return sept1 - timedelta(days=sept1.isoweekday() - 1)
+
+
+def parse_variant_week_start(
+    sh_var_name: Optional[str],
+    default_acad_start_year: Optional[int] = None,
+) -> Optional[date]:
+    """
+    Извлекает дату понедельника учебной недели из названия варианта расписания.
+    Поддерживает форматы:
+      - 'Неделя 14 (30.11.2026 - 06.12.2026)' -> 2026-11-30
+      - 'Вариант расписания 3 неделя 2026-2027' -> понедельник 3-й недели 2026-2027 уч. года
+      - 'Неделя 5' -> понедельник 5-й недели default_acad_start_year
+    """
+    if not sh_var_name:
+        return None
+    name = str(sh_var_name).strip()
+
+    # 1. Явная дата в скобках: (DD.MM.YYYY ...)
+    m_date = re.search(r"\((\d{2})\.(\d{2})\.(\d{4})", name)
+    if m_date:
+        try:
+            d = date(int(m_date.group(3)), int(m_date.group(2)), int(m_date.group(1)))
+            return d - timedelta(days=d.isoweekday() - 1)
+        except ValueError:
+            pass
+
+    # Определяем учебный год из названия, если указан (например, 2026-2027)
+    acad_year = default_acad_start_year
+    m_yr = re.search(r"(\d{4})\s*[-/]\s*\d{4}", name)
+    if m_yr:
+        acad_year = int(m_yr.group(1))
+    if acad_year is None:
+        today = date.today()
+        acad_year = today.year if today.month >= 9 else today.year - 1
+
+    # 2. 'Вариант расписания N неделя ...'
+    m_var_week = re.search(r"расписания\s+(\d+)\s+недел", name, re.IGNORECASE)
+    if m_var_week:
+        week_num = max(1, int(m_var_week.group(1)))
+        return get_academic_week_base_monday(acad_year) + timedelta(weeks=week_num - 1)
+
+    # 3. 'Неделя N'
+    m_week = re.search(r"недел[яи]\s+(\d+)", name, re.IGNORECASE)
+    if m_week:
+        week_num = max(1, int(m_week.group(1)))
+        return get_academic_week_base_monday(acad_year) + timedelta(weeks=week_num - 1)
+
+    return None
 
 
 def get_month_bounds(year: int, month: int) -> Tuple[date, date]:

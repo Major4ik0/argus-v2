@@ -2,11 +2,19 @@
 import re
 from typing import List, Optional
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 import asyncpg
 from pydantic import BaseModel, Field
 
 from ...core.database import get_db_connection
+from ...core.security import AuthenticatedUser, require_permission
+from ...services.audit_service import log_audit_event
+from ...services.schedule_meta_service import (
+    detect_slot_conflicts,
+    ensure_variant_calendar_entry,
+    list_variants_with_calendar,
+    record_operational_alert_if_today,
+)
 from ...schemas.schedule import (
     ScheduleItemResponse,
     ScheduleCreateSchema,
@@ -20,12 +28,62 @@ from ...repositories.schedule import ScheduleRepository
 router = APIRouter()
 
 
-def _notify_schedule_change():
+async def _notify_schedule_change():
     try:
-        from ...services.camera import camera_service
-        camera_service.ws_manager.broadcast_from_thread({"event": "SCHEDULE_UPDATED"})
+        from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
+        await broadcast_cluster_event({"event": "SCHEDULE_UPDATED"}, channel=CHANNEL_SETTINGS_SYNC)
     except Exception:
         pass
+
+
+class VariantDatesPayload(BaseModel):
+    week_start: date
+    week_end: date
+
+
+@router.get("/variants", summary="Список вариантов расписания с привязанными календарными датами")
+async def get_schedule_variants_calendar(
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    return await list_variants_with_calendar(conn)
+
+
+@router.put("/variants/{variant_id}/dates", summary="Задать или обновить даты недели для варианта расписания")
+async def update_schedule_variant_dates(
+    variant_id: int,
+    payload: VariantDatesPayload,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    if payload.week_end < payload.week_start:
+        raise HTTPException(status_code=400, detail="Дата окончания недели не может быть меньше даты начала")
+    exists = await conn.fetchval(
+        "SELECT 1 FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
+        variant_id,
+    )
+    if not exists:
+        raise HTTPException(status_code=404, detail=f"Вариант расписания #{variant_id} не найден")
+
+    await ensure_variant_calendar_entry(
+        conn, variant_id, payload.week_start, payload.week_end, overwrite=True
+    )
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="VARIANT_DATES_UPDATE",
+        entity_type="argus_variant_calendar",
+        entity_id=variant_id,
+        details={"week_start": payload.week_start.isoformat(), "week_end": payload.week_end.isoformat()},
+    )
+    return {
+        "success": True,
+        "variant_id": variant_id,
+        "week_start": payload.week_start.isoformat(),
+        "week_end": payload.week_end.isoformat(),
+    }
 
 
 # 1. Месячный календарь (статический маршрут)
@@ -104,12 +162,23 @@ async def get_schedule_item(
 @router.post("/", response_model=ScheduleItemResponse, status_code=status.HTTP_201_CREATED, summary="Создать новую пару")
 async def create_schedule_item(
     payload: ScheduleCreateSchema,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
     new_id = await repo.create(payload.model_dump())
     item = await repo.get_by_id(new_id)
-    _notify_schedule_change()
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_CREATE",
+        entity_type="nnz_schedule",
+        entity_id=new_id,
+        details={"gid": payload.gid, "cid": payload.cid, "day_of_week": payload.day_of_week, "period": payload.period},
+    )
     return item
 
 
@@ -117,6 +186,8 @@ async def create_schedule_item(
 async def update_schedule_item(
     sheid: int,
     payload: ScheduleUpdateSchema,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
@@ -126,7 +197,16 @@ async def update_schedule_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись расписания #{sheid} не найдена или не обновлена"
         )
-    _notify_schedule_change()
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_UPDATE",
+        entity_type="nnz_schedule",
+        entity_id=sheid,
+        details=payload.model_dump(exclude_unset=True),
+    )
     return await repo.get_by_id(sheid)
 
 
@@ -134,6 +214,8 @@ async def update_schedule_item(
 async def move_schedule_item(
     sheid: int,
     payload: ScheduleMoveSchema,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
@@ -143,13 +225,24 @@ async def move_schedule_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Не удалось переместить запись #{sheid}"
         )
-    _notify_schedule_change()
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_MOVE",
+        entity_type="nnz_schedule",
+        entity_id=sheid,
+        details={"day_of_week": payload.day_of_week, "period": payload.period},
+    )
     return await repo.get_by_id(sheid)
 
 
 @router.delete("/item/{sheid}", status_code=status.HTTP_204_NO_CONTENT, summary="Удалить пару")
 async def delete_schedule_item(
     sheid: int,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
@@ -159,16 +252,26 @@ async def delete_schedule_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись расписания #{sheid} не найдена"
         )
-    _notify_schedule_change()
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_DELETE",
+        entity_type="nnz_schedule",
+        entity_id=sheid,
+    )
     return None
 
 
 # 4. Проверка коллизий в расписании в реальном времени
-@router.get("/check-conflict", response_model=ConflictCheckResponse, summary="Проверить занятость преподавателя в слоте")
+@router.get("/check-conflict", response_model=ConflictCheckResponse, summary="Проверить занятость преподавателя, аудитории и группы в слоте")
 async def check_teacher_conflict(
-    teacher_id: int = Query(..., description="ID преподавателя (mid)"),
+    teacher_id: Optional[int] = Query(None, description="ID преподавателя (mid)"),
     date_str: str = Query(..., alias="date", description="Дата (YYYY-MM-DD)"),
     period: int = Query(..., description="Номер пары (1-4) или period lid"),
+    group_id: Optional[int] = Query(None, description="ID учебной группы (gid)"),
+    room_ids: Optional[str] = Query(None, description="ID аудиторий через запятую"),
     exclude_sheid: Optional[int] = Query(None, description="Исключить ID текущей пары"),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
@@ -186,23 +289,30 @@ async def check_teacher_conflict(
     period_lid = await repo.get_period_lid(study_year_id, period)
     day_of_week = target_date.isoweekday()
 
-    conflict = await repo.check_conflict(
+    parsed_rooms: List[int] = []
+    if room_ids:
+        for tok in room_ids.split(","):
+            t = tok.strip()
+            if t.isdigit():
+                parsed_rooms.append(int(t))
+
+    all_conflicts = await detect_slot_conflicts(
+        conn,
         sh_var_id=sh_var_id,
-        period=period_lid,
         day_of_week=day_of_week,
-        teacher_id=teacher_id,
+        period_lid=period_lid,
+        gid=group_id,
+        teacher_mids=[teacher_id] if teacher_id is not None else [],
+        room_ids=parsed_rooms,
         exclude_sheid=exclude_sheid,
     )
 
-    if conflict:
-        c_title = conflict.get("course_alias") or conflict.get("course_title") or "Занятие"
-        g_name = conflict.get("group_name") or ""
-        r_name = conflict.get("room_name") or ""
-        room_str = f", ауд. {r_name}" if r_name else ""
+    if all_conflicts:
+        first_c = all_conflicts[0]
         return ConflictCheckResponse(
             has_conflict=True,
-            conflict_lesson=conflict,
-            message=f"Преподаватель уже занят: '{c_title}' ({g_name}{room_str}) в этот слот"
+            conflict_lesson={**first_c, "all_conflicts": all_conflicts},
+            message="; ".join(c["message"] for c in all_conflicts[:3]),
         )
 
     return ConflictCheckResponse(
@@ -216,6 +326,8 @@ async def check_teacher_conflict(
 @router.post("/swap", summary="Оперативная замена занятия (с проверкой коллизий и обновлением слота)")
 async def swap_schedule(
     payload: SwapScheduleRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
@@ -259,6 +371,25 @@ async def swap_schedule(
             target_period=payload.target_period,
             source_teacher_id=payload.source_teacher_id,
         )
+        await record_operational_alert_if_today(
+            conn,
+            sheid=payload.schedule_id,
+            change_type="substitution",
+            title="Срочная замена / перенос занятия",
+            event_date=target_date_obj,
+            actor_username=actor.username,
+            details={"target_teacher_id": target_mid, "target_period": payload.target_period},
+        )
+        await _notify_schedule_change()
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="SCHEDULE_SWAP",
+            entity_type="nnz_schedule",
+            entity_id=payload.schedule_id,
+            details={"target_teacher_id": target_mid, "target_date": payload.target_date, "target_period": payload.target_period},
+        )
         return result
     except ValueError as e:
         msg = str(e)
@@ -278,6 +409,8 @@ class MoveEventRequest(BaseModel):
 @router.post("/events/move", summary="Переместить пару (Drag-and-Drop или Вырезать->Вставить)")
 async def move_event_compat(
     payload: MoveEventRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
@@ -293,7 +426,25 @@ async def move_event_compat(
             target_date=target_date_obj,
             target_period=payload.target_period_id,
         )
-        _notify_schedule_change()
+        await record_operational_alert_if_today(
+            conn,
+            sheid=payload.event_id,
+            change_type="schedule_move",
+            title="Срочный перенос занятия на сегодня",
+            event_date=target_date_obj,
+            actor_username=actor.username,
+            details={"target_teacher_id": payload.target_teacher_id, "target_period_id": payload.target_period_id},
+        )
+        await _notify_schedule_change()
+        await log_audit_event(
+            conn,
+            request=request,
+            actor=actor,
+            action_type="SCHEDULE_MOVE",
+            entity_type="nnz_schedule",
+            entity_id=payload.event_id,
+            details={"target_teacher_id": payload.target_teacher_id, "target_date": payload.target_date, "target_period_id": payload.target_period_id},
+        )
         return {"success": True, "message": "Пара успешно перемещена", "result": result}
     except ValueError as e:
         msg = str(e)
@@ -305,16 +456,38 @@ async def move_event_compat(
 @router.delete("/events/{event_id}", summary="Удалить пару (совместимость)")
 async def delete_event_compat(
     event_id: int,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
+    existing = await repo.get_by_id(event_id)
     success = await repo.delete(event_id)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Занятие #{event_id} не найдено"
         )
-    _notify_schedule_change()
+    if existing and existing.get("sh_var_id") and existing.get("day_of_week"):
+        await record_operational_alert_if_today(
+            conn,
+            sheid=event_id,
+            change_type="schedule_delete",
+            title=f"Отмена занятия на сегодня: {existing.get('course_alias') or existing.get('course_title') or 'Занятие'}",
+            sh_var_id=existing.get("sh_var_id"),
+            day_of_week=existing.get("day_of_week"),
+            actor_username=actor.username,
+            details={"group_name": existing.get("group_name")},
+        )
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_DELETE",
+        entity_type="nnz_schedule",
+        entity_id=event_id,
+    )
     return {"success": True, "message": f"Занятие #{event_id} удалено"}
 
 
@@ -389,6 +562,8 @@ async def get_period_lid(conn: asyncpg.Connection, s_year_id: Optional[int], pai
 @router.post("/events", summary="Создать пару (совместимость с формой создания на nnz_schedule)")
 async def create_event_compat(
     payload: CreateEventRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     try:
@@ -553,7 +728,18 @@ async def create_event_compat(
             "SELECT cid FROM public.cathedra_personnel LIMIT 1;"
         ) or 151
 
-    # 7. Вставка в nnz_schedule
+    # 7. Проверка конфликтов (аудитория, преподаватель, группа) перед вставкой
+    conflicts = await detect_slot_conflicts(
+        conn,
+        sh_var_id=sh_var_id,
+        day_of_week=day_of_week,
+        period_lid=period_lid,
+        gid=gid,
+        teacher_mids=t_mids,
+        room_ids=rid_list,
+    )
+
+    # 8. Вставка в nnz_schedule
     insert_sql = """
         INSERT INTO public.nnz_schedule (
             cid, rid, gid, teacher_mid, sh_var_id, period,
@@ -575,14 +761,34 @@ async def create_event_compat(
         lesson_num
     )
 
-    _notify_schedule_change()
-    return {"success": True, "schedule_id": new_sheid, "sheid": new_sheid}
+    await record_operational_alert_if_today(
+        conn,
+        sheid=new_sheid,
+        change_type="schedule_create",
+        title="Оперативно добавлено занятие на сегодня",
+        event_date=event_date_obj,
+        actor_username=actor.username,
+        details={"gid": gid, "cid": cid, "rid": rid_list},
+    )
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_CREATE",
+        entity_type="nnz_schedule",
+        entity_id=new_sheid,
+        details={"event_date": payload.event_date, "gid": gid, "cid": cid, "teacher_mids": t_mids, "conflicts": len(conflicts)},
+    )
+    return {"success": True, "schedule_id": new_sheid, "sheid": new_sheid, "conflicts": conflicts}
 
 
 @router.put("/events/{event_id}", summary="Обновить пару (совместимость с формой редактирования)")
 async def update_event_compat(
     event_id: int,
     payload: CreateEventRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     try:
@@ -747,7 +953,19 @@ async def update_event_compat(
             "SELECT cid FROM public.cathedra_personnel LIMIT 1;"
         ) or 151
 
-    # 7. Обновление в nnz_schedule
+    # 7. Проверка конфликтов (аудитория, преподаватель, группа) при обновлении
+    conflicts = await detect_slot_conflicts(
+        conn,
+        sh_var_id=sh_var_id,
+        day_of_week=day_of_week,
+        period_lid=period_lid,
+        gid=gid,
+        teacher_mids=t_mids,
+        room_ids=rid_list,
+        exclude_sheid=event_id,
+    )
+
+    # 8. Обновление в nnz_schedule
     update_sql = """
         UPDATE public.nnz_schedule
         SET cid = $1,
@@ -779,5 +997,23 @@ async def update_event_compat(
     if res != "UPDATE 1":
         raise HTTPException(status_code=404, detail=f"Занятие #{event_id} не найдено")
 
-    _notify_schedule_change()
-    return {"success": True, "sheid": event_id}
+    await record_operational_alert_if_today(
+        conn,
+        sheid=event_id,
+        change_type="room_change",
+        title="Срочная замена / перенос аудитории",
+        event_date=event_date_obj,
+        actor_username=actor.username,
+        details={"gid": gid, "cid": cid, "rid": rid_list},
+    )
+    await _notify_schedule_change()
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SCHEDULE_UPDATE",
+        entity_type="nnz_schedule",
+        entity_id=event_id,
+        details={"event_date": payload.event_date, "gid": gid, "cid": cid, "teacher_mids": t_mids, "conflicts": len(conflicts)},
+    )
+    return {"success": True, "sheid": event_id, "conflicts": conflicts}

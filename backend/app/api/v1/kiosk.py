@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse, FileResponse, Response
 import asyncpg
 
 from ...core.database import get_db_connection, pool
+from ...core.security import AuthenticatedUser, require_permission
 from ...schemas.kiosk import (
     KioskSettingsSchema,
     TeacherBiometricStatusItem,
@@ -23,7 +24,10 @@ from ...schemas.kiosk import (
     CameraSnapshotResponse,
 )
 from ...repositories.kiosk import KioskRepository
+from ...services.audit_service import log_audit_event
 from ...services.camera import camera_service as face_recognition_service, PHOTOS_DIR
+from ...services.face_quality import validate_teacher_photo_candidate
+from ...services.pg_event_bus import CHANNEL_BIOMETRICS_SYNC, publish_pg_notify
 from ...services.settings_service import settings_service
 
 logger = logging.getLogger("argus.kiosk")
@@ -72,7 +76,9 @@ async def get_video_feed_alias(request: Request):
 
 
 @router.post("/camera/snapshot", response_model=CameraSnapshotResponse, summary="Захват текущего кадра с камеры")
-async def take_camera_snapshot():
+async def take_camera_snapshot(
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
+):
     """Захватывает чистый кадр (raw_frame) с камеры без рамок в формате Base64 JPEG."""
     jpeg_bytes = face_recognition_service.get_raw_snapshot_jpeg()
     if not jpeg_bytes:
@@ -91,23 +97,52 @@ async def take_camera_snapshot():
 @router.post("/camera/snapshot/{teacher_id}", response_model=BiometricsUploadResponse, summary="Сделать снимок с камеры и привязать к преподавателю")
 async def take_snapshot_for_teacher(
     teacher_id: int,
+    request: Request,
+    force_confirm: bool = Query(False, description="Подтвердить сохранение при предупреждении о похожем лице"),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
-    """Захватывает чистый кадр с камеры, вычисляет 512-D вектор ArcFace и сохраняет профиль преподавателя."""
+    """Захватывает чистый кадр с камеры, проверяет качество, вычисляет 512-D вектор ArcFace и сохраняет профиль преподавателя."""
     repo = KioskRepository(conn)
     t_name = await conn.fetchval(
         "SELECT TRIM(CONCAT_WS(' ', lastname, firstname, patronymic)) FROM public.people WHERE mid = $1;",
         teacher_id,
     ) or f"Преподаватель #{teacher_id}"
 
-    success, msg, emb_bytes, photo_fn = face_recognition_service.save_snapshot(teacher_id, full_name=t_name)
-    if not success or not emb_bytes or not photo_fn:
+    raw_frame = face_recognition_service.get_raw_snapshot()
+    if raw_frame is None or raw_frame.size == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=msg or "Не удалось сформировать снимок с камеры",
+            detail="Камера отключена или не сформировала кадр",
         )
 
+    emb_bytes, _bbox, quality_meta = await validate_teacher_photo_candidate(
+        conn,
+        face_recognition_service,
+        raw_frame,
+        teacher_id,
+        force_confirm=force_confirm,
+    )
+
+    safe_name = t_name.replace("/", "_").replace("\\", "_")
+    photo_fn = f"{teacher_id}__{safe_name}.jpg"
+    photo_path = os.path.join(face_recognition_service.path_images, photo_fn)
+    cv2.imwrite(photo_path, raw_frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    legacy_path = os.path.join(PHOTOS_DIR, f"teacher_{teacher_id}.jpg")
+    cv2.imwrite(legacy_path, raw_frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    face_recognition_service.add_single_face(photo_path, teacher_id, t_name)
+
     await repo.save_biometrics(teacher_id, photo_fn, emb_bytes)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="BIOMETRICS_SNAPSHOT",
+        entity_type="teacher_biometrics",
+        entity_id=teacher_id,
+        details={"photo": photo_fn, "quality": quality_meta.get("quality")},
+    )
     return BiometricsUploadResponse(
         success=True,
         message=f"Снимок с камеры успешно привязан к преподавателю #{teacher_id}",
@@ -120,18 +155,32 @@ async def take_snapshot_for_teacher(
 @router.post("/biometrics/upload/{teacher_id}", response_model=BiometricsUploadResponse, summary="Загрузить фото преподавателя из файла")
 async def upload_teacher_biometrics_file(
     teacher_id: int,
+    request: Request,
     file: UploadFile = File(...),
+    force_confirm: bool = Query(False, description="Подтвердить сохранение при предупреждении о двойнике"),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Алиас для загрузки фотографии с диска."""
-    return await upload_teacher_biometrics(teacher_id=teacher_id, file=file, use_camera_snapshot=False, conn=conn)
+    return await upload_teacher_biometrics(
+        teacher_id=teacher_id,
+        request=request,
+        file=file,
+        use_camera_snapshot=False,
+        force_confirm=force_confirm,
+        actor=actor,
+        conn=conn,
+    )
 
 
 @router.post("/biometrics/{teacher_id}", response_model=BiometricsUploadResponse, summary="Сохранить фото и рассчитать биометрию")
 async def upload_teacher_biometrics(
     teacher_id: int,
+    request: Request,
     file: Optional[UploadFile] = File(None),
     use_camera_snapshot: bool = Form(False),
+    force_confirm: bool = Form(False),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -165,14 +214,14 @@ async def upload_teacher_biometrics(
             detail="Необходимо прикрепить файл или включить флаг снимка с камеры",
         )
 
-    # Вычисляем 512-D L2-нормализованный эмбеддинг ArcFace (InsightFace buffalo_l)
-    embedding_bytes, bbox = face_recognition_service.compute_embedding_from_image(img_bgr)
-    vec = np.frombuffer(embedding_bytes, dtype=np.float32)
-    if np.linalg.norm(vec) < 1e-6:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Лицо не обнаружено на изображении. Пожалуйста, выберите четкую портретную фотографию",
-        )
+    # Контроль качества фото и проверка на двойника + 512-D эмбеддинг ArcFace
+    emb_bytes, bbox, quality_meta = await validate_teacher_photo_candidate(
+        conn,
+        face_recognition_service,
+        img_bgr,
+        teacher_id,
+        force_confirm=force_confirm,
+    )
 
     # 1. Получаем ФИО преподавателя
     repo = KioskRepository(conn)
@@ -195,7 +244,17 @@ async def upload_teacher_biometrics(
     face_recognition_service.add_single_face(photo_path, teacher_id, t_name)
 
     # 4. Сохраняем в PostgreSQL (для синхронизации и статуса has_photo: true)
-    await repo.save_biometrics(teacher_id, photo_filename, embedding_bytes)
+    await repo.save_biometrics(teacher_id, photo_filename, emb_bytes)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="BIOMETRICS_UPLOAD",
+        entity_type="teacher_biometrics",
+        entity_id=teacher_id,
+        details={"use_camera_snapshot": use_camera_snapshot, "photo": photo_filename, "quality": quality_meta.get("quality")},
+    )
 
     return BiometricsUploadResponse(
         success=True,
@@ -209,6 +268,8 @@ async def upload_teacher_biometrics(
 @router.delete("/biometrics/{teacher_id}", summary="Удалить биометрию преподавателя")
 async def delete_teacher_biometrics(
     teacher_id: int,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Удаляет фото и вектор биометрии преподавателя с диска, из базы и из памяти."""
@@ -219,12 +280,23 @@ async def delete_teacher_biometrics(
 
     # 2. Удаление из базы данных
     success = await repo.delete_biometrics(teacher_id)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="BIOMETRICS_DELETE",
+        entity_type="teacher_biometrics",
+        entity_id=teacher_id,
+        details={"deleted": success},
+    )
 
     return {"status": "ok", "message": f"Биометрия преподавателя #{teacher_id} полностью удалена", "deleted": success}
 
 
 @router.get("/biometrics/status", response_model=List[TeacherBiometricStatusItem], summary="Статус биометрии всех преподавателей")
 async def get_teachers_biometrics_status(
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Возвращает список преподавателей с отметкой о наличии фото и эмбеддинга."""
@@ -234,9 +306,10 @@ async def get_teachers_biometrics_status(
 
 @router.get("/teachers-biometrics", response_model=List[TeacherBiometricStatusItem], summary="Список преподавателей с биометрией и визитами", include_in_schema=False)
 async def get_teachers_biometrics_alias(
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
-    return await get_teachers_biometrics_status(conn=conn)
+    return await get_teachers_biometrics_status(actor=actor, conn=conn)
 
 
 @router.get("/photos/{teacher_id}", summary="Получить фото преподавателя")
@@ -292,10 +365,21 @@ async def get_kiosk_settings(
 @router.put("/settings", response_model=KioskSettingsSchema, summary="Обновить настройки терминала")
 async def update_kiosk_settings(
     payload: KioskSettingsSchema,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Обновление параметров камеры и табло с авто-перезапуском видеопотока при необходимости."""
-    return await settings_service.update_config(payload.model_dump(), conn=conn)
+    res = await settings_service.update_config(payload.model_dump(), conn=conn)
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="KIOSK_SETTINGS_UPDATE",
+        entity_type="kiosk_settings",
+        entity_id="settings",
+    )
+    return res
 
 
 @router.get("/stats", response_model=KioskStatsSummary, summary="Сводная статистика работы табло")

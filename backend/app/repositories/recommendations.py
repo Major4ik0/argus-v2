@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, date as dt_date
 from typing import List, Dict, Any, Set, Optional, Tuple
 import asyncpg
 
+from ..core.sql_utils import MILITARY_RANK_TITLE_EXPR
+
 
 class RecommendationsRepository:
     def __init__(self, conn: asyncpg.Connection):
@@ -251,17 +253,17 @@ class RecommendationsRepository:
             SELECT DISTINCT
                 p.mid AS id,
                 TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-                ad.shortname AS degree_short,
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank,
                 cp.id_pmk,
                 COUNT(*)::int AS total_count,
                 COUNT(CASE WHEN ns.gid = $1 THEN 1 END)::int AS same_group_count
             FROM public.nnz_schedule ns
             JOIN public.people p ON p.mid = ANY(ns.teacher_mid)
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
             JOIN public.cathedra_personnel cp ON p.mid = cp.mid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             WHERE ns.cid = ANY($2::int[])
             {'AND ns.idcathedra = $3' if cathedra_id else ''}
-            GROUP BY p.mid, p.lastname, p.firstname, p.patronymic, ad.shortname, cp.id_pmk
+            GROUP BY p.mid, p.lastname, p.firstname, p.patronymic, mr.id_mil_rank, mr.title, cp.id_pmk
             ORDER BY total_count DESC
             LIMIT 30;
             """
@@ -274,15 +276,15 @@ class RecommendationsRepository:
         # 7. Все преподаватели кафедры
         all_cathedra_teachers = []
         if cathedra_id:
-            cath_sql = """
+            cath_sql = f"""
             SELECT DISTINCT
                 p.mid AS id,
                 TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-                ad.shortname AS degree_short,
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank,
                 cp.id_pmk
             FROM public.cathedra_personnel cp
             JOIN public.people p ON p.mid = cp.mid
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             WHERE cp.cid = $1 AND cp.id_pmk IN (1, 2)
             ORDER BY full_name;
             """
@@ -302,7 +304,8 @@ class RecommendationsRepository:
                 item = {
                     "id": t_id,
                     "name": teacher["full_name"],
-                    "degree": teacher["degree_short"],
+                    "degree": teacher["military_rank"],
+                    "military_rank": teacher["military_rank"],
                     "pmk": teacher["id_pmk"],
                 }
                 if t_id in experienced_map:
@@ -352,15 +355,15 @@ class RecommendationsRepository:
         if not course_ids:
             return {"success": False, "recommendations": [], "total_count": 0, "criteria": {}}
 
-        query = """
+        query = f"""
         SELECT 
             p.mid,
             p.lastname,
             p.firstname,
             p.patronymic,
             TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-            ad.shortname AS degree_short,
-            ad.agid AS degree_id,
+            {MILITARY_RANK_TITLE_EXPR} AS military_rank,
+            p.degree AS degree_id,
             cp.id_pmk,
             COUNT(*)::int AS total_count,
             COUNT(CASE WHEN ns.gid = $1 THEN 1 END)::int AS same_group_count,
@@ -375,12 +378,12 @@ class RecommendationsRepository:
             ) AS last_lesson_date
         FROM public.nnz_schedule ns
         JOIN public.people p ON p.mid = ANY(ns.teacher_mid)
-        LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
         JOIN public.cathedra_personnel cp ON p.mid = cp.mid
+        LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
         LEFT JOIN public.nnz_schedule_variants nsv ON ns.sh_var_id = nsv.sh_var_id
         WHERE ns.cid = ANY($3::int[])
           AND cp.id_pmk IN (1, 2)
-        GROUP BY p.mid, p.lastname, p.firstname, p.patronymic, ad.shortname, ad.agid, cp.id_pmk
+        GROUP BY p.mid, p.lastname, p.firstname, p.patronymic, mr.id_mil_rank, mr.title, p.degree, cp.id_pmk
         ORDER BY same_group_count DESC, total_count DESC
         LIMIT 20;
         """
@@ -408,7 +411,8 @@ class RecommendationsRepository:
                 "lastname": t["lastname"],
                 "firstname": t["firstname"],
                 "patronymic": t["patronymic"],
-                "degree_short": t["degree_short"],
+                "degree_short": t["military_rank"],
+                "military_rank": t["military_rank"],
                 "degree_id": t["degree_id"],
                 "id_pmk": t["id_pmk"],
                 "total_count": total,
@@ -465,13 +469,13 @@ class RecommendationsRepository:
             p.firstname,
             p.patronymic,
             TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-            ad.shortname AS degree_short,
-            ad.agid AS degree_id,
+            {MILITARY_RANK_TITLE_EXPR} AS military_rank,
+            p.degree AS degree_id,
             cp.id_pmk,
             cp.cid AS teacher_cathedra_id
         FROM public.people p
         JOIN public.cathedra_personnel cp ON p.mid = cp.mid
-        LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+        LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
         WHERE cp.id_pmk IN (1, 2) {cath_filter}
         ORDER BY p.lastname;
         """
@@ -561,7 +565,8 @@ class RecommendationsRepository:
                 "lastname": t["lastname"],
                 "firstname": t["firstname"],
                 "patronymic": t["patronymic"],
-                "degree_short": t["degree_short"],
+                "degree_short": t["military_rank"],
+                "military_rank": t["military_rank"],
                 "degree_id": t["degree_id"],
                 "id_pmk": t["id_pmk"],
                 "total_count": total_cnt,
@@ -711,8 +716,8 @@ class RecommendationsRepository:
             else:
                 reasons.append("Профильный преподаватель кафедры")
 
-            if c.get("degree_short"):
-                reasons.append(f"степень: {c['degree_short']}")
+            if c.get("military_rank") or c.get("degree_short"):
+                reasons.append(f"звание: {c.get('military_rank') or c.get('degree_short')}")
 
             c["reason"] = ". ".join(reasons) + "."
 
@@ -1001,21 +1006,21 @@ class RecommendationsRepository:
                 }
 
         # 12. Список всех преподавателей кафедры
-        teachers_sql = """
+        teachers_sql = f"""
             SELECT DISTINCT
                 p.mid,
                 p.lastname,
                 p.firstname,
                 p.patronymic,
                 TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-                ad.shortname AS degree_short,
-                ad.agid AS degree_id,
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank,
+                p.degree AS degree_id,
                 cp.id_pmk,
                 cp.cid AS cathedra_id,
                 pm.name_pmk AS pmk_name
             FROM public.people p
             JOIN public.cathedra_personnel cp ON p.mid = cp.mid
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             LEFT JOIN public.pmk pm ON cp.id_pmk = pm.id_pmk
             WHERE cp.id_pmk IN (1, 2)
             ORDER BY p.lastname;
@@ -1113,8 +1118,8 @@ class RecommendationsRepository:
                 reasons.append(f"Опыт курса: {total_course_lessons} зан.")
             if jaccard > 0:
                 reasons.append(f"Сходство Жаккара: J={jaccard:.2f}")
-            if t["degree_short"]:
-                reasons.append(f"степень: {t['degree_short']}")
+            if t["military_rank"]:
+                reasons.append(f"звание: {t['military_rank']}")
             reasons.append(f"нагрузка дня: {load_desc}")
 
             reason_text = ". ".join(reasons) + "."
@@ -1142,7 +1147,8 @@ class RecommendationsRepository:
                 "lastname": t["lastname"],
                 "firstname": t["firstname"],
                 "patronymic": t["patronymic"],
-                "degree_short": t["degree_short"],
+                "degree_short": t["military_rank"],
+                "military_rank": t["military_rank"],
                 "degree_id": t["degree_id"],
                 "id_pmk": t["id_pmk"],
                 "pmk_name": t["pmk_name"],

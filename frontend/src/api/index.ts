@@ -12,11 +12,35 @@ import type {
   KioskStatsSummary,
   TeacherWeeklySchedule,
   CarouselSchedule,
+  ExcelImportBatch,
+  ScheduleVariantCalendar,
 } from '../types/schedule'
+
+axios.defaults.withCredentials = true
+
+const attachAuthHeader = (config: any) => {
+  try {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
+    if (token && token !== 'guest_session' && token !== 'dev_token') {
+      config.headers = config.headers || {}
+      if (!config.headers.Authorization) {
+        config.headers.Authorization = `Bearer ${token}`
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return config
+}
+
+axios.interceptors.request.use(attachAuthHeader)
 
 const api = axios.create({
   baseURL: '/api/v1',
+  withCredentials: true,
 })
+
+api.interceptors.request.use(attachAuthHeader)
 
 export const fetchReferences = async (): Promise<ReferencesData> => {
   const { data } = await api.get<ReferencesData>('/references/all')
@@ -87,13 +111,17 @@ export const fetchTeacherBiometricsStatus = async (): Promise<TeacherBiometricSt
 
 export const uploadTeacherBiometrics = async (
   teacherId: number,
-  fileOrFormData: File | FormData
+  fileOrFormData: File | FormData,
+  forceConfirm: boolean = false
 ): Promise<{ success: boolean; message: string; photo_url: string }> => {
   const formData = fileOrFormData instanceof FormData ? fileOrFormData : (() => {
     const fd = new FormData()
     fd.append('file', fileOrFormData)
     return fd
   })()
+  if (forceConfirm) {
+    formData.set('force_confirm', 'true')
+  }
   const { data } = await api.post(`/kiosk/biometrics/${teacherId}`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
@@ -114,18 +142,24 @@ export const fetchTeacherPhotos = async (teacherId: number): Promise<TeacherPhot
 
 export const uploadTeacherPhoto = async (
   teacherId: number,
-  file: File
+  file: File,
+  forceConfirm: boolean = false
 ): Promise<TeacherPhoto> => {
   const formData = new FormData()
   formData.append('file', file)
-  const { data } = await api.post<TeacherPhoto>(`/teachers/${teacherId}/photos`, formData, {
+  const suffix = forceConfirm ? '?force_confirm=true' : ''
+  const { data } = await api.post<TeacherPhoto>(`/teachers/${teacherId}/photos${suffix}`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
   return data
 }
 
-export const captureTeacherSnapshot = async (teacherId: number): Promise<TeacherPhoto> => {
-  const { data } = await api.post<TeacherPhoto>(`/teachers/${teacherId}/snapshot`)
+export const captureTeacherSnapshot = async (
+  teacherId: number,
+  forceConfirm: boolean = false
+): Promise<TeacherPhoto> => {
+  const suffix = forceConfirm ? '?force_confirm=true' : ''
+  const { data } = await api.post<TeacherPhoto>(`/teachers/${teacherId}/snapshot${suffix}`)
   return data
 }
 
@@ -254,6 +288,66 @@ export const importExcelSchedule = async (
   return data
 }
 
+export const fetchExcelBatches = async (limit: number = 20): Promise<ExcelImportBatch[]> => {
+  const { data } = await api.get<ExcelImportBatch[]>(`/excel/batches?limit=${limit}`)
+  return data
+}
+
+export const rollbackExcelBatch = async (batchId: string): Promise<{
+  success: boolean
+  import_batch_id: string
+  filename: string
+  deleted_inserted_rows: number
+  restored_updated_rows: number
+  message: string
+}> => {
+  const { data } = await api.post(`/excel/rollback/${batchId}`)
+  return data
+}
+
+export const fetchScheduleVariantsCalendar = async (): Promise<ScheduleVariantCalendar[]> => {
+  const { data } = await api.get<ScheduleVariantCalendar[]>('/schedule/variants')
+  return data
+}
+
+export const updateScheduleVariantDates = async (
+  variantId: number,
+  weekStart: string,
+  weekEnd: string
+): Promise<{ success: boolean; variant_id: number; week_start: string; week_end: string }> => {
+  const { data } = await api.put(`/schedule/variants/${variantId}/dates`, {
+    week_start: weekStart,
+    week_end: weekEnd,
+  })
+  return data
+}
+
+export const checkSlotConflicts = async (params: {
+  date: string
+  period: number
+  teacher_id?: number
+  group_id?: number
+  room_ids?: number[]
+  exclude_sheid?: number
+}): Promise<{
+  has_conflict: boolean
+  conflict_lesson?: any
+  message: string
+}> => {
+  const query = new URLSearchParams({
+    date: params.date,
+    period: String(params.period),
+  })
+  if (params.teacher_id) query.append('teacher_id', String(params.teacher_id))
+  if (params.group_id) query.append('group_id', String(params.group_id))
+  if (params.room_ids && params.room_ids.length > 0) {
+    query.append('room_ids', params.room_ids.join(','))
+  }
+  if (params.exclude_sheid) query.append('exclude_sheid', String(params.exclude_sheid))
+  const { data } = await api.get(`/schedule/check-conflict?${query.toString()}`)
+  return data
+}
+
 // =====================================================================
 // УНИВЕРСАЛЬНЫЙ ТАБЛИЧНЫЙ CRUD-МЕНЕДЖЕР ОСНОВНОЙ БД
 // =====================================================================
@@ -328,17 +422,135 @@ export const updateTableRow = async (
 
 export const deleteTableRow = async (
   tableName: string,
-  recordId: number | string
+  recordId: number | string,
+  confirm: boolean = true
 ): Promise<{ success: boolean; message: string }> => {
-  const { data } = await api.delete(`/db/tables/${tableName}/${recordId}`)
+  const { data } = await api.delete(`/db/tables/${tableName}/${recordId}?confirm=${confirm ? 'true' : 'false'}`)
   return data
 }
 
 export const batchDeleteTableRows = async (
   tableName: string,
-  ids: number[]
+  ids: number[],
+  confirm: boolean = true
 ): Promise<{ success: boolean; deleted_count: number; message?: string }> => {
-  const { data } = await api.post(`/db/tables/${tableName}/batch-delete`, { ids })
+  const { data } = await api.post(`/db/tables/${tableName}/batch-delete`, { ids, confirm })
+  return data
+}
+
+export interface AuditLogItem {
+  id: number
+  created_at: string
+  actor_username: string
+  actor_role: string
+  ip_address: string
+  action_type: string
+  entity_type: string
+  entity_id: string
+  details: Record<string, any>
+}
+
+export interface AuditLogResponse {
+  items: AuditLogItem[]
+  total: number
+  page: number
+  limit: number
+  total_pages: number
+  action_types: string[]
+  actors: string[]
+}
+
+export const fetchAuditLogs = async (params: {
+  date_from?: string
+  date_to?: string
+  username?: string
+  action_type?: string
+  entity_type?: string
+  page?: number
+  limit?: number
+}): Promise<AuditLogResponse> => {
+  const query = new URLSearchParams()
+  if (params.date_from) query.append('date_from', params.date_from)
+  if (params.date_to) query.append('date_to', params.date_to)
+  if (params.username) query.append('username', params.username)
+  if (params.action_type) query.append('action_type', params.action_type)
+  if (params.entity_type) query.append('entity_type', params.entity_type)
+  if (params.page) query.append('page', String(params.page))
+  if (params.limit) query.append('limit', String(params.limit))
+  const { data } = await api.get<AuditLogResponse>(`/admin/audit?${query.toString()}`)
+  return data
+}
+
+export interface AdminHealthStatus {
+  status: 'healthy' | 'degraded' | string
+  timestamp: string
+  app_env: string
+  ad_ldap: {
+    status: string
+    reachable: boolean
+    server: string
+    domain: string
+    port: number
+    latency_ms: number | null
+    error: string | null
+    dev_mode: boolean
+    app_env: string
+  }
+  database: {
+    status: string
+    host: string
+    port: number
+    db_name: string
+    latency_ms: number | null
+    error: string | null
+  }
+  camera_rtsp: {
+    mode: string
+    worker_alive: boolean
+    worker_pid: number | null
+    heartbeat_age_sec: number
+    is_active: boolean
+    is_running: boolean
+    camera_connected: boolean
+    camera_source: string
+    is_rtsp: boolean
+    camera_error: string | null
+    detector_model: string
+    recognizer_model: string
+    enrolled_teachers_count: number
+    ws_active_clients: number
+  }
+  spo_sync: {
+    source_db_enabled: boolean
+    source_db_host: string
+    last_sync_at: string | null
+    last_sync_type: string | null
+    last_sync_actor: string | null
+    last_excel_import_at: string | null
+    last_excel_filename: string | null
+  }
+  disk: {
+    status: string
+    path: string
+    total_gb: number
+    used_gb: number
+    free_gb: number
+    used_pct: number
+    free_pct: number
+    error?: string
+  }
+  recent_errors: Array<{
+    timestamp: string
+    level: string
+    logger: string
+    message: string
+  }>
+  errors_count: number
+  warnings_count: number
+}
+
+export const fetchAdminHealthStatus = async (): Promise<AdminHealthStatus> => {
+  const { data } = await api.get<AdminHealthStatus>('/admin/health-status')
   return data
 }
 

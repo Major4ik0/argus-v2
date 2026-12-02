@@ -6,11 +6,15 @@ from typing import List, Optional
 import cv2
 import numpy as np
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, status
 from pydantic import BaseModel
 
 from ...core.database import get_db_connection, pool as db_pool
+from ...core.security import AuthenticatedUser, require_permission
+from ...services.audit_service import log_audit_event
 from ...services.camera import camera_service
+from ...services.face_quality import validate_teacher_photo_candidate
+from ...services.pg_event_bus import CHANNEL_BIOMETRICS_SYNC, publish_pg_notify
 
 router = APIRouter()
 
@@ -100,7 +104,10 @@ async def get_teacher_photos(
 @router.post("/{teacher_id}/photos", response_model=TeacherPhotoItem, status_code=status.HTTP_201_CREATED, summary="Загрузить фотографию преподавателя")
 async def upload_teacher_photo(
     teacher_id: int,
+    request: Request,
     file: UploadFile = File(...),
+    force_confirm: bool = Query(False, description="Подтвердить загрузку при предупреждении о похожем лице"),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -142,15 +149,19 @@ async def upload_teacher_photo(
             os.remove(dest_path)
         raise HTTPException(status_code=400, detail="Не удалось декодировать изображение. Поддерживаются форматы JPEG и PNG.")
 
-    # 3. Извлечение лица и вычисление 512-D вектора ArcFace
-    emb_bytes, bbox = camera_service.compute_embedding_from_image(image_np)
-    vec = np.frombuffer(emb_bytes, dtype=np.float32)
-    norm = float(np.linalg.norm(vec))
-
-    if norm <= 1e-6:
+    # 3. Контроль качества кадра (освещённость, размер лица, углы yaw/pitch/roll) и проверка на двойника
+    try:
+        emb_bytes, bbox, quality_meta = await validate_teacher_photo_candidate(
+            conn,
+            camera_service,
+            image_np,
+            teacher_id,
+            force_confirm=force_confirm,
+        )
+    except HTTPException:
         if os.path.exists(dest_path):
             os.remove(dest_path)
-        raise HTTPException(status_code=400, detail="Лицо на фотографии не обнаружено")
+        raise
 
     # Проверка наличия уже существующих фото для определения primary
     existing_count = await conn.fetchval(
@@ -195,6 +206,17 @@ async def upload_teacher_photo(
     active_pool = db_pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="TEACHER_PHOTO_UPLOAD",
+        entity_type="teacher_photos",
+        entity_id=photo_id,
+        details={"teacher_id": teacher_id, "is_primary": is_primary, "quality": quality_meta.get("quality")},
+    )
 
     return {
         "id": photo_id,
@@ -208,6 +230,9 @@ async def upload_teacher_photo(
 @router.post("/{teacher_id}/photos/capture", response_model=TeacherPhotoItem, status_code=status.HTTP_201_CREATED, summary="Сделать снимок с камеры киоска и добавить в галерею (алиас)")
 async def capture_snapshot_for_teacher(
     teacher_id: int,
+    request: Request,
+    force_confirm: bool = Query(False, description="Подтвердить сохранение при предупреждении о похожем лице"),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Захватывает текущий кадр с камеры терминала, вычисляет ArcFace вектор и сохраняет фото."""
@@ -226,12 +251,13 @@ async def capture_snapshot_for_teacher(
     if len(raw.shape) == 2:
         raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
 
-    emb_bytes, bbox = camera_service.compute_embedding_from_image(raw)
-    vec = np.frombuffer(emb_bytes, dtype=np.float32)
-    norm = float(np.linalg.norm(vec))
-
-    if norm <= 1e-6:
-        raise HTTPException(status_code=400, detail="Лицо на фотографии не обнаружено")
+    emb_bytes, bbox, quality_meta = await validate_teacher_photo_candidate(
+        conn,
+        camera_service,
+        raw,
+        teacher_id,
+        force_confirm=force_confirm,
+    )
 
     unique_filename = f"{teacher_id}_{int(time.time())}_{uuid.uuid4().hex[:6]}.jpg"
     dest_path = os.path.join(TEACHERS_UPLOADS_DIR, unique_filename)
@@ -277,6 +303,17 @@ async def capture_snapshot_for_teacher(
     active_pool = db_pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="TEACHER_PHOTO_SNAPSHOT",
+        entity_type="teacher_photos",
+        entity_id=photo_id,
+        details={"teacher_id": teacher_id, "is_primary": is_primary, "quality": quality_meta.get("quality")},
+    )
 
     return {
         "id": photo_id,
@@ -289,6 +326,8 @@ async def capture_snapshot_for_teacher(
 @router.put("/photos/{photo_id}/set-primary", response_model=PhotoActionResponse, summary="Назначить фотографию основной")
 async def set_primary_photo(
     photo_id: int,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -333,6 +372,17 @@ async def set_primary_photo(
     active_pool = db_pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="TEACHER_PHOTO_SET_PRIMARY",
+        entity_type="teacher_photos",
+        entity_id=photo_id,
+        details={"teacher_id": teacher_id},
+    )
 
     return PhotoActionResponse(success=True, message="Основная фотография успешно обновлена")
 
@@ -340,6 +390,8 @@ async def set_primary_photo(
 @router.delete("/photos/{photo_id}", response_model=PhotoActionResponse, summary="Удалить фотографию преподавателя")
 async def delete_teacher_photo(
     photo_id: int,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -408,5 +460,16 @@ async def delete_teacher_photo(
     active_pool = db_pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
+    await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
+
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="TEACHER_PHOTO_DELETE",
+        entity_type="teacher_photos",
+        entity_id=photo_id,
+        details={"teacher_id": teacher_id, "was_primary": was_primary},
+    )
 
     return PhotoActionResponse(success=True, message="Фотография успешно удалена")

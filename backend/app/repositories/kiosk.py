@@ -4,7 +4,20 @@ from datetime import datetime, timedelta, date as dt_date
 from typing import List, Dict, Any, Optional, Tuple
 import asyncpg
 
-from ..core.calendar_utils import format_period_time, extract_pair_number, get_academic_year_info, resolve_faculty
+from ..core.calendar_utils import (
+    format_period_time,
+    extract_pair_number,
+    get_academic_year_info,
+    get_academic_week_base_monday,
+    parse_variant_week_start,
+    resolve_faculty,
+)
+from ..core.sql_utils import MILITARY_RANK_SHORT_EXPR, MILITARY_RANK_TITLE_EXPR
+from ..services.schedule_meta_service import (
+    ensure_variant_calendar_entry,
+    get_today_operational_alerts,
+    get_variant_week_start,
+)
 
 
 class KioskRepository:
@@ -127,7 +140,7 @@ class KioskRepository:
 
     async def get_teacher_biometrics_status(self) -> List[Dict[str, Any]]:
         """Список всех преподавателей со статусом биометрии и количеством визитов."""
-        sql = """
+        sql = f"""
             WITH visits AS (
                 SELECT 
                     teacher_id,
@@ -154,7 +167,8 @@ class KioskRepository:
                 p.firstname,
                 p.patronymic,
                 TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-                ad.shortname AS degree_short,
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank,
+                {MILITARY_RANK_SHORT_EXPR} AS military_rank_short,
                 cp.cid AS cathedra_id,
                 COALESCE(c.cathedra, pm.name_pmk, 'Кафедра') AS cathedra_name,
                 COALESCE(ps.photos_count, CASE WHEN tb.embedding IS NOT NULL THEN 1 ELSE 0 END)::int AS photos_count,
@@ -167,7 +181,7 @@ class KioskRepository:
                 v.last_visit
             FROM public.people p
             JOIN public.cathedra_personnel cp ON p.mid = cp.mid
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             LEFT JOIN public.cathedras c ON cp.cid = c.idcathedra
             LEFT JOIN public.pmk pm ON cp.id_pmk = pm.id_pmk
             LEFT JOIN public.teacher_biometrics tb ON p.mid = tb.teacher_id
@@ -188,7 +202,10 @@ class KioskRepository:
                 "patronymic": r["patronymic"],
                 "cathedra_id": r["cathedra_id"],
                 "cathedra_name": r["cathedra_name"],
-                "degree_short": r["degree_short"],
+                "degree_short": r["military_rank"],
+                "military_rank": r["military_rank"],
+                "military_rank_short": r["military_rank_short"],
+                "rank": r["military_rank"],
                 "has_photo": bool(r["has_photo"]),
                 "photos_count": int(r["photos_count"]),
                 "photo_url": p_url,
@@ -324,114 +341,230 @@ class KioskRepository:
             "recent_logs": recent_logs,
         }
 
-    async def _get_current_week_variant(self) -> Dict[str, Any]:
-        """Определяет текущий вариант расписания (sh_var_id) и понедельник недели."""
+    async def _get_kiosk_display_context(self) -> Dict[str, Any]:
+        """
+        Определяет окно дат для Табло/Киоска (7 дней по start_day_mode: 'today' или 'monday')
+        и явный вариант расписания, если он закреплен в настройках.
+        """
         today = dt_date.today()
+        monday = today - timedelta(days=today.isoweekday() - 1)
+        start_day_mode = "monday"
+        explicit_var_id: Optional[int] = None
 
-        # 1. Проверяем настройку активного варианта в public.kiosk_settings
         try:
-            explicit_var_id = await self.conn.fetchval(
-                "SELECT value FROM public.kiosk_settings WHERE key = 'active_schedule_variant_id' LIMIT 1;"
+            rows = await self.conn.fetch(
+                "SELECT key, value FROM public.kiosk_settings WHERE key IN ('active_schedule_variant_id', 'start_day_mode');"
             )
-            if explicit_var_id and str(explicit_var_id).isdigit():
-                v_id = int(explicit_var_id)
-                if v_id > 0:
-                    v_row = await self.conn.fetchrow(
-                        "SELECT sh_var_id, s_year_id, sh_var_name FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
-                        v_id
-                    )
-                    if v_row:
-                        monday = today - timedelta(days=today.isoweekday() - 1)
-                        return {
-                            "sh_var_id": v_row["sh_var_id"],
-                            "s_year_id": v_row["s_year_id"],
-                            "sh_var_name": v_row["sh_var_name"],
-                            "monday": monday,
-                        }
+            for r in rows:
+                if r["key"] == "start_day_mode" and r["value"] in ("today", "monday"):
+                    start_day_mode = r["value"]
+                elif r["key"] == "active_schedule_variant_id" and r["value"] and str(r["value"]).isdigit():
+                    v_id = int(r["value"])
+                    if v_id > 0:
+                        explicit_var_id = v_id
         except Exception:
             pass
 
-        # 2. Поиск варианта расписания по дате текущей недели
-        acad_start_year = today.year if today.month >= 9 else today.year - 1
-        acad_start_date = dt_date(acad_start_year, 9, 1)
-
-        sql_date = """
-            WITH schedule_variants AS (
-                SELECT 
-                    sh_var_id, 
-                    sh_var_name, 
-                    s_year_id,
-                    CASE 
-                        -- Любой формат с датой в скобках (DD.MM.YYYY
-                        WHEN sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
-                            TO_DATE(TRIM(SPLIT_PART(SPLIT_PART(sh_var_name, '(', 2), '-', 1)), 'DD.MM.YYYY')
-                        -- Формат: "Вариант расписания 5 неделя"
-                        WHEN sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
-                            ($1::date + (CAST(substring(sh_var_name from 'расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
-                        -- Формат: "Неделя 5"
-                        WHEN sh_var_name ~* 'неделя\\s+(\\d+)' THEN
-                            ($1::date + (CAST(substring(sh_var_name from 'неделя\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
-                        ELSE NULL
-                    END AS week_start_date
-                FROM public.nnz_schedule_variants
-                WHERE sh_var_name IS NOT NULL
+        if explicit_var_id:
+            v_row = await self.conn.fetchrow(
+                "SELECT sh_var_id, s_year_id, sh_var_name FROM public.nnz_schedule_variants WHERE sh_var_id = $1;",
+                explicit_var_id,
             )
-            SELECT sh_var_id, s_year_id, sh_var_name, week_start_date 
-            FROM schedule_variants
-            WHERE week_start_date IS NOT NULL
-              AND $2::date BETWEEN week_start_date AND (week_start_date + INTERVAL '6 days')::date
-            ORDER BY sh_var_id DESC
-            LIMIT 1;
-        """
-        sh_row = await self.conn.fetchrow(sql_date, acad_start_date, today)
-
-        if sh_row:
-            # Проверяем наличие занятий в найденном варианте
-            has_lessons = await self.conn.fetchval(
-                "SELECT 1 FROM public.nnz_schedule WHERE sh_var_id = $1 LIMIT 1;",
-                sh_row["sh_var_id"]
-            )
-            if has_lessons:
-                monday = sh_row["week_start_date"] or (today - timedelta(days=today.isoweekday() - 1))
+            if v_row:
+                parsed_mon = (
+                    await get_variant_week_start(self.conn, v_row["sh_var_id"])
+                    or parse_variant_week_start(v_row["sh_var_name"])
+                    or monday
+                )
                 return {
-                    "sh_var_id": sh_row["sh_var_id"],
-                    "s_year_id": sh_row["s_year_id"],
-                    "sh_var_name": sh_row["sh_var_name"],
-                    "monday": monday,
+                    "explicit_sh_var_id": v_row["sh_var_id"],
+                    "sh_var_name": v_row["sh_var_name"],
+                    "window_start": parsed_mon,
+                    "window_end": parsed_mon + timedelta(days=6),
+                    "monday": parsed_mon,
+                    "start_day_mode": start_day_mode,
                 }
 
-        # 3. Fallback: Вариант, в который последним были добавлены занятия (MAX(sheid))
-        active_with_lessons = await self.conn.fetchrow("""
-            SELECT ns.sh_var_id, nsv.s_year_id, nsv.sh_var_name, MAX(ns.sheid) AS max_sheid
+        if start_day_mode == "today":
+            window_start = today
+            window_end = today + timedelta(days=6)
+        else:
+            window_start = monday
+            window_end = monday + timedelta(days=6)
+
+        acad_start_year = today.year if today.month >= 9 else today.year - 1
+        acad_base_monday = get_academic_week_base_monday(acad_start_year)
+
+        return {
+            "explicit_sh_var_id": None,
+            "sh_var_name": f"Неделя ({window_start.strftime('%d.%m.%Y')} - {window_end.strftime('%d.%m.%Y')})",
+            "window_start": window_start,
+            "window_end": window_end,
+            "monday": monday,
+            "acad_base_monday": acad_base_monday,
+            "start_day_mode": start_day_mode,
+        }
+
+    async def _fetch_kiosk_schedule_rows(
+        self,
+        ctx: Dict[str, Any],
+        teacher_id: Optional[int] = None,
+    ) -> Tuple[List[asyncpg.Record], str, bool]:
+        """
+        Единая выборка занятий для Киоска и Табло из public.nnz_schedule.
+        Возвращает (rows, week_name, is_fallback).
+        """
+        teacher_filter = "AND $2 = ANY(ns.teacher_mid)" if teacher_id is not None else ""
+
+        def _build_agg_select(where_sql: str) -> str:
+            return f"""
+                SELECT 
+                    MIN(ns.sheid) AS sheid,
+                    ns.day_of_week,
+                    ns.period,
+                    ns.teacher_mid,
+                    c.title AS course_title,
+                    c.alias AS course_alias,
+                    et.alias AS lesson_type,
+                    COALESCE(MIN(ns.lesson_num), 1) AS lesson_num,
+                    string_agg(DISTINCT gn.name, ', ' ORDER BY gn.name) AS group_name,
+                    array_agg(DISTINCT gn.name ORDER BY gn.name) AS all_groups,
+                    count(DISTINCT gn.gid) AS groups_count,
+                    rm.short_name AS room_name,
+                    COALESCE(f."shortName", f.faculty, '') AS faculty_short,
+                    COALESCE(fc.color, f.color, '') AS db_faculty_color,
+                    MAX(sv.week_start_date) AS week_start_date,
+                    MAX(sv.sh_var_name) AS sh_var_name
+                FROM schedule_variants sv
+                JOIN public.nnz_schedule ns ON ns.sh_var_id = sv.sh_var_id
+                LEFT JOIN public.courses c ON ns.cid = c.cid
+                LEFT JOIN public.eventtools et ON ns.pair_type_id = et.typeid
+                LEFT JOIN public.groupname gn ON ns.gid = gn.gid
+                LEFT JOIN public.fuculty f ON gn.idfaculty = f.idfaculty
+                LEFT JOIN public.faculty_colors fc ON f.idfaculty = fc.idfaculty
+                LEFT JOIN public.rooms rm ON rm.rid = ns.rid[1]
+                {where_sql}
+                GROUP BY 
+                    ns.day_of_week, 
+                    ns.period, 
+                    ns.teacher_mid, 
+                    c.title, 
+                    c.alias, 
+                    et.alias, 
+                    rm.short_name, 
+                    f."shortName", 
+                    f.faculty, 
+                    fc.color, 
+                    f.color
+                ORDER BY ns.day_of_week ASC, ns.period ASC;
+            """
+
+        cte_sql = """
+            WITH schedule_variants AS (
+                SELECT 
+                    nsv.sh_var_id, 
+                    nsv.sh_var_name, 
+                    nsv.s_year_id,
+                    COALESCE(
+                        avc.week_start,
+                        CASE 
+                            WHEN nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
+                                DATE_TRUNC('week', TO_DATE(substring(nsv.sh_var_name from '\\((\\d{2}\\.\\d{2}\\.\\d{4})'), 'DD.MM.YYYY'))::date
+                            WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' AND nsv.sh_var_name ~ '(\\d{4})\\s*[-/]\\s*\\d{4}' THEN
+                                (DATE_TRUNC('week', MAKE_DATE(CAST(substring(nsv.sh_var_name from '(\\d{4})\\s*[-/]\\s*\\d{4}') AS INTEGER), 9, 1))::date
+                                 + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                            WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
+                                ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                            WHEN nsv.sh_var_name ~* 'недел[яи]\\s+(\\d+)' THEN
+                                ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)недел[яи]\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                            ELSE NULL
+                        END
+                    ) AS week_start_date
+                FROM public.nnz_schedule_variants nsv
+                LEFT JOIN public.argus_variant_calendar avc ON avc.variant_id = nsv.sh_var_id
+                WHERE nsv.sh_var_name IS NOT NULL OR avc.variant_id IS NOT NULL
+            )
+        """
+
+        if ctx.get("explicit_sh_var_id"):
+            sql = cte_sql + _build_agg_select(
+                f"WHERE sv.sh_var_id = $2 AND ns.day_of_week BETWEEN 1 AND 7 {'AND $3 = ANY(ns.teacher_mid)' if teacher_id is not None else ''}"
+            )
+            acad_base = get_academic_week_base_monday(
+                dt_date.today().year if dt_date.today().month >= 9 else dt_date.today().year - 1
+            )
+            params: List[Any] = [acad_base, ctx["explicit_sh_var_id"]]
+            if teacher_id is not None:
+                params.append(teacher_id)
+            rows = await self.conn.fetch(sql, *params)
+            return rows, ctx["sh_var_name"], False
+
+        # Авто-режим: выборка всех занятий, даты которых попадают в 7-дневное окно табло
+        where_window = f"""
+            WHERE sv.week_start_date IS NOT NULL
+              AND ns.day_of_week BETWEEN 1 AND 7
+              AND (sv.week_start_date + (ns.day_of_week - 1) * INTERVAL '1 day')::date
+                  BETWEEN $2::date AND $3::date
+              {'AND $4 = ANY(ns.teacher_mid)' if teacher_id is not None else ''}
+        """
+        params_win: List[Any] = [ctx["acad_base_monday"], ctx["window_start"], ctx["window_end"]]
+        if teacher_id is not None:
+            params_win.append(teacher_id)
+
+        rows = await self.conn.fetch(cte_sql + _build_agg_select(where_window), *params_win)
+        if rows:
+            # Определяем человекочитаемое имя недели, если найден вариант для понедельника
+            var_name = await self.conn.fetchval(
+                f"""
+                {cte_sql}
+                SELECT sh_var_name FROM schedule_variants
+                WHERE week_start_date = DATE_TRUNC('week', $2::date)::date
+                ORDER BY (sh_var_name ~ '\\(\\d{{2}}\\.\\d{{2}}\\.\\d{{4}}') DESC, sh_var_id ASC
+                LIMIT 1;
+                """,
+                ctx["acad_base_monday"],
+                ctx["window_start"],
+            )
+            return rows, (var_name or ctx["sh_var_name"]), False
+
+        # Fallback: если в текущем 7-дневном окне нет вообще никаких пар, проверяем есть ли пары в БД в целом
+        # (только для общего табло; для личного расписания при наличии пар у других преподавателей на текущей неделе не подменяем!)
+        has_any_in_window = await self.conn.fetchval(
+            f"""
+            {cte_sql}
+            SELECT 1 FROM schedule_variants sv
+            JOIN public.nnz_schedule ns ON ns.sh_var_id = sv.sh_var_id
+            WHERE sv.week_start_date IS NOT NULL
+              AND ns.day_of_week BETWEEN 1 AND 7
+              AND (sv.week_start_date + (ns.day_of_week - 1) * INTERVAL '1 day')::date
+                  BETWEEN $2::date AND $3::date
+            LIMIT 1;
+            """,
+            ctx["acad_base_monday"],
+            ctx["window_start"],
+            ctx["window_end"],
+        )
+        if has_any_in_window and teacher_id is not None:
+            return [], ctx["sh_var_name"], False
+
+        # Если на текущую неделю вообще ни у кого нет пар — показываем последний активный вариант с парами
+        latest_var = await self.conn.fetchrow("""
+            SELECT ns.sh_var_id, nsv.sh_var_name, MAX(ns.sheid) AS max_sheid
             FROM public.nnz_schedule ns
             JOIN public.nnz_schedule_variants nsv ON ns.sh_var_id = nsv.sh_var_id
-            GROUP BY ns.sh_var_id, nsv.s_year_id, nsv.sh_var_name
+            GROUP BY ns.sh_var_id, nsv.sh_var_name
             ORDER BY max_sheid DESC
             LIMIT 1;
         """)
-        if active_with_lessons:
-            monday = today - timedelta(days=today.isoweekday() - 1)
-            return {
-                "sh_var_id": active_with_lessons["sh_var_id"],
-                "s_year_id": active_with_lessons["s_year_id"],
-                "sh_var_name": active_with_lessons["sh_var_name"],
-                "monday": monday,
-            }
+        if latest_var:
+            fb_where = f"WHERE sv.sh_var_id = $2 AND ns.day_of_week BETWEEN 1 AND 7 {'AND $3 = ANY(ns.teacher_mid)' if teacher_id is not None else ''}"
+            fb_params: List[Any] = [ctx["acad_base_monday"], latest_var["sh_var_id"]]
+            if teacher_id is not None:
+                fb_params.append(teacher_id)
+            fb_rows = await self.conn.fetch(cte_sql + _build_agg_select(fb_where), *fb_params)
+            return fb_rows, latest_var["sh_var_name"], True
 
-        # 4. Fallback на последний созданный вариант из базы
-        latest_var = await self.conn.fetchrow(
-            "SELECT sh_var_id, s_year_id, sh_var_name FROM public.nnz_schedule_variants ORDER BY sh_var_id DESC LIMIT 1;"
-        )
-        monday = today - timedelta(days=today.isoweekday() - 1)
-        sh_var_id = latest_var["sh_var_id"] if latest_var else 1
-        s_year_id = latest_var["s_year_id"] if latest_var else 35
-        sh_var_name = latest_var["sh_var_name"] if latest_var else "Текущая неделя"
-        return {
-            "sh_var_id": sh_var_id,
-            "s_year_id": s_year_id,
-            "sh_var_name": sh_var_name,
-            "monday": monday,
-        }
+        return [], ctx["sh_var_name"], False
 
     async def _get_periods_map(self) -> Dict[Any, Dict[str, Any]]:
         """Загрузка всех периодов из public.periods и отображение на порядковые пары 1-4."""
@@ -480,23 +613,22 @@ class KioskRepository:
         return periods_map
 
     async def get_teacher_weekly_schedule(self, teacher_id: int) -> Dict[str, Any]:
-        """Получить недельное расписание конкретного преподавателя (Пн-Сб, 1-4 пары)."""
-        week_info = await self._get_current_week_variant()
-        sh_var_id = week_info["sh_var_id"]
-        s_year_id = week_info["s_year_id"]
-        monday = week_info["monday"]
+        """Получить недельное расписание конкретного преподавателя (Пн-Вс, 1-4 пары)."""
+        ctx = await self._get_kiosk_display_context()
+        monday = ctx["monday"]
 
         # Получаем данные преподавателя
-        t_row = await self.conn.fetchrow("""
+        t_row = await self.conn.fetchrow(f"""
             SELECT 
                 p.mid AS teacher_id,
                 TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-                ad.shortname AS degree_short,
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank,
+                {MILITARY_RANK_SHORT_EXPR} AS military_rank_short,
                 COALESCE(c.cathedra, pm.name_pmk, 'Кафедра') AS cathedra_name,
                 (tb.embedding IS NOT NULL) AS has_photo
             FROM public.people p
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
             LEFT JOIN public.cathedra_personnel cp ON p.mid = cp.mid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             LEFT JOIN public.cathedras c ON cp.cid = c.idcathedra
             LEFT JOIN public.pmk pm ON cp.id_pmk = pm.id_pmk
             LEFT JOIN public.teacher_biometrics tb ON p.mid = tb.teacher_id
@@ -509,7 +641,7 @@ class KioskRepository:
                 "success": False,
                 "teacher_id": teacher_id,
                 "teacher_name": f"Преподаватель #{teacher_id}",
-                "week_name": week_info["sh_var_name"],
+                "week_name": ctx["sh_var_name"],
                 "lessons": [],
                 "total_lessons": 0,
             }
@@ -517,59 +649,26 @@ class KioskRepository:
         # Получаем периоды звонков
         periods_map = await self._get_periods_map()
 
-        # Получаем пары преподавателя
-        sched_sql = """
-            SELECT 
-                MIN(ns.sheid) AS sheid,
-                ns.day_of_week,
-                ns.period,
-                c.title AS course_title,
-                c.alias AS course_alias,
-                et.alias AS lesson_type,
-                COALESCE(MIN(ns.lesson_num), 1) AS lesson_num,
-                string_agg(DISTINCT gn.name, ', ' ORDER BY gn.name) AS group_name,
-                array_agg(DISTINCT gn.name ORDER BY gn.name) AS all_groups,
-                count(DISTINCT gn.gid) AS groups_count,
-                rm.short_name AS room_name,
-                COALESCE(f."shortName", f.faculty, '') AS faculty_short,
-                COALESCE(fc.color, f.color, '') AS db_faculty_color
-            FROM public.nnz_schedule ns
-            LEFT JOIN public.courses c ON ns.cid = c.cid
-            LEFT JOIN public.eventtools et ON ns.pair_type_id = et.typeid
-            LEFT JOIN public.groupname gn ON ns.gid = gn.gid
-            LEFT JOIN public.fuculty f ON gn.idfaculty = f.idfaculty
-            LEFT JOIN public.faculty_colors fc ON f.idfaculty = fc.idfaculty
-            LEFT JOIN public.rooms rm ON rm.rid = ns.rid[1]
-            WHERE ns.sh_var_id = $1
-              AND ns.day_of_week BETWEEN 1 AND 7
-              AND $2 = ANY(ns.teacher_mid)
-            GROUP BY 
-                ns.day_of_week, 
-                ns.period, 
-                c.title, 
-                c.alias, 
-                et.alias, 
-                rm.short_name, 
-                f."shortName", 
-                f.faculty, 
-                fc.color, 
-                f.color
-            ORDER BY ns.day_of_week ASC, ns.period ASC;
-        """
-        sched_rows = await self.conn.fetch(sched_sql, sh_var_id, teacher_id)
+        # Получаем пары преподавателя из единого источника
+        sched_rows, week_name, is_fallback = await self._fetch_kiosk_schedule_rows(ctx, teacher_id=teacher_id)
+        operational_alerts = await get_today_operational_alerts(self.conn)
+        alert_sheids = {a["sheid"] for a in operational_alerts if a.get("sheid")}
 
         day_names = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
 
         lessons_map: Dict[Tuple[int, int], Dict[str, Any]] = {}
         for r in sched_rows:
             dow = r["day_of_week"]
+            if not (1 <= dow <= 7):
+                continue
             p_meta = periods_map.get(r["period"]) or (
                 {"pair_number": r["period"], "time_range": f"{r['period']}-я пара"}
                 if isinstance(r["period"], int) and 1 <= r["period"] <= 4
                 else {"pair_number": 1, "time_range": "09:00 - 10:35"}
             )
             p_num = p_meta["pair_number"]
-            day_date = monday + timedelta(days=dow - 1)
+            row_monday = r["week_start_date"] or monday
+            day_date = (monday if is_fallback else row_monday) + timedelta(days=dow - 1)
             fac_name, fac_color = resolve_faculty(r["faculty_short"], r["db_faculty_color"])
 
             raw_groups = list(r["all_groups"]) if r["all_groups"] else ([r["group_name"]] if r["group_name"] else ["Группа"])
@@ -616,6 +715,7 @@ class KioskRepository:
                     "faculty_name": fac_name,
                     "faculty_short_name": fac_name,
                     "faculty_color": fac_color,
+                    "has_operational_change": (r["sheid"] in alert_sheids) and (day_date == dt_date.today()),
                 }
         lessons = list(lessons_map.values())
 
@@ -623,20 +723,22 @@ class KioskRepository:
             "success": True,
             "teacher_id": teacher_id,
             "teacher_name": t_row["full_name"],
-            "academic_degree": t_row["degree_short"],
+            "academic_degree": t_row["military_rank"],
+            "military_rank": t_row["military_rank"],
+            "military_rank_short": t_row["military_rank_short"],
+            "rank": t_row["military_rank"],
             "cathedra_name": t_row["cathedra_name"],
             "photo_url": f"/api/v1/kiosk/photos/{teacher_id}" if t_row["has_photo"] else None,
-            "week_name": week_info["sh_var_name"],
+            "week_name": week_name,
             "lessons": lessons,
             "total_lessons": len(lessons),
+            "operational_alerts": operational_alerts,
         }
 
     async def get_carousel_schedule(self) -> Dict[str, Any]:
         """Получить общее расписание для циклической карусели информационного табло."""
-        week_info = await self._get_current_week_variant()
-        sh_var_id = week_info["sh_var_id"]
-        s_year_id = week_info["s_year_id"]
-        monday = week_info["monday"]
+        ctx = await self._get_kiosk_display_context()
+        monday = ctx["monday"]
         today = dt_date.today()
         current_dow = today.isoweekday()
 
@@ -670,19 +772,20 @@ class KioskRepository:
         ]
 
         # 1. Список преподавателей кафедры (ПМК 1, 2)
-        teachers_sql = """
+        teachers_sql = f"""
             SELECT DISTINCT
                 p.mid AS teacher_id,
                 p.lastname,
                 p.firstname,
                 p.patronymic,
                 TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
-                ad.shortname AS degree_short,
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank,
+                {MILITARY_RANK_SHORT_EXPR} AS military_rank_short,
                 COALESCE(cath.cathedra, pm.name_pmk, 'Кафедра') AS cathedra_name,
                 (tb.embedding IS NOT NULL) AS has_photo
             FROM public.people p
             JOIN public.cathedra_personnel cp ON p.mid = cp.mid
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             LEFT JOIN public.cathedras cath ON cp.cid = cath.idcathedra
             LEFT JOIN public.pmk pm ON cp.id_pmk = pm.id_pmk
             LEFT JOIN public.teacher_biometrics tb ON p.mid = tb.teacher_id
@@ -691,54 +794,18 @@ class KioskRepository:
         """
         teacher_rows = await self.conn.fetch(teachers_sql)
 
-        # 2. Все занятия на неделю (Пн-Вс) с агрегацией групп
-        all_week_sched_sql = """
-            SELECT 
-                MIN(ns.sheid) AS sheid,
-                ns.day_of_week,
-                ns.period,
-                ns.teacher_mid,
-                c.title AS course_title,
-                c.alias AS course_alias,
-                et.alias AS lesson_type,
-                COALESCE(MIN(ns.lesson_num), 1) AS lesson_num,
-                string_agg(DISTINCT gn.name, ', ' ORDER BY gn.name) AS group_name,
-                array_agg(DISTINCT gn.name ORDER BY gn.name) AS all_groups,
-                count(DISTINCT gn.gid) AS groups_count,
-                rm.short_name AS room_name,
-                COALESCE(f."shortName", f.faculty, '') AS faculty_short,
-                COALESCE(fc.color, f.color, '') AS db_faculty_color
-            FROM public.nnz_schedule ns
-            LEFT JOIN public.courses c ON ns.cid = c.cid
-            LEFT JOIN public.eventtools et ON ns.pair_type_id = et.typeid
-            LEFT JOIN public.groupname gn ON ns.gid = gn.gid
-            LEFT JOIN public.fuculty f ON gn.idfaculty = f.idfaculty
-            LEFT JOIN public.faculty_colors fc ON f.idfaculty = fc.idfaculty
-            LEFT JOIN public.rooms rm ON rm.rid = ns.rid[1]
-            WHERE ns.sh_var_id = $1
-              AND ns.day_of_week BETWEEN 1 AND 7
-            GROUP BY 
-                ns.day_of_week, 
-                ns.period, 
-                ns.teacher_mid, 
-                c.title, 
-                c.alias, 
-                et.alias, 
-                rm.short_name, 
-                f."shortName", 
-                f.faculty, 
-                fc.color, 
-                f.color
-            ORDER BY ns.day_of_week ASC, ns.period ASC;
-        """
-        all_sched_rows = await self.conn.fetch(all_week_sched_sql, sh_var_id)
+        # 2. Все занятия из единого источника истины
+        all_sched_rows, week_name, is_fallback = await self._fetch_kiosk_schedule_rows(ctx, teacher_id=None)
+        operational_alerts = await get_today_operational_alerts(self.conn)
+        alert_sheids = {a["sheid"] for a in operational_alerts if a.get("sheid")}
 
         teacher_lessons_map: Dict[int, Dict[Tuple[int, int], Dict[str, Any]]] = {}
         for r in all_sched_rows:
             dow = r["day_of_week"]
             if not (1 <= dow <= 7):
                 continue
-            day_date = monday + timedelta(days=dow - 1)
+            row_monday = r["week_start_date"] or monday
+            day_date = (monday if is_fallback else row_monday) + timedelta(days=dow - 1)
             p_meta = periods_map.get(r["period"]) or (
                 {"pair_number": r["period"], "time_range": f"{r['period']}-я пара"}
                 if isinstance(r["period"], int) and 1 <= r["period"] <= 4
@@ -781,6 +848,7 @@ class KioskRepository:
                 "faculty_name": fac_name,
                 "faculty_short_name": fac_name,
                 "faculty_color": fac_color,
+                "has_operational_change": (r["sheid"] in alert_sheids) and (day_date == today),
             }
 
             mids = r["teacher_mid"] or []
@@ -808,8 +876,10 @@ class KioskRepository:
             department_teachers.append({
                 "teacher_id": tmid,
                 "full_name": tr["full_name"],
-                "rank": tr["degree_short"],
-                "academic_degree": tr["degree_short"],
+                "rank": tr["military_rank"],
+                "military_rank": tr["military_rank"],
+                "military_rank_short": tr["military_rank_short"],
+                "academic_degree": tr["military_rank"],
                 "cathedra_name": tr["cathedra_name"],
                 "photo_url": p_url,
                 "lessons": lessons,
@@ -831,13 +901,14 @@ class KioskRepository:
                 continue
             cath_name = "Кафедра"
             key = f"{dow}_{cath_name}"
-            day_date = monday + timedelta(days=dow - 1)
+            row_monday = r["week_start_date"] or monday
+            day_date = (monday if is_fallback else row_monday) + timedelta(days=dow - 1)
             p_meta = periods_map.get(r["period"]) or (
                 {"pair_number": r["period"], "time_range": f"{r['period']}-я пара"}
                 if isinstance(r["period"], int) and 1 <= r["period"] <= 4
                 else {"pair_number": 1, "time_range": "09:00 - 10:35"}
             )
-            fac_name, fac_color = resolve_faculty(r["faculty_short"])
+            fac_name, fac_color = resolve_faculty(r["faculty_short"], r["db_faculty_color"])
             p_num = p_meta["pair_number"]
 
             if key not in grouped_slides:
@@ -880,10 +951,11 @@ class KioskRepository:
 
         return {
             "success": True,
-            "week_name": week_info["sh_var_name"],
+            "week_name": week_name,
             "date_str": today.strftime("%d.%m.%Y"),
-            "cathedra_title": "Расписание занятий преподавателей кафедры",
+            "cathedra_title": "Расписание занятий преподавателей",
             "faculties": faculties,
             "department_teachers": department_teachers,
             "slides": slides,
+            "operational_alerts": operational_alerts,
         }

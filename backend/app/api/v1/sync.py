@@ -5,11 +5,13 @@ import asyncio
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 import asyncpg
-from fastapi import APIRouter, HTTPException, Depends, status, Query
+from fastapi import APIRouter, HTTPException, Depends, Request, status, Query
 from pydantic import BaseModel, Field
 
 from ...core.config import settings, write_source_db_config_file
 from ...core.database import get_db_connection
+from ...core.security import AuthenticatedUser, require_permission
+from ...services.audit_service import log_audit_event
 
 logger = logging.getLogger("argus.sync")
 
@@ -84,7 +86,12 @@ async def get_source_config():
 
 
 @router.put("/config", summary="Сохранить параметры подключения ко вторичной БД")
-async def update_source_config(payload: SyncDbConfigPayload):
+async def update_source_config(
+    payload: SyncDbConfigPayload,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
     """Сохранение конфигурации вторичной БД в файл data/source_db_config.json."""
     actual_password = payload.password
     if not actual_password or actual_password == "••••••••":
@@ -100,7 +107,16 @@ async def update_source_config(payload: SyncDbConfigPayload):
     }
 
     write_source_db_config_file(data)
-    settings.apply_custom_source_db_config()
+    settings.apply_custom_source_db_config(respect_env=True)
+    await log_audit_event(
+        conn,
+        request=request,
+        actor=actor,
+        action_type="SYNC_CONFIG_UPDATE",
+        entity_type="source_db_config",
+        entity_id=data["db_name"],
+        details={"host": data["host"], "enabled": data["enabled"]},
+    )
 
     return {
         "status": "ok",
@@ -426,6 +442,8 @@ async def preview_sync(
 @router.post("/execute", summary="Выполнение селективной синхронизации выбранных записей")
 async def execute_sync(
     payload: SyncExecutePayload,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
     conn_local: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -595,6 +613,23 @@ async def execute_sync(
         )
     finally:
         await conn_source.close()
+
+    if payload.entity == "schedule" and (inserted_count > 0 or updated_count > 0):
+        try:
+            from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
+            await broadcast_cluster_event({"event": "SCHEDULE_UPDATED"}, conn=conn_local, channel=CHANNEL_SETTINGS_SYNC)
+        except Exception:
+            pass
+
+    await log_audit_event(
+        conn_local,
+        request=request,
+        actor=actor,
+        action_type="SYNC_EXECUTE",
+        entity_type=f"sync:{payload.entity}",
+        entity_id=str(payload.sh_var_id or ""),
+        details={"inserted": inserted_count, "updated": updated_count, "skipped": skipped_count, "selected_count": len(payload.selected_ids)},
+    )
 
     return {
         "success": True,

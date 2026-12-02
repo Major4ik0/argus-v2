@@ -3,6 +3,8 @@ import re
 from typing import List, Dict, Any, Optional
 import asyncpg
 
+from ..core.sql_utils import MILITARY_RANK_TITLE_EXPR
+
 
 class WorkloadRepository:
     def __init__(self, conn: asyncpg.Connection):
@@ -102,7 +104,7 @@ class WorkloadRepository:
         Список преподавателей кафедры с разбивкой нагрузки по 6 типам занятий
         для отображения карточек (3x2 показатели) и таблицы.
         """
-        sql = """
+        sql = f"""
         WITH teacher_base AS (
             SELECT DISTINCT
                 p.mid,
@@ -113,12 +115,12 @@ class WorkloadRepository:
                 c.cathedra AS cathedra_name,
                 cp.id_pmk AS pmk_id,
                 pm.name_pmk AS pmk_name,
-                ad.name AS academic_degree
+                {MILITARY_RANK_TITLE_EXPR} AS military_rank
             FROM public.people p
             JOIN public.cathedra_personnel cp ON p.mid = cp.mid
             LEFT JOIN public.cathedras c ON cp.cid = c.idcathedra
             LEFT JOIN public.pmk pm ON cp.id_pmk = pm.id_pmk
-            LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+            LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
             WHERE cp.id_pmk IN (1, 2)
               AND ($1::int IS NULL OR cp.cid = $1)
               AND ($2::int IS NULL OR cp.id_pmk = $2)
@@ -143,7 +145,7 @@ class WorkloadRepository:
             COALESCE(tb.cathedra_name, 'Кафедра АСУ') AS cathedra_name,
             tb.pmk_id,
             COALESCE(tb.pmk_name, 'ПМК ' || tb.pmk_id::text) AS pmk_name,
-            tb.academic_degree,
+            tb.military_rank,
             COUNT(ts.sheid)::int AS total_lessons,
             (COUNT(ts.sheid) * 2)::int AS total_hours,
             -- Лекции: alias = 'Л' или содержит 'лек' или pair_type_id = 1
@@ -175,7 +177,7 @@ class WorkloadRepository:
         LEFT JOIN teacher_schedule ts ON tb.mid = ts.mid
         GROUP BY 
             tb.mid, tb.full_name, tb.lastname, tb.firstname, tb.patronymic,
-            tb.cathedra_name, tb.pmk_id, tb.pmk_name, tb.academic_degree
+            tb.cathedra_name, tb.pmk_id, tb.pmk_name, tb.military_rank
         ORDER BY total_hours DESC, tb.lastname;
         """
         rows = await self.conn.fetch(sql, cathedra_id, pmk_id, sh_var_id)
@@ -205,7 +207,8 @@ class WorkloadRepository:
                 "cathedra_name": d.get("cathedra_name"),
                 "pmk_id": d.get("pmk_id"),
                 "pmk_name": d.get("pmk_name"),
-                "academic_degree": d.get("academic_degree"),
+                "academic_degree": d.get("military_rank"),
+                "military_rank": d.get("military_rank"),
                 "lectures_hours": lectures,
                 "practical_hours": practical,
                 "lab_hours": labs,
@@ -226,18 +229,18 @@ class WorkloadRepository:
     ) -> Optional[Dict[str, Any]]:
         """Детализация нагрузки одного преподавателя по предметам, группам и типам пар."""
         # 1. Информация о преподавателе
-        teacher_sql = """
+        teacher_sql = f"""
         SELECT 
             p.mid AS teacher_id,
             TRIM(CONCAT_WS(' ', p.lastname, p.firstname, p.patronymic)) AS full_name,
             c.cathedra AS cathedra_name,
             pm.name_pmk AS pmk_name,
-            ad.name AS academic_degree
+            {MILITARY_RANK_TITLE_EXPR} AS military_rank
         FROM public.people p
         LEFT JOIN public.cathedra_personnel cp ON p.mid = cp.mid
         LEFT JOIN public.cathedras c ON cp.cid = c.idcathedra
         LEFT JOIN public.pmk pm ON cp.id_pmk = pm.id_pmk
-        LEFT JOIN public.academicdegree ad ON p.degree = ad.agid
+        LEFT JOIN public.military_rank mr ON mr.id_mil_rank = cp.military_rank
         WHERE p.mid = $1
         LIMIT 1;
         """
@@ -302,7 +305,8 @@ class WorkloadRepository:
             "full_name": t_data["full_name"],
             "pmk_name": t_data.get("pmk_name") or "ПМК",
             "cathedra_name": t_data.get("cathedra_name") or "Кафедра АСУ",
-            "academic_degree": t_data.get("academic_degree"),
+            "academic_degree": t_data.get("military_rank"),
+            "military_rank": t_data.get("military_rank"),
             "total_hours": total_hours,
             "total_lessons": total_lessons,
             "lectures_hours": lectures,

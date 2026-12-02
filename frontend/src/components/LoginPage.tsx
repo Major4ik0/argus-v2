@@ -91,21 +91,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       if (axios.isAxiosError(err) && err.response?.data?.detail) {
         setError(err.response.data.detail)
       } else {
-        if (submittedLogin.toLowerCase() === 'admin' && submittedPassword === '12345678') {
-          localStorage.setItem('auth_token', 'dev_token')
-          const defaultPerms = {
-            can_view_admin: true,
-            can_edit_schedule: true,
-            can_manage_kiosk: true,
-            can_manage_theming: true,
-            can_view_kafedra: true,
-            can_view_journal: true,
-          }
-          localStorage.setItem('user_permissions', JSON.stringify(defaultPerms))
-          onLoginSuccess('admin', true, 'admin', defaultPerms)
-        } else {
-          setError('Неверный логин или пароль')
-        }
+        setError('Ошибка соединения с сервером авторизации')
       }
     } finally {
       setLoading(false)

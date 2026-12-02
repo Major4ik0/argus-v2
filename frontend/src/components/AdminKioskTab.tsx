@@ -193,7 +193,21 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
       const formData = new FormData()
       formData.append('file', file)
       formData.append('use_camera_snapshot', 'false')
-      const res = await uploadTeacherBiometrics(uploadTargetTeacherId, formData)
+      let res
+      try {
+        res = await uploadTeacherBiometrics(uploadTargetTeacherId, formData)
+      } catch (err409: any) {
+        if (err409?.response?.status === 409) {
+          const warnMsg = err409?.response?.data?.detail || 'Обнаружено сходство с другим преподавателем.'
+          if (window.confirm(`${warnMsg}\n\nВсё равно сохранить это фото?`)) {
+            res = await uploadTeacherBiometrics(uploadTargetTeacherId, formData, true)
+          } else {
+            throw err409
+          }
+        } else {
+          throw err409
+        }
+      }
       if (res.success) {
         setCacheBuster(Date.now())
         setActionMessage({
@@ -202,10 +216,10 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
         })
         await loadTeachers()
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err)
       setActionMessage({
-        text: 'Ошибка обработки файла изображения',
+        text: err?.response?.data?.detail || 'Ошибка обработки файла изображения',
         type: 'error',
       })
     } finally {
@@ -618,8 +632,8 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
                             {t.full_name}
                           </h5>
                           <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                            {t.degree_short && (
-                              <span className="text-amber-600 dark:text-amber-400 font-semibold">{t.degree_short}</span>
+                            {(t.military_rank || t.degree_short) && (
+                              <span className="text-amber-600 dark:text-amber-400 font-semibold">{t.military_rank || t.degree_short}</span>
                             )}
                             <span className="truncate">• {t.cathedra_name || 'Кафедра'}</span>
                           </div>

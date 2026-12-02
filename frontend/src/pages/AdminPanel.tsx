@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react'
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react'
 import axios from 'axios'
 import {
   Monitor,
@@ -7,36 +7,15 @@ import {
   Terminal,
   Shield,
   RotateCcw,
-  Check,
-  X,
-  RefreshCw,
-  Search,
-  Upload,
-  Trash2,
-  AlertCircle,
   CheckCircle2,
-  Save,
-  Volume2,
-  Database,
+  AlertCircle,
   Activity,
-  UserPlus,
   ArrowLeft,
-  FileSpreadsheet,
   Loader2,
-  Cpu,
   Table as TableIcon,
   GitPullRequest,
-  Pencil,
-  Plus,
-  ChevronLeft,
-  ChevronRight,
-  ArrowUpDown,
-  ArrowUp,
-  ArrowDown,
-  Eye,
-  ChevronDown,
-  ChevronUp,
-  Star,
+  ClipboardList,
+  X,
 } from 'lucide-react'
 
 import {
@@ -56,7 +35,6 @@ import {
   importExcelSchedule,
   fetchSecurityConfig,
   saveSecurityConfig,
-  clearAdminLogs,
   fetchDbTables,
   fetchTableData,
   createTableRow,
@@ -68,6 +46,11 @@ import {
   testSourceDbConnection,
   fetchSyncPreview,
   executeSync,
+  fetchAuditLogs,
+  fetchExcelBatches,
+  rollbackExcelBatch,
+  fetchScheduleVariantsCalendar,
+  updateScheduleVariantDates,
 } from '../api'
 
 import type {
@@ -75,6 +58,8 @@ import type {
   TeacherBiometricStatus,
   TeacherPhoto,
   KioskStatsSummary,
+  ExcelImportBatch,
+  ScheduleVariantCalendar,
 } from '../types/schedule'
 
 import type {
@@ -82,39 +67,21 @@ import type {
   TableDataResponse,
   SourceDbConfig,
   SyncPreviewResponse,
+  AuditLogItem,
 } from '../api'
 
 import { useKioskSocket } from '../context/WebSocketContext'
+import type { AdminPermissions, AdminTabKey, AdminUserItem, LogEntry } from '../components/admin/types'
 
-const getPhotoUrl = (url?: string | null): string => {
-  if (!url) return ''
-  if (url.startsWith('http://') || url.startsWith('https://')) return url
-  return url.startsWith('/') ? url : `/${url}`
-}
-
-interface AdminPermissions {
-  can_view_admin: boolean
-  can_edit_schedule: boolean
-  can_manage_kiosk: boolean
-  can_manage_theming: boolean
-  can_view_kafedra: boolean
-  can_view_journal: boolean
-}
-
-interface AdminUserItem {
-  username: string
-  added_by: string
-  created_at: string
-  is_superadmin: boolean
-  permissions: AdminPermissions
-}
-
-interface LogEntry {
-  timestamp: string
-  level: string
-  logger?: string
-  message: string
-}
+const AdminScreenTab = lazy(() => import('../components/admin/AdminScreenTab'))
+const AdminCameraTab = lazy(() => import('../components/admin/AdminCameraTab'))
+const AdminScheduleTab = lazy(() => import('../components/admin/AdminScheduleTab'))
+const AdminTablesTab = lazy(() => import('../components/admin/AdminTablesTab'))
+const AdminSyncTab = lazy(() => import('../components/admin/AdminSyncTab'))
+const AdminLogsTab = lazy(() => import('../components/admin/AdminLogsTab'))
+const AdminAuditTab = lazy(() => import('../components/admin/AdminAuditTab'))
+const AdminMonitoringTab = lazy(() => import('../components/admin/AdminMonitoringTab'))
+const AdminSecurityTab = lazy(() => import('../components/admin/AdminSecurityTab'))
 
 interface AdminPanelProps {
   onClose?: () => void
@@ -127,9 +94,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   isModal = false,
   currentUser = 'admin',
 }) => {
-  const [activeTab, setActiveTab] = useState<
-    'screen' | 'camera' | 'schedule' | 'tables' | 'sync' | 'logs' | 'security'
-  >('screen')
+  const [activeTab, setActiveTab] = useState<AdminTabKey>('screen')
 
   // Глобальная унифицированная конфигурация
   const [config, setConfig] = useState<UnifiedKioskConfig>({
@@ -201,6 +166,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingFacultyId, setSavingFacultyId] = useState<number | null>(null)
   const [scheduleVariants, setScheduleVariants] = useState<Array<{ sh_var_id: number; sh_var_name: string }>>([])
   const [selectedImportVariantId, setSelectedImportVariantId] = useState<number | ''>('')
+  const [importBatches, setImportBatches] = useState<ExcelImportBatch[]>([])
+  const [rollingBackBatchId, setRollingBackBatchId] = useState<string | null>(null)
+  const [variantCalendar, setVariantCalendar] = useState<ScheduleVariantCalendar[]>([])
+  const [variantDrafts, setVariantDrafts] = useState<Record<number, { week_start: string; week_end: string }>>({})
+  const [savingVariantId, setSavingVariantId] = useState<number | null>(null)
+  const [scheduleNotice, setScheduleNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
 
   // =========================================================================
   // СОСТОЯНИЕ ДЛЯ ВКЛАДКИ «ТАБЛИЦЫ ДАННЫХ» (CRUD)
@@ -229,6 +200,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isBatchDeleting, setIsBatchDeleting] = useState(false)
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteConfirmed, setDeleteConfirmed] = useState(false)
+
+  // Журнал аудита
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([])
+  const [auditTotal, setAuditTotal] = useState(0)
+  const [auditPage, setAuditPage] = useState(1)
+  const [auditTotalPages, setAuditTotalPages] = useState(1)
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditDateFrom, setAuditDateFrom] = useState('')
+  const [auditDateTo, setAuditDateTo] = useState('')
+  const [auditUsername, setAuditUsername] = useState('')
+  const [auditActionType, setAuditActionType] = useState('')
+  const [auditActionTypes, setAuditActionTypes] = useState<string[]>([])
 
   // =========================================================================
   // СОСТОЯНИЕ ДЛЯ ВКЛАДКИ «ИМПОРТ ИЗ ВНЕШНЕЙ БД» (SYNC)
@@ -285,6 +269,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [securityNotice, setSecurityNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
   const [adminsList, setAdminsList] = useState<AdminUserItem[]>([])
   const [newAdminLogin, setNewAdminLogin] = useState('')
+  const [newAdminFullName, setNewAdminFullName] = useState('')
+  const [newAdminRole, setNewAdminRole] = useState<'owner' | 'admin' | 'editor' | 'viewer'>('admin')
+  const [newAdminPassword, setNewAdminPassword] = useState('')
+  const [passwordEditUser, setPasswordEditUser] = useState<string | null>(null)
+  const [passwordEditValue, setPasswordEditValue] = useState('')
   const [newAdminPerms, setNewAdminPerms] = useState<AdminPermissions>({
     can_view_admin: true,
     can_edit_schedule: true,
@@ -335,6 +324,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (activeTab === 'logs') {
       connectLogWebSocket()
     }
+    if (activeTab === 'audit') {
+      loadAuditLogs(auditPage)
+    }
     return () => {
       if (logWsRef.current) {
         logWsRef.current.close()
@@ -342,6 +334,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     }
   }, [activeTab])
+
+  const loadAuditLogs = async (targetPage: number = auditPage) => {
+    setAuditLoading(true)
+    try {
+      const res = await fetchAuditLogs({
+        date_from: auditDateFrom || undefined,
+        date_to: auditDateTo || undefined,
+        username: auditUsername || undefined,
+        action_type: auditActionType || undefined,
+        page: targetPage,
+        limit: 40,
+      })
+      setAuditLogs(res.items || [])
+      setAuditTotal(res.total || 0)
+      setAuditPage(res.page || 1)
+      setAuditTotalPages(res.total_pages || 1)
+      setAuditActionTypes(res.action_types || [])
+    } catch (err) {
+      console.error('Ошибка загрузки журнала аудита:', err)
+    } finally {
+      setAuditLoading(false)
+    }
+  }
 
   // Обработка событий распознавания лиц из единого WebSocket-контекста киоска
   useEffect(() => {
@@ -363,7 +378,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/admin/ws/logs`
+      const tok = localStorage.getItem('auth_token')
+      const tokQuery = tok && tok !== 'guest_session' && tok !== 'dev_token' ? `?token=${encodeURIComponent(tok)}` : ''
+      const wsUrl = `${protocol}//${window.location.host}/api/v1/admin/ws/logs${tokQuery}`
       const ws = new WebSocket(wsUrl)
       logWsRef.current = ws
 
@@ -449,10 +466,73 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadScheduleVariants = async () => {
     try {
-      const res = await axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants')
-      setScheduleVariants(res.data || [])
+      const [refRes, calRes, batchRes] = await Promise.allSettled([
+        axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants'),
+        fetchScheduleVariantsCalendar(),
+        fetchExcelBatches(20),
+      ])
+      if (refRes.status === 'fulfilled') {
+        setScheduleVariants(refRes.value.data || [])
+      }
+      if (calRes.status === 'fulfilled') {
+        const calList = calRes.value || []
+        setVariantCalendar(calList)
+        const drafts: Record<number, { week_start: string; week_end: string }> = {}
+        calList.forEach((v) => {
+          drafts[v.sh_var_id] = {
+            week_start: v.week_start || '',
+            week_end: v.week_end || '',
+          }
+        })
+        setVariantDrafts(drafts)
+      }
+      if (batchRes.status === 'fulfilled') {
+        setImportBatches(batchRes.value || [])
+      }
     } catch (err) {
       console.error('Ошибка загрузки вариантов расписания:', err)
+    }
+  }
+
+  const handleRollbackBatch = async (batchId: string) => {
+    if (!window.confirm('Откатить выбранный пакет импорта Excel и восстановить прежнее расписание?')) return
+    setRollingBackBatchId(batchId)
+    setScheduleNotice(null)
+    try {
+      const res = await rollbackExcelBatch(batchId)
+      setScheduleNotice({ text: res.message, type: 'success' })
+      await loadScheduleVariants()
+      window.dispatchEvent(new CustomEvent('schedule_updated'))
+    } catch (err: any) {
+      setScheduleNotice({
+        text: err?.response?.data?.detail || 'Ошибка при откате пакета импорта',
+        type: 'error',
+      })
+    } finally {
+      setRollingBackBatchId(null)
+    }
+  }
+
+  const handleSaveVariantDates = async (variantId: number) => {
+    const draft = variantDrafts[variantId]
+    if (!draft?.week_start || !draft?.week_end) {
+      setScheduleNotice({ text: 'Укажите обе даты (начало и конец недели)', type: 'error' })
+      return
+    }
+    setSavingVariantId(variantId)
+    setScheduleNotice(null)
+    try {
+      await updateScheduleVariantDates(variantId, draft.week_start, draft.week_end)
+      setScheduleNotice({ text: `Даты варианта #${variantId} сохранены в argus_variant_calendar`, type: 'success' })
+      await loadScheduleVariants()
+      window.dispatchEvent(new CustomEvent('schedule_updated'))
+    } catch (err: any) {
+      setScheduleNotice({
+        text: err?.response?.data?.detail || 'Ошибка сохранения дат варианта',
+        type: 'error',
+      })
+    } finally {
+      setSavingVariantId(null)
     }
   }
 
@@ -570,6 +650,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setEditModalOpen(false)
       loadCurrentTableData()
       loadDbTablesList()
+      if (selectedTableName === 'nnz_schedule' || selectedTableName === 'nnz_shedule_variants') {
+        window.dispatchEvent(new CustomEvent('schedule_updated'))
+      }
     } catch (err: any) {
       setRecordError(err?.response?.data?.detail || 'Ошибка сохранения записи')
     } finally {
@@ -579,21 +662,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleConfirmDelete = async () => {
     if (!tableData) return
+    const isProtected = ['people', 'groupname', 'courses', 'nnz_schedule', 'nnz_schedule_variants'].includes(
+      selectedTableName
+    )
+    if (isProtected && !deleteConfirmed) {
+      setDeleteError('Подтвердите удаление записи из защищенной внешней таблицы СПО')
+      return
+    }
     setDeleteLoading(true)
     setDeleteError(null)
 
     try {
       if (isBatchDeleting) {
         const ids = Array.from(selectedRowIds).map((id) => Number(id))
-        await batchDeleteTableRows(selectedTableName, ids)
+        await batchDeleteTableRows(selectedTableName, ids, deleteConfirmed)
         setSelectedRowIds(new Set())
       } else if (deletingId !== null) {
-        await deleteTableRow(selectedTableName, deletingId)
+        await deleteTableRow(selectedTableName, deletingId, deleteConfirmed || !isProtected)
       }
       setDeleteModalOpen(false)
       setDeletingId(null)
+      setDeleteConfirmed(false)
       loadCurrentTableData()
       loadDbTablesList()
+      if (selectedTableName === 'nnz_schedule' || selectedTableName === 'nnz_shedule_variants') {
+        window.dispatchEvent(new CustomEvent('schedule_updated'))
+      }
     } catch (err: any) {
       setDeleteError(err?.response?.data?.detail || 'Ошибка удаления записи')
     } finally {
@@ -725,6 +819,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       loadCurrentTableData()
       loadDbTablesList()
       handleRunSyncPreview()
+      if (syncEntity === 'schedule') {
+        window.dispatchEvent(new CustomEvent('schedule_updated'))
+      }
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка выполнения синхронизации')
     } finally {
@@ -791,11 +888,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }
 
   // Загрузка нового файла в галерею преподавателя
-  const handleUploadGalleryPhoto = async (teacherId: number, file: File) => {
+  const handleUploadGalleryPhoto = async (teacherId: number, file: File, forceConfirm: boolean = false) => {
     setLoadingPhotosId(teacherId)
     setTeacherActionMsg(null)
     try {
-      const newPhoto = await uploadTeacherPhoto(teacherId, file)
+      const newPhoto = await uploadTeacherPhoto(teacherId, file, forceConfirm)
       setTeacherPhotosMap((prev) => {
         const existing = prev[teacherId] || []
         const updated = newPhoto.is_primary
@@ -817,20 +914,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )
       setTeacherActionMsg({ text: 'Фотография успешно добавлена в галерею', type: 'success' })
     } catch (err: any) {
+      if (err?.response?.status === 409 && !forceConfirm) {
+        const warnText = err?.response?.data?.detail || 'Обнаружен возможный двойник в базе биометрии.'
+        if (window.confirm(`${warnText}\n\nВсё равно сохранить это фото?`)) {
+          return handleUploadGalleryPhoto(teacherId, file, true)
+        }
+      }
       const msg = err.response?.data?.detail || 'Не удалось загрузить фотографию'
       setTeacherActionMsg({ text: msg, type: 'error' })
     } finally {
       setLoadingPhotosId(null)
-      setTimeout(() => setTeacherActionMsg(null), 4000)
+      setTimeout(() => setTeacherActionMsg(null), 5000)
     }
   }
 
   // Захват кадра с камеры в галерею
-  const handleCaptureGallerySnapshot = async (teacherId: number) => {
+  const handleCaptureGallerySnapshot = async (teacherId: number, forceConfirm: boolean = false) => {
     setLoadingPhotosId(teacherId)
     setTeacherActionMsg(null)
     try {
-      const newPhoto = await captureTeacherSnapshot(teacherId)
+      const newPhoto = await captureTeacherSnapshot(teacherId, forceConfirm)
       setTeacherPhotosMap((prev) => {
         const existing = prev[teacherId] || []
         const updated = newPhoto.is_primary
@@ -852,11 +955,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )
       setTeacherActionMsg({ text: 'Снимок с камеры успешно добавлен в галерею', type: 'success' })
     } catch (err: any) {
+      if (err?.response?.status === 409 && !forceConfirm) {
+        const warnText = err?.response?.data?.detail || 'Обнаружен возможный двойник в базе биометрии.'
+        if (window.confirm(`${warnText}\n\nВсё равно сохранить этот снимок?`)) {
+          return handleCaptureGallerySnapshot(teacherId, true)
+        }
+      }
       const msg = err.response?.data?.detail || 'Не удалось сделать снимок с камеры'
       setTeacherActionMsg({ text: msg, type: 'error' })
     } finally {
       setLoadingPhotosId(null)
-      setTimeout(() => setTeacherActionMsg(null), 4000)
+      setTimeout(() => setTeacherActionMsg(null), 5000)
     }
   }
 
@@ -974,6 +1083,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await importExcelSchedule(selectedFile, targetVar, undefined, isDryRun)
       setImportReport(res)
       loadScheduleVariants()
+      if (!isDryRun && res?.success) {
+        window.dispatchEvent(new CustomEvent('schedule_updated'))
+      }
     } catch (err: any) {
       setImportReport({
         success: false,
@@ -1020,21 +1132,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
-  // Добавление администратора
+  // Добавление пользователя (в PostgreSQL public.argus_users)
   const handleAddAdmin = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newAdminLogin.trim()) return
     try {
       await axios.post('/api/v1/admin/users/add', {
         username: newAdminLogin.trim(),
+        full_name: newAdminFullName.trim() || undefined,
+        role: newAdminRole,
+        password: newAdminPassword.trim() || undefined,
+        is_active: true,
         current_user: currentUser,
         permissions: newAdminPerms,
       })
       setNewAdminLogin('')
+      setNewAdminFullName('')
+      setNewAdminPassword('')
+      setNewAdminRole('admin')
       const usersRes = await axios.get('/api/v1/admin/users')
       if (usersRes.data) setAdminsList(usersRes.data)
     } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка добавления администратора')
+      alert(err?.response?.data?.detail || 'Ошибка добавления пользователя')
     }
   }
 
@@ -1060,15 +1179,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
+  // Смена роли пользователя
+  const handleChangeUserRole = async (targetUser: string, role: string) => {
+    try {
+      await axios.put(`/api/v1/admin/users/${targetUser}`, {
+        current_user: currentUser,
+        role,
+      })
+      const usersRes = await axios.get('/api/v1/admin/users')
+      if (usersRes.data) setAdminsList(usersRes.data)
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || 'Ошибка смены роли')
+    }
+  }
+
+  // Активация / блокировка пользователя
+  const handleToggleUserActive = async (targetUser: string, isActive: boolean) => {
+    try {
+      await axios.put(`/api/v1/admin/users/${targetUser}`, {
+        current_user: currentUser,
+        is_active: isActive,
+      })
+      const usersRes = await axios.get('/api/v1/admin/users')
+      if (usersRes.data) setAdminsList(usersRes.data)
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || 'Ошибка изменения статуса пользователя')
+    }
+  }
+
+  // Установка / смена локального пароля
+  const handleUpdateUserPassword = async (targetUser: string) => {
+    if (!passwordEditValue.trim()) return
+    try {
+      await axios.put(`/api/v1/admin/users/${targetUser}/password`, {
+        current_user: currentUser,
+        password: passwordEditValue.trim(),
+      })
+      setPasswordEditUser(null)
+      setPasswordEditValue('')
+      const usersRes = await axios.get('/api/v1/admin/users')
+      if (usersRes.data) setAdminsList(usersRes.data)
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || 'Ошибка смены пароля')
+    }
+  }
+
   // Удаление администратора
   const handleDeleteAdmin = async (username: string) => {
-    if (!window.confirm(`Отозвать права администратора у ${username}?`)) return
+    if (!window.confirm(`Удалить пользователя ${username} из базы данных?`)) return
     try {
       await axios.delete(`/api/v1/admin/users/${username}?current_user=${currentUser}`)
       const usersRes = await axios.get('/api/v1/admin/users')
       if (usersRes.data) setAdminsList(usersRes.data)
     } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка отзыва прав')
+      alert(err?.response?.data?.detail || 'Ошибка удаления пользователя')
     }
   }
 
@@ -1299,6 +1463,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
 
           <button
+            onClick={() => setActiveTab('audit')}
+            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
+              activeTab === 'audit'
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span>Журнал аудита</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('monitoring')}
+            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
+              activeTab === 'monitoring'
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Activity className="w-4 h-4" />
+            <span>Мониторинг</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('security')}
             className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
               activeTab === 'security'
@@ -1331,2600 +1519,243 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         {/* ================= СОДЕРЖИМОЕ ВКЛАДОК ================= */}
         <div className="flex-1 overflow-y-auto p-6 bg-slate-100">
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 1: ИНФОРМАЦИОННОЕ ТАБЛО (MONITOR) */}
-          {/* ========================================================================= */}
-          {activeTab === 'screen' && (
-            <div className="max-w-4xl mx-auto space-y-6">
-              {/* Карточка 1: Автопрокрутка */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">Автопрокрутка расписания (Карусель)</h3>
-                    <p className="text-xs text-slate-500">Циклический показ расписания кафедры на экране табло</p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={config.carousel_active}
-                      onChange={(e) => setConfig({ ...config, carousel_active: e.target.checked })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Интервал смены страницы: {config.carousel_interval} сек
-                    </label>
-                    <input
-                      type="range"
-                      min="3"
-                      max="30"
-                      step="1"
-                      value={config.carousel_interval}
-                      onChange={(e) => setConfig({ ...config, carousel_interval: Number(e.target.value) })}
-                      className="w-full accent-blue-600"
-                    />
-                    <div className="flex justify-between text-[10px] text-slate-400 mt-1">
-                      <span>3 сек (быстро)</span>
-                      <span>15 сек</span>
-                      <span>30 сек (медленно)</span>
-                    </div>
-                  </div>
-                </div>
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
+                <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                <span>Загрузка модуля панели управления...</span>
               </div>
-
-              {/* Карточка: Выбор варианта расписания для табло */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Вариант расписания для табло</h3>
-                  <p className="text-xs text-slate-500">
-                    Управление тем, какое расписание отображается на главном информационном табло
-                  </p>
-                </div>
-                <div className="max-w-md">
-                  <select
-                    value={config.active_schedule_variant_id ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value ? Number(e.target.value) : null
-                      setConfig({ ...config, active_schedule_variant_id: val })
-                      handleSaveConfig({ active_schedule_variant_id: val })
-                    }}
-                    className="w-full text-xs rounded-lg border border-slate-300 bg-white p-2.5 text-slate-800 focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="">Автоматически (по текущей дате недели / последнее расписание)</option>
-                    {scheduleVariants.map((v) => (
-                      <option key={v.sh_var_id} value={v.sh_var_id}>
-                        #{v.sh_var_id} {v.sh_var_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Карточка 2: Отображение дней */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-                <h3 className="font-bold text-slate-900 text-sm">Режим отображения дней недели</h3>
-                <p className="text-xs text-slate-500">Формат колонок в матрице расписания на инфостойке</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfig({ ...config, start_day_mode: 'monday' })}
-                    className={`p-3 rounded-lg border text-left transition ${
-                      config.start_day_mode === 'monday'
-                        ? 'border-blue-600 bg-blue-50/50 text-blue-900'
-                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <div className="font-bold text-xs">Полная неделя (Пн - Вс)</div>
-                    <div className="text-[11px] text-slate-500 mt-1">Фиксированный порядок с понедельника по воскресенье</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setConfig({ ...config, start_day_mode: 'today' })}
-                    className={`p-3 rounded-lg border text-left transition ${
-                      config.start_day_mode === 'today'
-                        ? 'border-blue-600 bg-blue-50/50 text-blue-900'
-                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <div className="font-bold text-xs">6 дней начиная с сегодняшнего</div>
-                    <div className="text-[11px] text-slate-500 mt-1">Первой колонкой всегда идет текущий день недели</div>
-                  </button>
-                </div>
-              </div>
-
-              {/* Карточка 3: Масштабирование текста */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <h3 className="font-bold text-slate-900 text-sm">Масштабирование текста</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Размер шрифта для инфостойки (/display)
-                    </label>
-                    <select
-                      value={config.font_scale_display}
-                      onChange={(e) => setConfig({ ...config, font_scale_display: e.target.value as any })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    >
-                      <option value="compact">Мелкий (компактный)</option>
-                      <option value="normal">Стандартный (рекомендуется)</option>
-                      <option value="large">Крупный (для больших экранов)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Размер шрифта расписания кафедры
-                    </label>
-                    <select
-                      value={config.font_scale_schedule}
-                      onChange={(e) => setConfig({ ...config, font_scale_schedule: e.target.value as any })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    >
-                      <option value="compact">Мелкий</option>
-                      <option value="normal">Стандартный</option>
-                      <option value="large">Крупный</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Карточка 4: Бегущая строка (Объявления) */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">Бегущая строка (Объявления)</h3>
-                    <p className="text-xs text-slate-500">Текстовая строка в нижней части экрана над футером</p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={config.ticker_active}
-                      onChange={(e) => setConfig({ ...config, ticker_active: e.target.checked })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Текст объявления для табло
-                  </label>
-                  <input
-                    type="text"
-                    value={config.ticker_text}
-                    onChange={(e) => setConfig({ ...config, ticker_text: e.target.value })}
-                    placeholder="Например: Внимание! Собрание кафедры состоится в пятницу в 15:00 в ауд. 302."
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                {/* Превью бегущей строки */}
-                {config.ticker_active && config.ticker_text.trim() && (
-                  <div className="pt-2">
-                    <div className="text-[11px] font-bold text-slate-500 mb-1.5 uppercase tracking-wider">
-                      Предпросмотр на экране:
-                    </div>
-                    <div className="h-9 px-4 bg-amber-50 border border-amber-200 rounded-lg flex items-center overflow-hidden">
-                      <div className="flex items-center gap-1.5 text-amber-700 font-bold text-xs uppercase shrink-0 pr-3">
-                        <Volume2 className="w-4 h-4 text-amber-600 animate-pulse" />
-                        <span>Объявление:</span>
-                      </div>
-                      <div className="relative overflow-hidden w-full whitespace-nowrap text-xs text-amber-900 font-medium">
-                        <div className="inline-block animate-marquee">{config.ticker_text}</div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Карточка 5: Ночной режим / Энергосбережение */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">Ночной режим / Энергосбережение</h3>
-                    <p className="text-xs text-slate-500">Автоматическое отключение подсветки табло в нерабочие часы</p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={config.night_mode_enabled}
-                      onChange={(e) => setConfig({ ...config, night_mode_enabled: e.target.checked })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Время выключения (по умолчанию 21:00)
-                    </label>
-                    <input
-                      type="time"
-                      value={config.night_mode_start}
-                      onChange={(e) => setConfig({ ...config, night_mode_start: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Время включения (по умолчанию 07:30)
-                    </label>
-                    <input
-                      type="time"
-                      value={config.night_mode_end}
-                      onChange={(e) => setConfig({ ...config, night_mode_end: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Кнопка сохранения параметров */}
-              <div className="flex justify-end pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleSaveConfig()}
-                  disabled={savingConfig}
-                  className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                >
-                  {savingConfig ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Save className="w-4 h-4" />
-                  )}
-                  <span>Сохранить параметры экрана</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 2: ВИДЕОПОТОК И БИОМЕТРИЯ (CAMERA) */}
-          {/* ========================================================================= */}
-          {activeTab === 'camera' && (
-            <div className="space-y-6">
-              {/* Верхний блок: Окно камеры + Настройки детекции */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* Окно предпросмотра камеры (7 колонок) */}
-                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="font-bold text-slate-900 text-sm">Живой видеопоток с камеры</h3>
-                      <p className="text-xs text-slate-500">MJPEG трансляция с наложением рамок детектора SCRFD</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
-                        30 FPS
-                      </span>
-                      <button
-                        onClick={() => {
-                          setHasStreamError(false)
-                          setStreamKey(Date.now())
-                        }}
-                        className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
-                        title="Переподключить поток"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="relative aspect-video bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800">
-                    {hasStreamError ? (
-                      <div className="flex flex-col items-center gap-2 text-slate-400 p-6 text-center">
-                        <AlertCircle className="w-10 h-10 text-rose-500" />
-                        <span className="text-xs font-semibold text-slate-200">
-                          Видеопоток недоступен
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          Проверьте подключение USB-камеры или RTSP URL
-                        </span>
-                        <button
-                          onClick={() => {
-                            setHasStreamError(false)
-                            setStreamKey(Date.now())
-                          }}
-                          className="mt-2 px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition"
-                        >
-                          Повторить попытку
-                        </button>
-                      </div>
-                    ) : (
-                      <img
-                        key={streamKey}
-                        src={`/api/v1/kiosk/video_feed?key=${streamKey}`}
-                        alt="Камера терминала"
-                        onError={() => setHasStreamError(true)}
-                        className={`w-full h-full object-cover ${
-                          config.camera_mirror ? 'scale-x-[-1]' : ''
-                        }`}
-                      />
-                    )}
-                  </div>
-
-                  {/* Информационная плашка статуса распознавания лица в реальном времени */}
-                  <div
-                    className={`mt-2 p-2.5 rounded-xl border flex items-center justify-between text-xs font-semibold transition-all ${
-                      faceRecStatus.recognized
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                        : faceRecStatus.name === 'Я не знаю такого'
-                        ? 'bg-slate-100 border-slate-300 text-slate-700'
-                        : 'bg-slate-50 border-slate-200 text-slate-500'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <div
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          faceRecStatus.recognized
-                            ? 'bg-emerald-500 animate-pulse'
-                            : faceRecStatus.name === 'Я не знаю такого'
-                            ? 'bg-amber-500'
-                            : 'bg-slate-400'
-                        }`}
-                      />
-                      <span className="truncate">
-                        {faceRecStatus.recognized
-                          ? `Лицо: ${faceRecStatus.name}`
-                          : faceRecStatus.name === 'Я не знаю такого'
-                          ? 'Я не знаю такого'
-                          : 'Ожидание лица...'}
-                      </span>
-                    </div>
-                    {faceRecStatus.recognized && faceRecStatus.similarity > 0 && (
-                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        {(faceRecStatus.similarity * 100).toFixed(0)}%
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Источник камеры */}
-                  <div className="flex items-center gap-2 pt-2">
-                    <div className="flex-1">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Источник камеры (Индекс 0, 1 или RTSP-ссылка)
-                      </label>
-                      <input
-                        type="text"
-                        value={config.camera_source}
-                        onChange={(e) => setConfig({ ...config, camera_source: e.target.value })}
-                        placeholder="0 или rtsp://admin:pass@192.168.1.10:554/ch1"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveConfig({ camera_source: config.camera_source })}
-                      disabled={savingConfig}
-                      className="mt-5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50"
-                    >
-                      Применить
-                    </button>
-                  </div>
-                </div>
-
-                {/* Настройки детекции и биометрии (5 колонок) */}
-                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-5 flex flex-col justify-between">
-                  <div className="space-y-4">
-                    <h3 className="font-bold text-slate-900 text-sm">Параметры нейросети и калибровка</h3>
-
-                    {/* Порог схожести ArcFace */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-xs font-semibold text-slate-700">
-                          Порог схожести ArcFace
-                        </label>
-                        <span className="font-mono font-bold text-xs text-blue-600 px-2 py-0.5 rounded bg-blue-50 border border-blue-200">
-                          {config.camera_similarity_threshold.toFixed(2)}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.30"
-                        max="0.70"
-                        step="0.02"
-                        value={config.camera_similarity_threshold}
-                        onChange={(e) =>
-                          setConfig({
-                            ...config,
-                            camera_similarity_threshold: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-blue-600"
-                      />
-                      <div className="flex justify-between text-[10px] text-slate-400 mt-1">
-                        <span>0.30 (чувствительно)</span>
-                        <span className="text-emerald-600 font-bold">0.45 (рекомендовано)</span>
-                        <span>0.70 (строго)</span>
-                      </div>
-                    </div>
-
-                    {/* Зеркалирование видео */}
-                    <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-                      <div>
-                        <div className="font-semibold text-xs text-slate-900">
-                          Зеркалирование видео (Flip)
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Отразить по горизонтали (как в зеркале)
-                        </div>
-                      </div>
-                      <label className="relative inline-flex items-center cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={config.camera_mirror}
-                          onChange={(e) =>
-                            setConfig({ ...config, camera_mirror: e.target.checked })
-                          }
-                          className="sr-only peer"
-                        />
-                        <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                      </label>
-                    </div>
-
-                    {/* Модели нейросети */}
-                    <div className="pt-3 border-t border-slate-100 space-y-2">
-                      <div className="text-xs font-bold text-slate-700">Загруженные модели:</div>
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
-                        <div className="flex justify-between">
-                          <span className="text-slate-500">Детектор лиц:</span>
-                          <span className="font-semibold text-slate-800">SCRFD 10G ONNX</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500">Экстрактор вектора:</span>
-                          <span className="font-semibold text-slate-800">ArcFace w600k_r50 (512-D)</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSaveConfig()}
-                    disabled={savingConfig}
-                    className="w-full flex items-center justify-center gap-2 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                  >
-                    {savingConfig ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Save className="w-4 h-4" />
-                    )}
-                    <span>Сохранить настройки камеры</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Нижний блок: Картотека преподавателей */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">
-                      Картотека биометрических профилей преподавателей
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Всего в базе: {teachers.length} чел. (с биометрией:{' '}
-                      {teachers.filter((t) => t.has_photo).length})
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                      <input
-                        type="text"
-                        placeholder="Поиск по ФИО..."
-                        value={teacherSearch}
-                        onChange={(e) => setTeacherSearch(e.target.value)}
-                        className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none w-56"
-                      />
-                    </div>
-                    <button
-                      onClick={loadTeachersList}
-                      disabled={loadingTeachers}
-                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
-                      title="Обновить список"
-                    >
-                      <RefreshCw
-                        className={`w-4 h-4 ${loadingTeachers ? 'animate-spin text-blue-600' : ''}`}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                {teacherActionMsg && (
-                  <div
-                    className={`px-4 py-2 rounded-lg text-xs font-medium border ${
-                      teacherActionMsg.type === 'success'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-800'
-                    }`}
-                  >
-                    {teacherActionMsg.text}
-                  </div>
-                )}
-
-                {/* Скрытый инпут для добавления фото в галерею */}
-                <input
-                  type="file"
-                  ref={galleryFileInputRef}
-                  accept="image/jpeg,image/png,image/jpg"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f && galleryUploadTeacherId !== null) {
-                      handleUploadGalleryPhoto(galleryUploadTeacherId, f)
-                    }
-                    e.target.value = ''
-                  }}
-                />
-
-                <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
-                      <tr>
-                        <th className="py-2.5 px-4">Фото</th>
-                        <th className="py-2.5 px-4">Преподаватель</th>
-                        <th className="py-2.5 px-4">Кафедра / Степень</th>
-                        <th className="py-2.5 px-4">Статус профиля</th>
-                        <th className="py-2.5 px-4">Визиты (сегодня / неделя)</th>
-                        <th className="py-2.5 px-4 text-right">Действия</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredTeachers.map((t) => (
-                        <React.Fragment key={t.teacher_id}>
-                          <tr className="hover:bg-slate-50/80 transition">
-                            <td className="py-2 px-4">
-                              <div className="w-10 h-10 rounded-full bg-slate-200 border border-slate-300 overflow-hidden shrink-0 flex items-center justify-center font-bold text-slate-500">
-                                {t.photo_url || t.has_photo ? (
-                                  <img
-                                    src={t.photo_url ? getPhotoUrl(t.photo_url) : `/api/v1/kiosk/photos/${t.teacher_id}?v=${Date.now()}`}
-                                    alt={t.full_name}
-                                    className="w-full h-full object-cover"
-                                    onError={(e) => {
-                                      ;(e.target as HTMLElement).style.display = 'none'
-                                    }}
-                                  />
-                                ) : (
-                                  <span>{t.lastname.slice(0, 1)}</span>
-                                )}
-                              </div>
-                            </td>
-
-                            <td className="py-2 px-4">
-                              <div className="font-bold text-slate-900">{t.full_name}</div>
-                              <div className="text-[11px] text-slate-400">ID #{t.teacher_id}</div>
-                            </td>
-
-                            <td className="py-2 px-4 text-slate-600">
-                              <div>{t.cathedra_name || 'Кафедра АСУ'}</div>
-                              <div className="text-[11px] text-slate-400">{t.degree_short || 'Преподаватель'}</div>
-                            </td>
-
-                            <td className="py-2 px-4">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                {t.has_photo ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    <Check className="w-3 h-3 text-emerald-600" />
-                                    Обучен
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                                    Нет профиля
-                                  </span>
-                                )}
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                                  {t.photos_count ?? (t.has_photo ? 1 : 0)} фото
-                                </span>
-                              </div>
-                            </td>
-
-                            <td className="py-2 px-4 text-slate-700 font-medium">
-                              <span className="font-bold text-blue-600">{t.visits_today}</span> /{' '}
-                              <span>{t.visits_week}</span>
-                            </td>
-
-                            <td className="py-2 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => toggleTeacherAccordion(t.teacher_id)}
-                                className={`px-3 py-1.5 border rounded-lg font-bold text-xs transition flex items-center gap-1.5 shadow-sm active:scale-95 ml-auto ${
-                                  expandedTeacherId === t.teacher_id
-                                    ? 'bg-blue-600 text-white border-blue-600'
-                                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-                                }`}
-                                title="Управление фотографиями и ракурсами"
-                              >
-                                <span>Фотографии</span>
-                                {expandedTeacherId === t.teacher_id ? (
-                                  <ChevronUp className="w-3.5 h-3.5" />
-                                ) : (
-                                  <ChevronDown className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </td>
-                          </tr>
-
-                          {/* Раскрывающийся блок галереи фотографий преподавателя */}
-                          {expandedTeacherId === t.teacher_id && (
-                            <tr className="bg-slate-50/70 border-b border-slate-200">
-                              <td colSpan={6} className="p-4">
-                                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-4">
-                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                                    <div>
-                                      <div className="font-bold text-slate-900 text-xs flex items-center gap-2">
-                                        <span>Галерея ракурсов биометрии:</span>
-                                        <span className="text-blue-600">{t.full_name}</span>
-                                      </div>
-                                      <p className="text-[11px] text-slate-500">
-                                        Нейросеть ArcFace сравнивает лицо со всеми эталонными ракурсами в базе.
-                                      </p>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setGalleryUploadTeacherId(t.teacher_id)
-                                          galleryFileInputRef.current?.click()
-                                        }}
-                                        disabled={loadingPhotosId === t.teacher_id}
-                                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-lg transition flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-                                      >
-                                        <Upload className="w-3.5 h-3.5" />
-                                        <span>Загрузить фото</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleCaptureGallerySnapshot(t.teacher_id)}
-                                        disabled={loadingPhotosId === t.teacher_id}
-                                        className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 font-bold text-xs rounded-lg transition flex items-center gap-1.5 border border-slate-200 disabled:opacity-50"
-                                      >
-                                        <Camera className="w-3.5 h-3.5 text-blue-600" />
-                                        <span>Снимок с камеры</span>
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {loadingPhotosId === t.teacher_id ? (
-                                    <div className="flex items-center justify-center py-8 text-slate-400 text-xs">
-                                      <Loader2 className="w-5 h-5 animate-spin mr-2 text-blue-600" />
-                                      <span>Загрузка фотографий...</span>
-                                    </div>
-                                  ) : (teacherPhotosMap[t.teacher_id] || []).length === 0 ? (
-                                    <div className="text-center py-8 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50/50">
-                                      <Camera className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                                      <p className="text-xs font-semibold text-slate-600">Нет загруженных фотографий</p>
-                                      <p className="text-[11px] text-slate-400 mt-0.5">
-                                        Загрузите снимок с диска или сделайте моментальное фото с камеры
-                                      </p>
-                                    </div>
-                                  ) : (
-                                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-                                      {(teacherPhotosMap[t.teacher_id] || []).map((photo) => (
-                                        <div
-                                          key={photo.id}
-                                          className={`relative group bg-white rounded-xl overflow-hidden border transition shadow-sm flex flex-col ${
-                                            photo.is_primary ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-slate-200'
-                                          }`}
-                                        >
-                                          <div className="relative w-full h-56 bg-slate-100 overflow-hidden flex items-center justify-center border-b border-slate-200">
-                                            <img
-                                              src={getPhotoUrl(photo.url)}
-                                              alt="Фото"
-                                              className="w-full h-full object-cover transition duration-200 group-hover:scale-105"
-                                              onError={(e) => {
-                                                const target = e.currentTarget
-                                                target.style.display = 'none'
-                                                const parent = target.parentElement
-                                                if (parent) {
-                                                  const fallback = parent.querySelector('.photo-fallback-error')
-                                                  if (fallback) {
-                                                    (fallback as HTMLElement).style.display = 'flex'
-                                                  }
-                                                }
-                                              }}
-                                            />
-                                            <div className="photo-fallback-error hidden flex-col items-center justify-center p-3 text-center text-slate-400">
-                                              <Camera className="w-6 h-6 mb-1 text-slate-300" />
-                                              <span className="text-[11px] font-medium text-slate-500">Ошибка загрузки</span>
-                                              <span className="text-[9px] text-slate-400">Файл не найден (404)</span>
-                                            </div>
-                                          </div>
-
-                                          {/* Бейдж Основное */}
-                                          {photo.is_primary && (
-                                            <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-600 text-white shadow-sm flex items-center gap-1 z-10">
-                                              <Check className="w-3 h-3" />
-                                              <span>Основное</span>
-                                            </span>
-                                          )}
-
-                                          {/* Тулбар действий над фото */}
-                                          <div className="p-1.5 bg-white flex items-center justify-between gap-1 mt-auto">
-                                            {/* Просмотр в полный размер */}
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setLightboxPhoto({
-                                                  url: getPhotoUrl(photo.url),
-                                                  title: `${t.full_name} (Фото #${photo.id})`,
-                                                })
-                                              }
-                                              className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                                              title="Просмотреть в полный размер"
-                                            >
-                                              <Eye className="w-3.5 h-3.5" />
-                                            </button>
-
-                                            <div className="flex items-center gap-1">
-                                              {/* Назначить основным */}
-                                              {!photo.is_primary && (
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleSetPrimaryPhoto(t.teacher_id, photo.id)}
-                                                  disabled={actionPhotoId === photo.id}
-                                                  className="p-1.5 text-slate-600 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition"
-                                                  title="Сделать основным фото"
-                                                >
-                                                  <Star className="w-3.5 h-3.5" />
-                                                </button>
-                                              )}
-
-                                              {/* Удалить */}
-                                              <button
-                                                type="button"
-                                                onClick={() => handleDeletePhoto(t.teacher_id, photo.id)}
-                                                disabled={actionPhotoId === photo.id}
-                                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                                                title="Удалить снимок"
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                              </button>
-                                            </div>
-                                          </div>
-                                        </div>
-                                      ))}
-
-                                      {/* Карточка добавления нового снимка */}
-                                      <div className="border-2 border-dashed border-slate-200 hover:border-blue-400 rounded-xl p-3 flex flex-col items-center justify-center gap-2 bg-slate-50/50 hover:bg-blue-50/20 transition group h-full min-h-[224px]">
-                                        <span className="text-[11px] font-bold text-slate-600 group-hover:text-blue-600">
-                                          Новый снимок
-                                        </span>
-                                        <div className="flex flex-col gap-1.5 w-full">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setGalleryUploadTeacherId(t.teacher_id)
-                                              galleryFileInputRef.current?.click()
-                                            }}
-                                            className="w-full py-1.5 px-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg font-semibold text-[11px] transition shadow-sm flex items-center justify-center gap-1"
-                                          >
-                                            <Upload className="w-3 h-3 text-slate-500" />
-                                            <span>С диска</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleCaptureGallerySnapshot(t.teacher_id)}
-                                            className="w-full py-1.5 px-2 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 rounded-lg font-semibold text-[11px] transition flex items-center justify-center gap-1"
-                                          >
-                                            <Camera className="w-3 h-3 text-blue-600" />
-                                            <span>Камера</span>
-                                          </button>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Модальное окно захвата кадра с камеры для преподавателя */}
-              {snapshotModalTeacher && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-                  <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <div>
-                        <h3 className="font-bold text-slate-900 text-sm">
-                          Снимок с камеры: {snapshotModalTeacher.full_name}
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Захват чистой фотографии для вычисления вектора ArcFace
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => {
-                          setSnapshotModalTeacher(null)
-                          setSnapshotPreview(null)
-                        }}
-                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    <div className="relative aspect-video bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800">
-                      {takingSnapshot ? (
-                        <div className="flex flex-col items-center gap-2 text-slate-400">
-                          <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
-                          <span className="text-xs">Захват кадра с камеры...</span>
-                        </div>
-                      ) : snapshotPreview ? (
-                        <img
-                          src={snapshotPreview}
-                          alt="Захваченный кадр"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span className="text-xs text-slate-400">Нет кадра</span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between pt-2">
-                      <button
-                        type="button"
-                        onClick={handleCaptureSnapshotModal}
-                        disabled={takingSnapshot}
-                        className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition"
-                      >
-                        Переснять кадр
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleSaveSnapshotForTeacher}
-                        disabled={takingSnapshot || !snapshotPreview}
-                        className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                      >
-                        Привязать к преподавателю
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Модальное окно полноразмерного просмотра фото (Lightbox) */}
-              {lightboxPhoto && (
-                <div
-                  className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
-                  onClick={() => setLightboxPhoto(null)}
-                >
-                  <div
-                    className="relative max-w-4xl max-h-[90vh] bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-200 flex flex-col"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="flex items-center justify-between px-4 py-3 bg-slate-900 text-white">
-                      <span className="font-bold text-xs">{lightboxPhoto.title}</span>
-                      <button
-                        type="button"
-                        onClick={() => setLightboxPhoto(null)}
-                        className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                    <div className="p-4 bg-slate-100 flex items-center justify-center overflow-auto max-h-[85vh]">
-                      <img
-                        src={getPhotoUrl(lightboxPhoto.url)}
-                        alt={lightboxPhoto.title}
-                        className="max-w-full max-h-[80vh] object-contain rounded-lg shadow-md"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 3: РАСПИСАНИЕ И СТРУКТУРА (CALENDAR) */}
-          {/* ========================================================================= */}
-          {activeTab === 'schedule' && (
-            <div className="max-w-4xl mx-auto space-y-6">
-              {/* Блок 1: Импорт расписания из Excel */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Импорт расписания из Excel (.xlsx / .xls)</h3>
-                  <p className="text-xs text-slate-500">
-                    Автоматический парсинг матричной сетки расписания кафедры и синхронизация с базой данных
-                  </p>
-                </div>
-
-                {/* Выбор целевого варианта расписания */}
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Целевой вариант расписания / учебная неделя:
-                  </label>
-                  <select
-                    value={selectedImportVariantId}
-                    onChange={(e) => setSelectedImportVariantId(e.target.value ? Number(e.target.value) : '')}
-                    className="w-full text-xs rounded-lg border border-slate-300 bg-white p-2.5 text-slate-800 focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="">Автоматически (по датам внутри файла Excel)</option>
-                    {scheduleVariants.map((v) => (
-                      <option key={v.sh_var_id} value={v.sh_var_id}>
-                        #{v.sh_var_id} {v.sh_var_name}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-slate-500">
-                    Если в Excel-файле указаны только дни недели без календарных дат, выберите нужную неделю вручную.
-                  </p>
-                </div>
-
-                {/* Drag-and-drop зона */}
-                <div
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    const f = e.dataTransfer.files?.[0]
-                    if (f && f.name.match(/\.(xlsx|xls)$/i)) {
-                      setSelectedFile(f)
-                    }
-                  }}
-                  className={`border-2 border-dashed rounded-xl p-6 flex flex-col items-center justify-center gap-2 cursor-pointer transition ${
-                    selectedFile
-                      ? 'border-blue-500 bg-blue-50/30'
-                      : 'border-slate-300 hover:border-blue-400 bg-slate-50/50'
-                  }`}
-                  onClick={() => {
-                    const input = document.createElement('input')
-                    input.type = 'file'
-                    input.accept = '.xlsx,.xls'
-                    input.onchange = (e: any) => {
-                      const f = e.target.files?.[0]
-                      if (f) setSelectedFile(f)
-                    }
-                    input.click()
-                  }}
-                >
-                  <FileSpreadsheet className={`w-10 h-10 ${selectedFile ? 'text-blue-600' : 'text-slate-400'}`} />
-                  {selectedFile ? (
-                    <div className="text-center">
-                      <div className="text-xs font-bold text-slate-900">{selectedFile.name}</div>
-                      <div className="text-[11px] text-slate-500">{(selectedFile.size / 1024).toFixed(1)} КБ</div>
-                    </div>
-                  ) : (
-                    <div className="text-center">
-                      <div className="text-xs font-bold text-slate-700">Перетащите сюда Excel-файл расписания</div>
-                      <div className="text-[11px] text-slate-400">или нажмите для выбора (.xlsx, .xls)</div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between pt-2">
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={isDryRun}
-                      onChange={(e) => setIsDryRun(e.target.checked)}
-                      className="rounded text-blue-600 focus:ring-blue-500"
-                    />
-                    <span>Режим предпросмотра (Dry run: проверка без записи в БД)</span>
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={handleExcelImport}
-                    disabled={!selectedFile || importingExcel}
-                    className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                  >
-                    {importingExcel ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Upload className="w-4 h-4" />
-                    )}
-                    <span>Загрузить расписание</span>
-                  </button>
-                </div>
-
-                {/* Отчет импорта */}
-                {importReport && (
-                  <div className="mt-4 p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
-                    <div className="flex items-center justify-between font-bold text-xs">
-                      <span className="text-slate-900">Результат обработки файла:</span>
-                      <span className={importReport.success ? 'text-emerald-600' : 'text-rose-600'}>
-                        {importReport.success ? 'Успешно завершено' : 'Ошибка парсинга'}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-4 gap-2 text-center">
-                      <div className="bg-white p-2 rounded-lg border border-slate-200">
-                        <div className="text-[10px] text-slate-500">Добавлено</div>
-                        <div className="text-sm font-bold text-emerald-600">{importReport.imported_count || 0}</div>
-                      </div>
-                      <div className="bg-white p-2 rounded-lg border border-slate-200">
-                        <div className="text-[10px] text-slate-500">Обновлено</div>
-                        <div className="text-sm font-bold text-blue-600">{importReport.updated_count || 0}</div>
-                      </div>
-                      <div className="bg-white p-2 rounded-lg border border-slate-200">
-                        <div className="text-[10px] text-slate-500">Пропущено</div>
-                        <div className="text-sm font-bold text-slate-600">{importReport.skipped_count || 0}</div>
-                      </div>
-                      <div className="bg-white p-2 rounded-lg border border-slate-200">
-                        <div className="text-[10px] text-slate-500">Ошибок</div>
-                        <div className="text-sm font-bold text-rose-600">{importReport.failed_count || 0}</div>
-                      </div>
-                    </div>
-
-                    {importReport.errors && importReport.errors.length > 0 && (
-                      <div className="max-h-40 overflow-y-auto text-[11px] text-rose-700 bg-rose-50 p-2 rounded-lg border border-rose-200 space-y-1">
-                        {importReport.errors.map((e: any, idx: number) => (
-                          <div key={idx}>
-                            Строка {e.row || '-'}: {e.message || JSON.stringify(e)}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Блок 2: Цветовая палитра факультетов */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Цветовая палитра факультетов</h3>
-                  <p className="text-xs text-slate-500">
-                    Цветовая маркировка факультетов для карточек занятий и легенды внизу экрана
-                  </p>
-                </div>
-
-                <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
-                      <tr>
-                        <th className="py-2.5 px-4">Цвет</th>
-                        <th className="py-2.5 px-4">Факультет</th>
-                        <th className="py-2.5 px-4">Код HEX</th>
-                        <th className="py-2.5 px-4 text-right">Действие</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {faculties.map((f) => (
-                        <tr key={f.idfaculty} className="hover:bg-slate-50/80 transition">
-                          <td className="py-2 px-4">
-                            <input
-                              type="color"
-                              value={f.color_hex || '#94a3b8'}
-                              onChange={(e) => {
-                                const val = e.target.value
-                                setFaculties((prev) =>
-                                  prev.map((item) =>
-                                    item.idfaculty === f.idfaculty ? { ...item, color_hex: val } : item
-                                  )
-                                )
-                              }}
-                              className="w-7 h-7 rounded border border-slate-300 cursor-pointer"
-                            />
-                          </td>
-                          <td className="py-2 px-4">
-                            <div className="font-bold text-slate-900">{f.name}</div>
-                            {f.shortname && (
-                              <div className="text-[11px] text-slate-400">{f.shortname}</div>
-                            )}
-                          </td>
-                          <td className="py-2 px-4">
-                            <input
-                              type="text"
-                              value={f.color_hex || ''}
-                              onChange={(e) => {
-                                const val = e.target.value
-                                setFaculties((prev) =>
-                                  prev.map((item) =>
-                                    item.idfaculty === f.idfaculty ? { ...item, color_hex: val } : item
-                                  )
-                                )
-                              }}
-                              className="w-24 px-2 py-1 bg-slate-50 border border-slate-200 rounded font-mono text-xs uppercase"
-                            />
-                          </td>
-                          <td className="py-2 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleSaveFacultyColor(f.idfaculty, f.color_hex || '#94a3b8')}
-                              disabled={savingFacultyId === f.idfaculty}
-                              className="px-3 py-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg font-semibold text-xs transition shadow-sm active:scale-95"
-                            >
-                              {savingFacultyId === f.idfaculty ? 'Сохранение...' : 'Сохранить'}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 4: ТАБЛИЦЫ ДАННЫХ (CRUD) */}
-          {/* ========================================================================= */}
-          {activeTab === 'tables' && (
-            <div className="space-y-5">
-              {/* Селектор доступных таблиц */}
-              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex items-center justify-between flex-wrap gap-3">
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-2 shrink-0">
-                    Таблица:
-                  </span>
-                  {dbTables.map((tbl) => (
-                    <button
-                      key={tbl.table_name}
-                      onClick={() => {
-                        setSelectedTableName(tbl.table_name)
-                        setTablePage(1)
-                        setTableSearch('')
-                        setTableSortBy(undefined)
-                      }}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shrink-0 border ${
-                        selectedTableName === tbl.table_name
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                          : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      <span>{tbl.display_name}</span>
-                      <span className={`ml-1.5 text-[10px] px-1.5 py-0.2 rounded-full ${
-                        selectedTableName === tbl.table_name ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-600'
-                      }`}>
-                        {tbl.count}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={loadCurrentTableData}
-                    disabled={loadingTable}
-                    className="p-2 border border-slate-200 rounded-lg bg-white hover:bg-slate-50 text-slate-600 transition"
-                    title="Обновить таблицу"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loadingTable ? 'animate-spin text-blue-600' : ''}`} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Панель действий: Поиск, Добавить, Удалить выбранные */}
-              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                <div className="relative flex-1 max-w-md">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    placeholder={`Поиск в ${tableData?.display_name || 'таблице'}...`}
-                    value={tableSearch}
-                    onChange={(e) => {
-                      setTableSearch(e.target.value)
-                      setTablePage(1)
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') loadCurrentTableData()
-                    }}
-                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex items-center gap-2 justify-end">
-                  {selectedRowIds.size > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsBatchDeleting(true)
-                        setDeletingId(null)
-                        setDeleteError(null)
-                        setDeleteModalOpen(true)
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold text-xs rounded-lg transition active:scale-95"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                      <span>Удалить выбранные ({selectedRowIds.size})</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleOpenCreateModal}
-                    className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-lg shadow-sm transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Добавить запись</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Сетка данных с индикацией PK и сортировкой */}
-              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                <div className="overflow-x-auto max-h-[580px]">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 sticky top-0 z-10">
-                      <tr>
-                        <th className="py-2.5 px-3 w-10 text-center">
-                          <input
-                            type="checkbox"
-                            checked={
-                              Boolean(tableData?.rows.length && selectedRowIds.size === tableData.rows.length)
-                            }
-                            onChange={handleSelectAllRows}
-                            className="rounded text-blue-600 focus:ring-blue-500"
-                          />
-                        </th>
-                        {tableData?.columns.map((c) => (
-                          <th
-                            key={c.name}
-                            onClick={() => handleSortColumn(c.name)}
-                            className="py-2.5 px-3 cursor-pointer hover:bg-slate-100/80 transition select-none"
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <span>{c.name}</span>
-                              {c.is_pk && (
-                                <span className="px-1 py-0.2 rounded text-[9px] bg-blue-50 text-blue-700 border border-blue-200 font-extrabold">
-                                  PK
-                                </span>
-                              )}
-                              {tableSortBy === c.name ? (
-                                tableSortOrder === 'asc' ? (
-                                  <ArrowUp className="w-3 h-3 text-blue-600" />
-                                ) : (
-                                  <ArrowDown className="w-3 h-3 text-blue-600" />
-                                )
-                              ) : (
-                                <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100" />
-                              )}
-                            </div>
-                          </th>
-                        ))}
-                        <th className="py-2.5 px-3 text-right">Действия</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {loadingTable ? (
-                        <tr>
-                          <td
-                            colSpan={(tableData?.columns.length || 1) + 2}
-                            className="py-12 text-center text-slate-400"
-                          >
-                            <div className="flex flex-col items-center gap-2">
-                              <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-                              <span className="text-xs">Загрузка данных таблицы...</span>
-                            </div>
-                          </td>
-                        </tr>
-                      ) : !tableData?.rows.length ? (
-                        <tr>
-                          <td
-                            colSpan={(tableData?.columns.length || 1) + 2}
-                            className="py-10 text-center text-slate-400 text-xs italic"
-                          >
-                            Записи не найдены
-                          </td>
-                        </tr>
-                      ) : (
-                        tableData.rows.map((row, idx) => {
-                          const pk = tableData.primary_key
-                          const rowPkVal = row[pk]
-                          const isSelected = selectedRowIds.has(rowPkVal)
-
-                          return (
-                            <tr
-                              key={rowPkVal ?? idx}
-                              className={`transition ${
-                                isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'
-                              }`}
-                            >
-                              <td className="py-2 px-3 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={() => handleToggleRowSelection(rowPkVal)}
-                                  className="rounded text-blue-600 focus:ring-blue-500"
-                                />
-                              </td>
-                              {tableData.columns.map((c) => {
-                                const val = row[c.name]
-                                let displayVal = ''
-                                if (val === null || val === undefined) {
-                                  displayVal = '—'
-                                } else if (typeof val === 'boolean') {
-                                  displayVal = val ? 'true' : 'false'
-                                } else if (Array.isArray(val)) {
-                                  displayVal = val.length ? `[${val.join(', ')}]` : '[]'
-                                } else {
-                                  displayVal = String(val)
-                                }
-
-                                return (
-                                  <td
-                                    key={c.name}
-                                    className={`py-2 px-3 font-mono text-xs ${
-                                      c.is_pk
-                                        ? 'font-bold text-blue-900'
-                                        : val === null
-                                        ? 'text-slate-300'
-                                        : 'text-slate-700'
-                                    }`}
-                                  >
-                                    <div className="max-w-xs truncate" title={displayVal}>
-                                      {displayVal}
-                                    </div>
-                                  </td>
-                                )
-                              })}
-                              <td className="py-2 px-3 text-right">
-                                <div className="flex items-center justify-end gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditModal(row)}
-                                    className="p-1 text-slate-400 hover:text-blue-600 rounded transition"
-                                    title="Редактировать запись"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setIsBatchDeleting(false)
-                                      setDeletingId(rowPkVal)
-                                      setDeleteError(null)
-                                      setDeleteModalOpen(true)
-                                    }}
-                                    className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
-                                    title="Удалить запись"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          )
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Нижняя панель пагинации */}
-                <div className="h-12 px-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                  <div className="flex items-center gap-3">
-                    <span>
-                      Показано {tableData?.rows.length || 0} из {tableData?.total || 0} записей
-                    </span>
-                    <div className="flex items-center gap-1.5 ml-2">
-                      <span>Строк:</span>
-                      <select
-                        value={tableLimit}
-                        onChange={(e) => {
-                          setTableLimit(Number(e.target.value))
-                          setTablePage(1)
-                        }}
-                        className="px-2 py-0.5 bg-white border border-slate-200 rounded text-xs font-semibold focus:outline-none"
-                      >
-                        <option value={25}>25</option>
-                        <option value={50}>50</option>
-                        <option value={100}>100</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => setTablePage((p) => Math.max(1, p - 1))}
-                      disabled={tablePage <= 1}
-                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="font-bold text-slate-700 px-2">
-                      Страница {tablePage} из {tableData?.total_pages || 1}
-                    </span>
-                    <button
-                      onClick={() => setTablePage((p) => Math.min(tableData?.total_pages || 1, p + 1))}
-                      disabled={Boolean(tableData && tablePage >= tableData.total_pages)}
-                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Модальное окно создания / редактирования записи */}
-              {editModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-                  <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] flex flex-col">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
-                      <div>
-                        <h3 className="font-bold text-slate-900 text-sm">
-                          {editingRecord ? 'Редактирование записи' : 'Новая запись'}: {tableData?.display_name}
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Таблица public.{selectedTableName}
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => setEditModalOpen(false)}
-                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    {recordError && (
-                      <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center gap-2 shrink-0">
-                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                        <span>{recordError}</span>
-                      </div>
-                    )}
-
-                    <form onSubmit={handleSaveRecord} className="flex-1 overflow-y-auto space-y-3 pr-1">
-                      {tableData?.columns.map((col) => {
-                        const isPk = col.is_pk
-                        const isEdit = Boolean(editingRecord)
-
-                        return (
-                          <div key={col.name} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <label className="font-semibold text-slate-700 flex items-center gap-1.5">
-                                <span>{col.name}</span>
-                                {isPk && (
-                                  <span className="px-1.5 py-0.2 rounded text-[9px] bg-blue-50 text-blue-700 border border-blue-200 font-bold">
-                                    PK
-                                  </span>
-                                )}
-                              </label>
-                              <span className="text-[10px] text-slate-400">
-                                {col.raw_type} {col.nullable ? '(опционально)' : '(обязательно)'}
-                              </span>
-                            </div>
-
-                            {col.type === 'boolean' ? (
-                              <label className="relative inline-flex items-center cursor-pointer pt-1">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(editFormData[col.name])}
-                                  onChange={(e) =>
-                                    setEditFormData({ ...editFormData, [col.name]: e.target.checked })
-                                  }
-                                  className="sr-only peer"
-                                />
-                                <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                              </label>
-                            ) : (
-                              <input
-                                type={col.type === 'integer' || col.type === 'float' ? 'number' : 'text'}
-                                step={col.type === 'float' ? '0.01' : undefined}
-                                disabled={isPk && isEdit}
-                                placeholder={
-                                  isPk && !isEdit
-                                    ? 'Оставьте пустым для автоинкремента'
-                                    : col.type === 'array'
-                                    ? '1, 2, 3'
-                                    : ''
-                                }
-                                value={editFormData[col.name] ?? ''}
-                                onChange={(e) =>
-                                  setEditFormData({ ...editFormData, [col.name]: e.target.value })
-                                }
-                                className={`w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none ${
-                                  isPk && isEdit ? 'opacity-60 bg-slate-100 cursor-not-allowed' : ''
-                                }`}
-                              />
-                            )}
-                          </div>
-                        )
-                      })}
-
-                      <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setEditModalOpen(false)}
-                          className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl transition"
-                        >
-                          Отмена
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={savingRecord}
-                          className="flex items-center gap-1.5 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                        >
-                          {savingRecord ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                          <span>Сохранить запись</span>
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                </div>
-              )}
-
-              {/* Модальное окно подтверждения удаления */}
-              {deleteModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-                  <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
-                    <div className="flex items-center gap-3 text-rose-600 font-bold text-sm">
-                      <AlertCircle className="w-5 h-5 shrink-0" />
-                      <span>Подтверждение удаления</span>
-                    </div>
-
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {isBatchDeleting
-                        ? `Вы действительно хотите удалить выбранные записи (${selectedRowIds.size} шт.) из таблицы '${tableData?.display_name}'? Действие необратимо.`
-                        : `Вы действительно хотите удалить запись #${deletingId} из таблицы '${tableData?.display_name}'? Действие необратимо.`}
-                    </p>
-
-                    {deleteError && (
-                      <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl">
-                        {deleteError}
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-end gap-2 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setDeleteModalOpen(false)}
-                        className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl transition"
-                      >
-                        Отмена
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleConfirmDelete}
-                        disabled={deleteLoading}
-                        className="flex items-center gap-1.5 px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-md shadow-rose-500/20 transition disabled:opacity-50"
-                      >
-                        {deleteLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-                        <span>Удалить</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 5: ИМПОРТ ИЗ ВНЕШНЕЙ БД (SYNC) */}
-          {/* ========================================================================= */}
-          {activeTab === 'sync' && (
-            <div className="max-w-5xl mx-auto space-y-6">
-              {/* Карточка 1: Конфигурация подключения ко вторичной БД */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">
-                      Подключение к внешней (источниковой) базе данных
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Реквизиты общеакадемической или резервной базы данных для выборочного переноса расписания и справочников
-                    </p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={sourceConfig.enabled}
-                      onChange={(e) =>
-                        setSourceConfig({ ...sourceConfig, enabled: e.target.checked })
-                      }
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Хост сервера источника
-                    </label>
-                    <input
-                      type="text"
-                      value={sourceConfig.host}
-                      onChange={(e) => setSourceConfig({ ...sourceConfig, host: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Порт</label>
-                    <input
-                      type="number"
-                      value={sourceConfig.port}
-                      onChange={(e) =>
-                        setSourceConfig({ ...sourceConfig, port: Number(e.target.value) })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Имя базы данных источника
-                    </label>
-                    <input
-                      type="text"
-                      value={sourceConfig.db_name}
-                      onChange={(e) =>
-                        setSourceConfig({ ...sourceConfig, db_name: e.target.value })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Пользователь источника
-                    </label>
-                    <input
-                      type="text"
-                      value={sourceConfig.user}
-                      onChange={(e) => setSourceConfig({ ...sourceConfig, user: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Пароль источника (оставьте пустым для сохранения текущего)
-                    </label>
-                    <input
-                      type="password"
-                      placeholder="••••••••"
-                      value={sourceConfig.password || ''}
-                      onChange={(e) =>
-                        setSourceConfig({ ...sourceConfig, password: e.target.value })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {sourceTestStatus.status !== 'idle' && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
-                      sourceTestStatus.status === 'success'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : sourceTestStatus.status === 'error'
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                        : 'bg-blue-50 border-blue-200 text-blue-800'
-                    }`}
-                  >
-                    {sourceTestStatus.status === 'testing' ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                    ) : sourceTestStatus.status === 'success' ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    )}
-                    <span>{sourceTestStatus.message || 'Проверка соединения с источником...'}</span>
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={handleTestSourceConnection}
-                    disabled={sourceTestStatus.status === 'testing'}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition"
-                  >
-                    Проверить соединение
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveSourceConfig}
-                    disabled={savingSourceConfig}
-                    className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                  >
-                    {savingSourceConfig ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                    <span>Сохранить настройки источника</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Карточка 2: Выбор сущности и запуск анализа (Diff) */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Параметры селективного импорта</h3>
-                  <p className="text-xs text-slate-500">
-                    Выберите категорию данных для сравнительного анализа с локальной базой organaizer12
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                  {[
-                    { id: 'teachers', label: 'Преподаватели' },
-                    { id: 'groups', label: 'Учебные группы' },
-                    { id: 'courses', label: 'Дисциплины' },
-                    { id: 'schedule', label: 'Расписание пар' },
-                  ].map((eItem) => (
-                    <button
-                      key={eItem.id}
-                      type="button"
-                      onClick={() => {
-                        setSyncEntity(eItem.id as any)
-                        setSyncPreviewData(null)
-                        setSelectedSyncIds(new Set())
-                      }}
-                      className={`py-2.5 px-3 rounded-lg border text-xs font-bold transition text-center ${
-                        syncEntity === eItem.id
-                          ? 'border-blue-600 bg-blue-50/50 text-blue-900'
-                          : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      {eItem.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Стратегия при несовпадении реквизитов:
-                    </label>
-                    <select
-                      value={syncConflictStrategy}
-                      onChange={(e) => setSyncConflictStrategy(e.target.value as any)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    >
-                      <option value="skip">Пропускать существующие (безопасно)</option>
-                      <option value="overwrite">Обновлять реквизиты (без затрагивания биометрии)</option>
-                    </select>
-                  </div>
-
-                  {syncEntity === 'schedule' && (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Номер недели варианта расписания (sh_var_id):
-                      </label>
-                      <input
-                        type="number"
-                        placeholder="Все недели"
-                        value={syncShVarId ?? ''}
-                        onChange={(e) =>
-                          setSyncShVarId(e.target.value ? Number(e.target.value) : undefined)
-                        }
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex justify-end pt-2">
-                  <button
-                    type="button"
-                    onClick={handleRunSyncPreview}
-                    disabled={previewLoading}
-                    className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                  >
-                    {previewLoading ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <GitPullRequest className="w-4 h-4" />
-                    )}
-                    <span>Сравнить данные (Diff Preview)</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Карточка 3: Результаты сравнения и перенос */}
-              {syncPreviewData && (
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div>
-                      <h3 className="font-bold text-slate-900 text-sm">
-                        Расхождения между внешней и локальной БД
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Выделите чекбоксами строки, которые требуется перенести в основную базу
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newIds = new Set(
-                            syncPreviewData.items
-                              .filter((i) => i.status === 'to_insert')
-                              .map((i) => i.id)
-                          )
-                          setSelectedSyncIds(newIds)
-                        }}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
-                      >
-                        Выбрать только новые
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (selectedSyncIds.size === syncPreviewData.items.length) {
-                            setSelectedSyncIds(new Set())
-                          } else {
-                            setSelectedSyncIds(new Set(syncPreviewData.items.map((i) => i.id)))
-                          }
-                        }}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
-                      >
-                        {selectedSyncIds.size === syncPreviewData.items.length ? 'Снять все' : 'Выбрать все'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Сводные счетчики */}
-                  <div className="grid grid-cols-4 gap-2 text-center">
-                    <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50">
-                      <div className="text-[10px] text-emerald-600 font-bold uppercase">Новые записи</div>
-                      <div className="text-lg font-black text-emerald-700">{syncPreviewData.summary.to_insert}</div>
-                    </div>
-                    <div className="p-3 rounded-lg border border-amber-200 bg-amber-50">
-                      <div className="text-[10px] text-amber-600 font-bold uppercase">Есть отличия</div>
-                      <div className="text-lg font-black text-amber-700">{syncPreviewData.summary.conflict}</div>
-                    </div>
-                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-                      <div className="text-[10px] text-slate-500 font-bold uppercase">Уже в базе</div>
-                      <div className="text-lg font-black text-slate-700">{syncPreviewData.summary.identical}</div>
-                    </div>
-                    <div className="p-3 rounded-lg border border-blue-200 bg-blue-50">
-                      <div className="text-[10px] text-blue-600 font-bold uppercase">Всего найдено</div>
-                      <div className="text-lg font-black text-blue-700">{syncPreviewData.summary.total}</div>
-                    </div>
-                  </div>
-
-                  {/* Таблица сопоставления */}
-                  <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[420px]">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 sticky top-0 z-10">
-                        <tr>
-                          <th className="py-2.5 px-3 w-10 text-center">
-                            <input
-                              type="checkbox"
-                              checked={
-                                syncPreviewData.items.length > 0 &&
-                                selectedSyncIds.size === syncPreviewData.items.length
-                              }
-                              onChange={() => {
-                                if (selectedSyncIds.size === syncPreviewData.items.length) {
-                                  setSelectedSyncIds(new Set())
-                                } else {
-                                  setSelectedSyncIds(new Set(syncPreviewData.items.map((i) => i.id)))
-                                }
-                              }}
-                              className="rounded text-blue-600 focus:ring-blue-500"
-                            />
-                          </th>
-                          <th className="py-2.5 px-3">Сущность / Наименование</th>
-                          <th className="py-2.5 px-3">Статус расхождения</th>
-                          <th className="py-2.5 px-3">Детали сравнения</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {syncPreviewData.items.map((item) => {
-                          const isSelected = selectedSyncIds.has(item.id)
-
-                          return (
-                            <tr
-                              key={item.id}
-                              className={`transition ${
-                                isSelected ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'
-                              }`}
-                            >
-                              <td className="py-2 px-3 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={() => {
-                                    setSelectedSyncIds((prev) => {
-                                      const next = new Set(prev)
-                                      if (next.has(item.id)) next.delete(item.id)
-                                      else next.add(item.id)
-                                      return next
-                                    })
-                                  }}
-                                  className="rounded text-blue-600 focus:ring-blue-500"
-                                />
-                              </td>
-                              <td className="py-2 px-3">
-                                <div className="font-bold text-slate-900">{item.label}</div>
-                                <div className="text-[10px] text-slate-400 font-mono">ID #{item.id}</div>
-                              </td>
-                              <td className="py-2 px-3">
-                                {item.status === 'to_insert' ? (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    Новая запись
-                                  </span>
-                                ) : item.status === 'conflict' ? (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                    Есть отличия
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
-                                    Уже в базе
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 text-slate-600 text-[11px]">
-                                {item.differences.length > 0 ? (
-                                  <div className="space-y-0.5">
-                                    {item.differences.map((d, dIdx) => (
-                                      <div key={dIdx} className="text-amber-700">
-                                        {d}
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <span className="text-slate-400">Полное совпадение</span>
-                                )}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Итоговый отчет о переносе */}
-                  {syncResultReport && (
-                    <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs space-y-2">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                        <span>{syncResultReport.message}</span>
-                      </div>
-                      <div className="flex gap-4 text-[11px] font-semibold text-emerald-800">
-                        <span>Добавлено: {syncResultReport.inserted}</span>
-                        <span>Обновлено: {syncResultReport.updated}</span>
-                        <span>Пропущено: {syncResultReport.skipped}</span>
-                        <span>Ошибок: {syncResultReport.errors}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Кнопка запуска синхронизации */}
-                  <div className="flex items-center justify-between pt-2">
-                    <span className="text-xs font-semibold text-slate-600">
-                      Выбрано для импорта: {selectedSyncIds.size} из {syncPreviewData.items.length}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={handleExecuteSync}
-                      disabled={executingSync || selectedSyncIds.size === 0}
-                      className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                    >
-                      {executingSync ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Check className="w-4 h-4" />
-                      )}
-                      <span>Выполнить синхронизацию ({selectedSyncIds.size})</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 6: СИСТЕМНЫЙ МОНИТОР И ЛОГИ (TERMINAL) */}
-          {/* ========================================================================= */}
-          {activeTab === 'logs' && (
-            <div className="space-y-6">
-              {/* Верхняя сетка метрик (Grid) */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {/* Метрика 1: PostgreSQL */}
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5">
-                      <Database className="w-4 h-4 text-blue-600" />
-                      База данных
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]">
-                      Подключено
-                    </span>
-                  </div>
-                  <div className="text-xl font-black text-slate-900">
-                    {monitoringData?.database?.total_lessons ?? 0} занятий
-                  </div>
-                  <div className="text-xs text-slate-500 flex justify-between">
-                    <span>Преподавателей кафедры:</span>
-                    <span className="font-semibold text-slate-800">
-                      {monitoringData?.database?.total_department_teachers ?? 0}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-500 flex justify-between">
-                    <span>С биометрией:</span>
-                    <span className="font-semibold text-slate-800">
-                      {monitoringData?.database?.teachers_with_biometrics ?? 0}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Метрика 2: Видеоаналитика и AI */}
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5">
-                      <Cpu className="w-4 h-4 text-blue-600" />
-                      Нейросети и AI
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px]">
-                      Активно
-                    </span>
-                  </div>
-                  <div className="text-xl font-black text-slate-900">
-                    SCRFD + ArcFace
-                  </div>
-                  <div className="text-xs text-slate-500 flex justify-between">
-                    <span>WebSocket клиенты:</span>
-                    <span className="font-semibold text-slate-800">
-                      {activeScreensCount} экранов
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-500 flex justify-between">
-                    <span>Порог уверенности:</span>
-                    <span className="font-semibold text-slate-800">
-                      {config.camera_similarity_threshold.toFixed(2)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Метрика 3: Статистика подходов */}
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5">
-                      <Activity className="w-4 h-4 text-blue-600" />
-                      Визиты к табло
-                    </span>
-                    <span className="text-xs text-slate-400">Сегодня</span>
-                  </div>
-                  <div className="text-xl font-black text-slate-900">
-                    {kioskStats?.total_today ?? 0} подходов
-                  </div>
-                  <div className="text-xs text-slate-500 flex justify-between">
-                    <span>За текущую неделю:</span>
-                    <span className="font-semibold text-slate-800">
-                      {kioskStats?.total_week ?? 0}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-500 flex justify-between">
-                    <span>Всего фиксаций:</span>
-                    <span className="font-semibold text-slate-800">
-                      {kioskStats?.total_all_time ?? 0}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Живой консольный монитор логов (Live Log Viewer) */}
-              <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg flex flex-col h-[520px]">
-                {/* Панель управления терминалом */}
-                <div className="h-11 px-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0 text-xs">
-                  <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-3 h-3 rounded-full bg-rose-500/80 inline-block" />
-                      <span className="w-3 h-3 rounded-full bg-amber-500/80 inline-block" />
-                      <span className="w-3 h-3 rounded-full bg-emerald-500/80 inline-block" />
-                    </div>
-                    <span className="font-mono text-slate-400 font-bold ml-2">
-                      Консоль событий (/api/v1/admin/ws/logs)
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        isLogWsConnected
-                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                          : 'bg-rose-950 text-rose-400 border border-rose-800'
-                      }`}
-                    >
-                      {isLogWsConnected ? 'Подключено' : 'Переподключение...'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    {/* Поиск по логам */}
-                    <div className="relative">
-                      <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-2" />
-                      <input
-                        type="text"
-                        placeholder="Фильтр записей..."
-                        value={logFilter}
-                        onChange={(e) => setLogFilter(e.target.value)}
-                        className="pl-7 pr-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[11px] focus:outline-none focus:border-blue-500 w-44"
-                      />
-                    </div>
-
-                    {/* Тумблер автоскролла */}
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={autoscrollLogs}
-                        onChange={(e) => setAutoscrollLogs(e.target.checked)}
-                        className="rounded border-slate-700 bg-slate-800 text-blue-500"
-                      />
-                      <span>Автопрокрутка</span>
-                    </label>
-
-                    {/* Кнопка очистки */}
-                    <button
-                      onClick={async () => {
-                        setLogs([])
-                        await clearAdminLogs()
-                      }}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[11px] font-semibold transition"
-                    >
-                      Очистить
-                    </button>
-                  </div>
-                </div>
-
-                {/* Окно логов */}
-                <div
-                  ref={logTerminalRef}
-                  className="flex-1 overflow-y-auto p-4 font-mono text-xs space-y-1 select-text"
-                >
-                  {filteredLogs.length === 0 ? (
-                    <div className="text-slate-600 italic">Ожидание записей журнала...</div>
-                  ) : (
-                    filteredLogs.map((l, idx) => {
-                      const isError = l.level === 'ERROR' || l.level === 'CRITICAL'
-                      const isWarn = l.level === 'WARNING'
-                      const isInfo = l.level === 'INFO'
-
-                      return (
-                        <div key={idx} className="flex items-start gap-2 leading-relaxed">
-                          <span className="text-slate-500 shrink-0 select-none">[{l.timestamp}]</span>
-                          <span
-                            className={`font-bold shrink-0 ${
-                              isError
-                                ? 'text-rose-400'
-                                : isWarn
-                                ? 'text-amber-400'
-                                : isInfo
-                                ? 'text-sky-400'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            [{l.level}]
-                          </span>
-                          <span
-                            className={
-                              isError
-                                ? 'text-rose-300 font-semibold'
-                                : isWarn
-                                ? 'text-amber-200'
-                                : 'text-slate-300'
-                            }
-                          >
-                            {l.message}
-                          </span>
-                        </div>
-                      )
-                    })
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* ВКЛАДКА 7: БЕЗОПАСНОСТЬ И АККАУНТЫ (SHIELD) */}
-          {/* ========================================================================= */}
-          {activeTab === 'security' && (
-            <div className="max-w-4xl mx-auto space-y-6">
-              {/* Уведомление безопасности */}
-              {securityNotice && (
-                <div
-                  className={`p-3 rounded-xl border text-xs font-medium ${
-                    securityNotice.type === 'success'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-rose-50 border-rose-200 text-rose-800'
-                  }`}
-                >
-                  {securityNotice.text}
-                </div>
-              )}
-
-              {/* Карточка 1: Active Directory / LDAP */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">
-                      Доменная авторизация (Active Directory / OpenLDAP)
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Интеграция с корпоративной службой каталогов и резервный мастер-доступ
-                    </p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={securityConfig.dev_mode}
-                      onChange={(e) =>
-                        setSecurityConfig({ ...securityConfig, dev_mode: e.target.checked })
-                      }
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Сервер контроллера домена (IP или Hostname)
-                    </label>
-                    <input
-                      type="text"
-                      value={securityConfig.ad_server}
-                      onChange={(e) =>
-                        setSecurityConfig({ ...securityConfig, ad_server: e.target.value })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Доменная зона (например academy.org)
-                    </label>
-                    <input
-                      type="text"
-                      value={securityConfig.ad_domain}
-                      onChange={(e) =>
-                        setSecurityConfig({ ...securityConfig, ad_domain: e.target.value })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Логин главного администратора
-                    </label>
-                    <input
-                      type="text"
-                      value={securityConfig.initial_admin}
-                      onChange={(e) =>
-                        setSecurityConfig({ ...securityConfig, initial_admin: e.target.value })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      DEV-пароль (резервный мастер-пароль)
-                    </label>
-                    <input
-                      type="password"
-                      value={securityConfig.dev_password || ''}
-                      onChange={(e) =>
-                        setSecurityConfig({ ...securityConfig, dev_password: e.target.value })
-                      }
-                      placeholder="Введите новый пароль..."
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex justify-end pt-2">
-                  <button
-                    type="button"
-                    onClick={handleSaveSecurity}
-                    disabled={savingSecurity}
-                    className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                  >
-                    {savingSecurity ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Save className="w-4 h-4" />
-                    )}
-                    <span>Сохранить параметры AD</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Карточка 2: Управление доступом и правами */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Управление пользователями и правами</h3>
-                  <p className="text-xs text-slate-500">
-                    Назначение доменных пользователей с гибким разграничением доступа к разделам
-                  </p>
-                </div>
-
-                {/* Форма добавления */}
-                <form
-                  onSubmit={handleAddAdmin}
-                  className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-3"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    <input
-                      type="text"
-                      placeholder="Доменный логин (например: ivanov.i.i)..."
-                      value={newAdminLogin}
-                      onChange={(e) => setNewAdminLogin(e.target.value)}
-                      className="flex-1 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newAdminLogin.trim()}
-                      className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50 flex items-center gap-1.5"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Назначить</span>
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newAdminPerms.can_view_admin}
-                        onChange={(e) =>
-                          setNewAdminPerms({ ...newAdminPerms, can_view_admin: e.target.checked })
-                        }
-                        className="rounded text-blue-600"
-                      />
-                      <span>Административный центр</span>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newAdminPerms.can_edit_schedule}
-                        onChange={(e) =>
-                          setNewAdminPerms({ ...newAdminPerms, can_edit_schedule: e.target.checked })
-                        }
-                        className="rounded text-blue-600"
-                      />
-                      <span>Правка расписания</span>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newAdminPerms.can_manage_kiosk}
-                        onChange={(e) =>
-                          setNewAdminPerms({ ...newAdminPerms, can_manage_kiosk: e.target.checked })
-                        }
-                        className="rounded text-blue-600"
-                      />
-                      <span>Табло и камера</span>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newAdminPerms.can_manage_theming}
-                        onChange={(e) =>
-                          setNewAdminPerms({ ...newAdminPerms, can_manage_theming: e.target.checked })
-                        }
-                        className="rounded text-blue-600"
-                      />
-                      <span>Темы и цвета</span>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newAdminPerms.can_view_kafedra}
-                        onChange={(e) =>
-                          setNewAdminPerms({ ...newAdminPerms, can_view_kafedra: e.target.checked })
-                        }
-                        className="rounded text-emerald-600"
-                      />
-                      <span className="font-semibold text-emerald-800">Личный состав</span>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newAdminPerms.can_view_journal}
-                        onChange={(e) =>
-                          setNewAdminPerms({ ...newAdminPerms, can_view_journal: e.target.checked })
-                        }
-                        className="rounded text-sky-600"
-                      />
-                      <span className="font-semibold text-sky-800">Электронный журнал</span>
-                    </label>
-                  </div>
-                </form>
-
-                {/* Список пользователей */}
-                <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
-                      <tr>
-                        <th className="py-2.5 px-4">Логин</th>
-                        <th className="py-2.5 px-4">Кем добавлен</th>
-                        <th className="py-2.5 px-4">Права доступа</th>
-                        <th className="py-2.5 px-4 text-right">Действие</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {adminsList.map((a) => (
-                        <tr key={a.username} className="hover:bg-slate-50/80 transition">
-                          <td className="py-2.5 px-4 whitespace-nowrap">
-                            <span className="font-bold text-slate-900">{a.username}</span>
-                            {a.is_superadmin && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] bg-blue-50 text-blue-700 border border-blue-200 font-bold">
-                                Главный
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">{a.added_by || 'Система'}</td>
-                          <td className="py-2.5 px-4">
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
-                              {(
-                                [
-                                  ['can_view_admin', 'Админка'],
-                                  ['can_edit_schedule', 'Расписание'],
-                                  ['can_manage_kiosk', 'Табло'],
-                                  ['can_manage_theming', 'Темы'],
-                                  ['can_view_kafedra', 'Личный состав'],
-                                  ['can_view_journal', 'Электронный журнал'],
-                                ] as Array<[keyof AdminPermissions, string]>
-                              ).map(([permKey, label]) => (
-                                <label
-                                  key={permKey}
-                                  className={`flex items-center gap-1 select-none ${
-                                    a.is_superadmin ? 'opacity-60 cursor-default' : 'cursor-pointer'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    disabled={a.is_superadmin}
-                                    checked={Boolean(a.permissions?.[permKey])}
-                                    onChange={() =>
-                                      handleToggleAdminPermission(a.username, a.permissions, permKey)
-                                    }
-                                    className="rounded text-blue-600 focus:ring-0"
-                                  />
-                                  <span className="text-slate-700">{label}</span>
-                                </label>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4 text-right">
-                            {!a.is_superadmin && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAdmin(a.username)}
-                                className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
-                                title="Отозвать права"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Карточка 3: Подключение к PostgreSQL */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Подключение к PostgreSQL (Основная база)</h3>
-                  <p className="text-xs text-slate-500">
-                    Реквизиты подключения к базе данных расписания и горячая перезагрузка пула
-                  </p>
-                </div>
-
-                {dbNotice && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs font-medium ${
-                      dbNotice.type === 'success'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-800'
-                    }`}
-                  >
-                    {dbNotice.text}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Хост сервера БД
-                    </label>
-                    <input
-                      type="text"
-                      value={dbConfig.host}
-                      onChange={(e) => setDbConfig({ ...dbConfig, host: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Порт</label>
-                    <input
-                      type="number"
-                      value={dbConfig.port}
-                      onChange={(e) => setDbConfig({ ...dbConfig, port: Number(e.target.value) })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Имя базы данных
-                    </label>
-                    <input
-                      type="text"
-                      value={dbConfig.db_name}
-                      onChange={(e) => setDbConfig({ ...dbConfig, db_name: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Пользователь
-                    </label>
-                    <input
-                      type="text"
-                      value={dbConfig.user}
-                      onChange={(e) => setDbConfig({ ...dbConfig, user: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Пароль к базе данных (оставьте пустым для сохранения текущего)
-                    </label>
-                    <input
-                      type="password"
-                      placeholder="••••••••"
-                      value={dbConfig.password}
-                      onChange={(e) => setDbConfig({ ...dbConfig, password: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={handleTestDb}
-                    disabled={testingDb}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition disabled:opacity-50"
-                  >
-                    {testingDb ? 'Проверка...' : 'Проверить соединение'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveDb}
-                    disabled={savingDb}
-                    className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-                  >
-                    {savingDb ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Save className="w-4 h-4" />
-                    )}
-                    <span>Сохранить и перезапустить пул</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+            }
+          >
+            {activeTab === 'screen' && (
+              <AdminScreenTab
+                config={config}
+                setConfig={setConfig}
+                scheduleVariants={scheduleVariants}
+                savingConfig={savingConfig}
+                handleSaveConfig={handleSaveConfig}
+              />
+            )}
+
+            {activeTab === 'camera' && (
+              <AdminCameraTab
+                config={config}
+                setConfig={setConfig}
+                savingConfig={savingConfig}
+                handleSaveConfig={handleSaveConfig}
+                streamKey={streamKey}
+                setStreamKey={setStreamKey}
+                hasStreamError={hasStreamError}
+                setHasStreamError={setHasStreamError}
+                faceRecStatus={faceRecStatus}
+                teachers={teachers}
+                filteredTeachers={filteredTeachers}
+                loadingTeachers={loadingTeachers}
+                loadTeachersList={loadTeachersList}
+                teacherSearch={teacherSearch}
+                setTeacherSearch={setTeacherSearch}
+                teacherActionMsg={teacherActionMsg}
+                expandedTeacherId={expandedTeacherId}
+                toggleTeacherAccordion={toggleTeacherAccordion}
+                teacherPhotosMap={teacherPhotosMap}
+                loadingPhotosId={loadingPhotosId}
+                actionPhotoId={actionPhotoId}
+                galleryFileInputRef={galleryFileInputRef}
+                galleryUploadTeacherId={galleryUploadTeacherId}
+                setGalleryUploadTeacherId={setGalleryUploadTeacherId}
+                handleUploadGalleryPhoto={handleUploadGalleryPhoto}
+                handleCaptureGallerySnapshot={handleCaptureGallerySnapshot}
+                handleSetPrimaryPhoto={handleSetPrimaryPhoto}
+                handleDeletePhoto={handleDeletePhoto}
+                lightboxPhoto={lightboxPhoto}
+                setLightboxPhoto={setLightboxPhoto}
+                snapshotModalTeacher={snapshotModalTeacher}
+                setSnapshotModalTeacher={setSnapshotModalTeacher}
+                snapshotPreview={snapshotPreview}
+                setSnapshotPreview={setSnapshotPreview}
+                takingSnapshot={takingSnapshot}
+                handleCaptureSnapshotModal={handleCaptureSnapshotModal}
+                handleSaveSnapshotForTeacher={handleSaveSnapshotForTeacher}
+              />
+            )}
+
+            {activeTab === 'schedule' && (
+              <AdminScheduleTab
+                selectedImportVariantId={selectedImportVariantId}
+                setSelectedImportVariantId={setSelectedImportVariantId}
+                scheduleVariants={scheduleVariants}
+                selectedFile={selectedFile}
+                setSelectedFile={setSelectedFile}
+                isDryRun={isDryRun}
+                setIsDryRun={setIsDryRun}
+                importingExcel={importingExcel}
+                handleExcelImport={handleExcelImport}
+                importReport={importReport}
+                rollingBackBatchId={rollingBackBatchId}
+                handleRollbackBatch={handleRollbackBatch}
+                scheduleNotice={scheduleNotice}
+                importBatches={importBatches}
+                variantCalendar={variantCalendar}
+                variantDrafts={variantDrafts}
+                setVariantDrafts={setVariantDrafts}
+                savingVariantId={savingVariantId}
+                handleSaveVariantDates={handleSaveVariantDates}
+                faculties={faculties}
+                setFaculties={setFaculties}
+                savingFacultyId={savingFacultyId}
+                handleSaveFacultyColor={handleSaveFacultyColor}
+              />
+            )}
+
+            {activeTab === 'tables' && (
+              <AdminTablesTab
+                dbTables={dbTables}
+                selectedTableName={selectedTableName}
+                setSelectedTableName={setSelectedTableName}
+                setTablePage={setTablePage}
+                setTableSearch={setTableSearch}
+                setTableSortBy={setTableSortBy}
+                loadCurrentTableData={loadCurrentTableData}
+                loadingTable={loadingTable}
+                tableSearch={tableSearch}
+                tableData={tableData}
+                selectedRowIds={selectedRowIds}
+                setIsBatchDeleting={setIsBatchDeleting}
+                setDeletingId={setDeletingId}
+                setDeleteError={setDeleteError}
+                setDeleteConfirmed={setDeleteConfirmed}
+                setDeleteModalOpen={setDeleteModalOpen}
+                handleOpenCreateModal={handleOpenCreateModal}
+                handleSelectAllRows={handleSelectAllRows}
+                handleSortColumn={handleSortColumn}
+                tableSortBy={tableSortBy}
+                tableSortOrder={tableSortOrder}
+                handleToggleRowSelection={handleToggleRowSelection}
+                handleOpenEditModal={handleOpenEditModal}
+                tableLimit={tableLimit}
+                setTableLimit={setTableLimit}
+                tablePage={tablePage}
+                editModalOpen={editModalOpen}
+                setEditModalOpen={setEditModalOpen}
+                editingRecord={editingRecord}
+                recordError={recordError}
+                handleSaveRecord={handleSaveRecord}
+                editFormData={editFormData}
+                setEditFormData={setEditFormData}
+                savingRecord={savingRecord}
+                deleteModalOpen={deleteModalOpen}
+                isBatchDeleting={isBatchDeleting}
+                deletingId={deletingId}
+                deleteConfirmed={deleteConfirmed}
+                deleteError={deleteError}
+                deleteLoading={deleteLoading}
+                handleConfirmDelete={handleConfirmDelete}
+              />
+            )}
+
+            {activeTab === 'sync' && (
+              <AdminSyncTab
+                sourceConfig={sourceConfig}
+                setSourceConfig={setSourceConfig}
+                sourceTestStatus={sourceTestStatus}
+                handleTestSourceConnection={handleTestSourceConnection}
+                handleSaveSourceConfig={handleSaveSourceConfig}
+                savingSourceConfig={savingSourceConfig}
+                syncEntity={syncEntity}
+                setSyncEntity={setSyncEntity}
+                setSyncPreviewData={setSyncPreviewData}
+                selectedSyncIds={selectedSyncIds}
+                setSelectedSyncIds={setSelectedSyncIds}
+                syncConflictStrategy={syncConflictStrategy}
+                setSyncConflictStrategy={setSyncConflictStrategy}
+                syncShVarId={syncShVarId}
+                setSyncShVarId={setSyncShVarId}
+                handleRunSyncPreview={handleRunSyncPreview}
+                previewLoading={previewLoading}
+                syncPreviewData={syncPreviewData}
+                syncResultReport={syncResultReport}
+                handleExecuteSync={handleExecuteSync}
+                executingSync={executingSync}
+              />
+            )}
+
+            {activeTab === 'logs' && (
+              <AdminLogsTab
+                monitoringData={monitoringData}
+                activeScreensCount={activeScreensCount}
+                config={config}
+                kioskStats={kioskStats}
+                isLogWsConnected={isLogWsConnected}
+                logFilter={logFilter}
+                setLogFilter={setLogFilter}
+                autoscrollLogs={autoscrollLogs}
+                setAutoscrollLogs={setAutoscrollLogs}
+                setLogs={setLogs}
+                logTerminalRef={logTerminalRef}
+                filteredLogs={filteredLogs}
+              />
+            )}
+
+            {activeTab === 'audit' && (
+              <AdminAuditTab
+                auditLogs={auditLogs}
+                auditTotal={auditTotal}
+                auditPage={auditPage}
+                auditTotalPages={auditTotalPages}
+                auditLoading={auditLoading}
+                auditDateFrom={auditDateFrom}
+                setAuditDateFrom={setAuditDateFrom}
+                auditDateTo={auditDateTo}
+                setAuditDateTo={setAuditDateTo}
+                auditUsername={auditUsername}
+                setAuditUsername={setAuditUsername}
+                auditActionType={auditActionType}
+                setAuditActionType={setAuditActionType}
+                auditActionTypes={auditActionTypes}
+                loadAuditLogs={loadAuditLogs}
+              />
+            )}
+
+            {activeTab === 'monitoring' && <AdminMonitoringTab />}
+
+            {activeTab === 'security' && (
+              <AdminSecurityTab
+                securityNotice={securityNotice}
+                securityConfig={securityConfig}
+                setSecurityConfig={setSecurityConfig}
+                savingSecurity={savingSecurity}
+                handleSaveSecurity={handleSaveSecurity}
+                handleAddAdmin={handleAddAdmin}
+                newAdminLogin={newAdminLogin}
+                setNewAdminLogin={setNewAdminLogin}
+                newAdminFullName={newAdminFullName}
+                setNewAdminFullName={setNewAdminFullName}
+                newAdminRole={newAdminRole}
+                setNewAdminRole={setNewAdminRole}
+                newAdminPassword={newAdminPassword}
+                setNewAdminPassword={setNewAdminPassword}
+                newAdminPerms={newAdminPerms}
+                setNewAdminPerms={setNewAdminPerms}
+                adminsList={adminsList}
+                handleChangeUserRole={handleChangeUserRole}
+                handleToggleUserActive={handleToggleUserActive}
+                handleToggleAdminPermission={handleToggleAdminPermission}
+                passwordEditUser={passwordEditUser}
+                setPasswordEditUser={setPasswordEditUser}
+                passwordEditValue={passwordEditValue}
+                setPasswordEditValue={setPasswordEditValue}
+                handleUpdateUserPassword={handleUpdateUserPassword}
+                handleDeleteAdmin={handleDeleteAdmin}
+                dbNotice={dbNotice}
+                dbConfig={dbConfig}
+                setDbConfig={setDbConfig}
+                testingDb={testingDb}
+                handleTestDb={handleTestDb}
+                savingDb={savingDb}
+                handleSaveDb={handleSaveDb}
+              />
+            )}
+          </Suspense>
         </div>
       </div>
     </div>
