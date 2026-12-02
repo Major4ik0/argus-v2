@@ -1,31 +1,47 @@
 # backend/app/services/admin_service.py
 # -*- coding: utf-8 -*-
 import hashlib
-import hmac
 import json
 import os
 import secrets
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import asyncpg
 
-from ..core.config import settings
+from ..services.audit_service import ensure_audit_table
 
-# Защищенные логины владельцев системы (нельзя удалить или лишить прав owner)
-OWNER_LOGINS = {
-    "24-zhuravlev.a.d",
-    getattr(settings, "initial_admin", "admin").lower(),
-    "admin",
+# Гарантированный root по умолчанию
+ROOT_LOGINS = {"24-zhuravlev.a.d"}
+
+# Совместимые алиасы на время перехода (вместо owner используются root)
+OWNER_LOGINS = ROOT_LOGINS
+SUPERADMINS = ROOT_LOGINS
+
+VALID_ROLES = ("root", "admin", "laborant", "user")
+
+LEGACY_ROLE_MAP = {
+    "owner": "root",
+    "superadmin": "root",
+    "editor": "laborant",
+    "viewer": "user",
+    "guest": "user",
 }
 
-# Обратная совместимость со старыми импортами
-SUPERADMINS = OWNER_LOGINS
+TAB_PERMISSION_KEYS = (
+    "tab_screen",
+    "tab_camera",
+    "tab_schedule",
+    "tab_tables",
+    "tab_sync",
+    "tab_monitoring",
+    "tab_logs",
+    "tab_audit",
+    "tab_security",
+)
 
-VALID_ROLES = ("owner", "admin", "editor", "viewer")
-
-PERMISSION_KEYS = (
+FUNCTIONAL_PERMISSION_KEYS = (
     "can_view_admin",
     "can_edit_schedule",
     "can_manage_kiosk",
@@ -34,28 +50,33 @@ PERMISSION_KEYS = (
     "can_view_journal",
 )
 
-ADMIN_ROLE_KEYS = (
-    "can_view_admin",
-    "can_edit_schedule",
-    "can_manage_kiosk",
-    "can_manage_theming",
-)
+PERMISSION_KEYS = FUNCTIONAL_PERMISSION_KEYS + TAB_PERMISSION_KEYS
+
+ADMIN_ROLE_KEYS = ("can_view_admin",) + TAB_PERMISSION_KEYS
 
 ROLE_DEFAULT_PERMISSIONS: Dict[str, Dict[str, bool]] = {
-    "owner": {k: True for k in PERMISSION_KEYS},
+    "root": {k: True for k in PERMISSION_KEYS},
     "admin": {k: True for k in PERMISSION_KEYS},
-    "editor": {
+    "laborant": {
         "can_view_admin": False,
         "can_edit_schedule": True,
         "can_manage_kiosk": False,
         "can_manage_theming": False,
         "can_view_kafedra": True,
         "can_view_journal": True,
+        "tab_screen": False,
+        "tab_camera": False,
+        "tab_schedule": False,
+        "tab_tables": False,
+        "tab_sync": False,
+        "tab_monitoring": False,
+        "tab_logs": False,
+        "tab_audit": False,
+        "tab_security": False,
     },
-    "viewer": {k: False for k in PERMISSION_KEYS},
+    "user": {k: False for k in PERMISSION_KEYS},
 }
 
-_PBKDF2_ITERATIONS = 120_000
 _CACHE_LOCK = threading.RLock()
 _USERS_CACHE: Dict[str, Dict[str, Any]] = {}
 _SESSIONS_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -65,20 +86,23 @@ def default_permissions_dict(value: bool = True) -> Dict[str, bool]:
     return {k: value for k in PERMISSION_KEYS}
 
 
-def normalize_role(role: Optional[str], fallback: str = "editor") -> str:
+def normalize_role(role: Optional[str], fallback: str = "user") -> str:
     if not role:
         return fallback
     r = str(role).strip().lower()
+    r = LEGACY_ROLE_MAP.get(r, r)
     return r if r in VALID_ROLES else fallback
 
 
 def normalize_permissions(
     perms: Any,
-    role: str = "admin",
+    role: str = "user",
 ) -> Dict[str, bool]:
-    if role == "owner":
+    clean_role = normalize_role(role, fallback="user")
+    if clean_role == "root":
         return default_permissions_dict(True)
-    base = dict(ROLE_DEFAULT_PERMISSIONS.get(role, ROLE_DEFAULT_PERMISSIONS["admin"]))
+
+    base = dict(ROLE_DEFAULT_PERMISSIONS.get(clean_role, ROLE_DEFAULT_PERMISSIONS["user"]))
     if isinstance(perms, str):
         try:
             perms = json.loads(perms)
@@ -86,68 +110,55 @@ def normalize_permissions(
             perms = {}
     if isinstance(perms, dict):
         for k in PERMISSION_KEYS:
-            if k in perms:
+            if k in perms and perms[k] is not None:
                 base[k] = bool(perms[k])
+
+    # Если пользователю открыта хотя бы одна вкладка админ-панели — разрешаем вход в админку
+    if any(bool(base.get(tk, False)) for tk in TAB_PERMISSION_KEYS):
+        base["can_view_admin"] = True
     return base
 
 
-def hash_password(password: str) -> str:
-    """Хэширование пароля алгоритмом PBKDF2-HMAC-SHA256 без внешних библиотек."""
-    salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt.encode("utf-8"),
-        _PBKDF2_ITERATIONS,
-    )
-    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt}${dk.hex()}"
-
-
-def verify_password(password: str, stored_hash: Optional[str]) -> bool:
-    """Проверка пароля по PBKDF2-хэшу."""
-    if not password or not stored_hash:
-        return False
-    try:
-        parts = stored_hash.split("$")
-        if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
-            return False
-        iterations = int(parts[1])
-        salt = parts[2]
-        expected_hex = parts[3]
-        dk = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode("utf-8"),
-            salt.encode("utf-8"),
-            iterations,
-        )
-        return hmac.compare_digest(dk.hex(), expected_hex)
-    except Exception:
-        return False
+def extract_custom_overrides(perms: Any, role: str) -> Dict[str, bool]:
+    """Сохраняет явные значения прав в custom_permissions JSONB."""
+    return normalize_permissions(perms, role=role)
 
 
 def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _code_digest(raw_code: str) -> str:
+    normalized = (raw_code or "").strip().upper()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 def _row_to_user_dict(row: asyncpg.Record) -> Dict[str, Any]:
     uname = str(row["username"]).strip().lower()
-    role = normalize_role(row.get("role"), fallback="owner" if uname in OWNER_LOGINS else "admin")
-    perms = normalize_permissions(row.get("permissions"), role=role)
+    fallback_role = "root" if uname in ROOT_LOGINS else "user"
+    role = normalize_role(row.get("role"), fallback=fallback_role)
+    raw_custom = row.get("custom_permissions")
+    if not raw_custom or raw_custom == "{}" or raw_custom == {}:
+        raw_custom = row.get("permissions")
+    perms = normalize_permissions(raw_custom, role=role)
     created_at = row.get("created_at")
     updated_at = row.get("updated_at")
+    last_login_at = row.get("last_login_at")
+    last_seen_errors_at = row.get("last_seen_errors_at")
     return {
         "id": row["id"],
         "username": uname,
         "full_name": row.get("full_name") or "",
         "role": role,
         "is_active": bool(row.get("is_active", True)),
-        "is_superadmin": role == "owner" or uname in OWNER_LOGINS,
-        "has_password": bool(row.get("password_hash")),
-        "password_hash": row.get("password_hash"),
-        "added_by": row.get("added_by") or "Система",
+        "is_superadmin": role == "root",
+        "added_by": row.get("added_by") or "LDAP",
         "created_at": created_at.strftime("%Y-%m-%d %H:%M") if created_at else "",
         "updated_at": updated_at.strftime("%Y-%m-%d %H:%M") if updated_at else "",
+        "last_login_at": last_login_at,
+        "last_seen_errors_at": last_seen_errors_at,
         "permissions": perms,
+        "custom_permissions": perms,
     }
 
 
@@ -170,10 +181,10 @@ def get_cached_user(username: str) -> Optional[Dict[str, Any]]:
 
 def is_superadmin_sync(username: str) -> bool:
     u = (username or "").strip().lower()
-    if u in OWNER_LOGINS:
-        return True
     cached = get_cached_user(u)
-    return bool(cached and cached.get("is_active", True) and cached.get("role") == "owner")
+    if cached:
+        return bool(cached.get("is_active", True) and cached.get("role") == "root")
+    return u in ROOT_LOGINS
 
 
 def is_user_admin_sync(username: str) -> bool:
@@ -184,11 +195,11 @@ def is_user_admin_sync(username: str) -> bool:
     if cached:
         if not cached.get("is_active", True):
             return False
-        if cached.get("role") in ("owner", "admin"):
+        if cached.get("role") in ("root", "admin"):
             return True
         perms = cached.get("permissions") or {}
         return any(bool(perms.get(k, False)) for k in ADMIN_ROLE_KEYS)
-    return u in OWNER_LOGINS
+    return u in ROOT_LOGINS
 
 
 def get_user_permissions_sync(username: str) -> Dict[str, bool]:
@@ -199,10 +210,10 @@ def get_user_permissions_sync(username: str) -> Dict[str, bool]:
     if cached:
         if not cached.get("is_active", True):
             return default_permissions_dict(False)
-        if cached.get("role") == "owner" or u in OWNER_LOGINS:
+        if cached.get("role") == "root":
             return default_permissions_dict(True)
-        return normalize_permissions(cached.get("permissions"), role=cached.get("role", "admin"))
-    if u in OWNER_LOGINS:
+        return normalize_permissions(cached.get("permissions"), role=cached.get("role", "user"))
+    if u in ROOT_LOGINS:
         return default_permissions_dict(True)
     return default_permissions_dict(False)
 
@@ -212,7 +223,7 @@ def remember_session_cache(token: str, username: str, expires_at: datetime) -> N
         return
     with _CACHE_LOCK:
         _SESSIONS_CACHE[token_digest(token)] = {
-            "username": username.strip(),
+            "username": username.strip().lower(),
             "expires_at": expires_at,
         }
 
@@ -243,8 +254,8 @@ async def sync_auth_cache(conn: asyncpg.Connection) -> None:
     """Синхронизирует in-memory кэш пользователей и активных сессий с PostgreSQL."""
     rows = await conn.fetch(
         """
-        SELECT id, username, password_hash, full_name, role, permissions,
-               is_active, added_by, created_at, updated_at
+        SELECT id, username, full_name, role, permissions, custom_permissions,
+               is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
         FROM public.argus_users;
         """
     )
@@ -263,7 +274,7 @@ async def sync_auth_cache(conn: asyncpg.Connection) -> None:
     new_sessions: Dict[str, Dict[str, Any]] = {}
     for s in sess_rows:
         new_sessions[s["token_hash"]] = {
-            "username": s["username"],
+            "username": str(s["username"]).strip().lower(),
             "expires_at": s["expires_at"],
         }
 
@@ -275,29 +286,44 @@ async def sync_auth_cache(conn: asyncpg.Connection) -> None:
 
 
 class AdminService:
-    """Сервис управления пользователями и сессиями админки в PostgreSQL (public.argus_users)."""
+    """Сервис управления пользователями, ролями (root/admin/laborant/user), кодами и сессиями в PostgreSQL."""
 
     def __init__(self, conn: asyncpg.Connection):
         self.conn = conn
 
     async def init_tables_and_seed(self) -> None:
         """
-        Безопасная миграция таблиц пользователей и сессий без удаления/перезаписи данных.
-        Начальные owner-учетки создаются через INSERT ... ON CONFLICT DO NOTHING.
+        Безопасная миграция таблиц public.argus_users, public.argus_sessions,
+        public.argus_audit_log и public.argus_system_codes.
+        Удаляет встроенного admin и любые локальные пароли (password_hash),
+        переносит legacy admins.json в PostgreSQL и гарантирует root для 24-zhuravlev.a.d.
         """
+        await ensure_audit_table(self.conn)
+
         ddl = """
         CREATE TABLE IF NOT EXISTS public.argus_users (
             id SERIAL PRIMARY KEY,
             username VARCHAR(100) NOT NULL UNIQUE,
-            password_hash TEXT,
             full_name VARCHAR(255) NOT NULL DEFAULT '',
-            role VARCHAR(32) NOT NULL DEFAULT 'editor',
+            role VARCHAR(32) NOT NULL DEFAULT 'user',
             permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+            custom_permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
             is_active BOOLEAN NOT NULL DEFAULT TRUE,
             added_by VARCHAR(100) NOT NULL DEFAULT 'Система',
+            last_login_at TIMESTAMP WITH TIME ZONE,
+            last_seen_errors_at TIMESTAMP WITH TIME ZONE,
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         );
+
+        ALTER TABLE public.argus_users
+            ADD COLUMN IF NOT EXISTS custom_permissions JSONB NOT NULL DEFAULT '{}'::jsonb;
+        ALTER TABLE public.argus_users
+            ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE public.argus_users
+            ADD COLUMN IF NOT EXISTS last_seen_errors_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE public.argus_users
+            DROP COLUMN IF EXISTS password_hash;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_argus_users_username_lower
             ON public.argus_users (LOWER(username));
@@ -309,28 +335,24 @@ class AdminService:
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         );
 
-        CREATE TABLE IF NOT EXISTS public.argus_audit_log (
+        CREATE TABLE IF NOT EXISTS public.argus_system_codes (
             id BIGSERIAL PRIMARY KEY,
-            created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
-            actor_username VARCHAR(100) NOT NULL DEFAULT 'anonymous',
-            actor_role VARCHAR(32) NOT NULL DEFAULT 'guest',
-            ip_address VARCHAR(64) NOT NULL DEFAULT '',
-            action_type VARCHAR(64) NOT NULL,
-            entity_type VARCHAR(64) NOT NULL,
-            entity_id VARCHAR(128) NOT NULL DEFAULT '',
-            details_json JSONB NOT NULL DEFAULT '{}'::jsonb
+            code_hash VARCHAR(64) NOT NULL UNIQUE,
+            purpose VARCHAR(64) NOT NULL DEFAULT 'grant_root',
+            target_username VARCHAR(100),
+            created_by VARCHAR(100) NOT NULL DEFAULT 'cli',
+            expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            used_at TIMESTAMP WITH TIME ZONE,
+            used_by VARCHAR(100),
+            created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         );
 
-        CREATE INDEX IF NOT EXISTS idx_argus_audit_created_at
-            ON public.argus_audit_log (created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_argus_audit_actor
-            ON public.argus_audit_log (actor_username);
-        CREATE INDEX IF NOT EXISTS idx_argus_audit_action
-            ON public.argus_audit_log (action_type);
+        CREATE INDEX IF NOT EXISTS idx_argus_system_codes_expires
+            ON public.argus_system_codes (expires_at);
         """
         await self.conn.execute(ddl)
 
-        # Однократный безопасный перенос записей из legacy-таблицы argus_admins, если она была
+        # Однократная миграция legacy-таблицы argus_admins, если она была
         has_legacy_table = await self.conn.fetchval(
             "SELECT to_regclass('public.argus_admins') IS NOT NULL;"
         )
@@ -338,27 +360,27 @@ class AdminService:
             legacy_rows = await self.conn.fetch(
                 "SELECT username, added_by, created_at FROM public.argus_admins;"
             )
-            full_perms = json.dumps(default_permissions_dict(True))
+            admin_perms = json.dumps(normalize_permissions({}, role="admin"))
             for lr in legacy_rows:
                 uname = str(lr["username"]).strip().lower()
-                if uname:
+                if uname and uname != "admin":
                     await self.conn.execute(
                         """
                         INSERT INTO public.argus_users (
-                            username, full_name, role, permissions, is_active, added_by, created_at
-                        ) VALUES ($1, $2, 'admin', $3::jsonb, TRUE, $4, COALESCE($5, NOW()))
+                            username, full_name, role, permissions, custom_permissions, is_active, added_by, created_at
+                        ) VALUES ($1, $2, 'admin', $3::jsonb, $3::jsonb, TRUE, $4, COALESCE($5, NOW()))
                         ON CONFLICT (username) DO NOTHING;
                         """,
                         uname,
                         uname,
-                        full_perms,
+                        admin_perms,
                         lr.get("added_by") or "Миграция",
                         lr.get("created_at"),
                     )
 
-        # Однократный безопасный перенос записей из legacy-файла data/admins.json, если есть
+        # Однократный перенос legacy data/admins.json в PostgreSQL и отказ от JSON-хранилища пользователей
         legacy_json_path = os.path.join(
-            os.path.dirname(os.path.dirname(__file__)), "data", "admins.json"
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "admins.json"
         )
         if os.path.exists(legacy_json_path):
             try:
@@ -369,57 +391,135 @@ class AdminService:
                         if not isinstance(item, dict):
                             continue
                         uname = str(item.get("username", "")).strip().lower()
-                        if not uname:
+                        if not uname or uname == "admin":
                             continue
-                        role = "owner" if uname in OWNER_LOGINS else "admin"
+                        role = "root" if uname in ROOT_LOGINS else normalize_role(item.get("role"), fallback="admin")
                         perms = normalize_permissions(item.get("permissions"), role=role)
+                        perms_json = json.dumps(perms)
                         await self.conn.execute(
                             """
                             INSERT INTO public.argus_users (
-                                username, full_name, role, permissions, is_active, added_by
-                            ) VALUES ($1, $2, $3, $4::jsonb, TRUE, $5)
+                                username, full_name, role, permissions, custom_permissions, is_active, added_by
+                            ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, TRUE, $5)
                             ON CONFLICT (username) DO NOTHING;
                             """,
                             uname,
                             str(item.get("full_name") or uname),
                             role,
-                            json.dumps(perms),
+                            perms_json,
                             str(item.get("added_by") or "Миграция"),
                         )
+                os.remove(legacy_json_path)
             except Exception:
                 pass
 
-        # Создание начальных суперпользователей (Owner) ТОЛЬКО если такого логина ещё нет
-        owner_perms_json = json.dumps(default_permissions_dict(True))
-        initial_owners = sorted({
-            "admin",
-            "24-zhuravlev.a.d",
-            getattr(settings, "initial_admin", "admin").strip().lower(),
-        })
-        if getattr(settings, "is_prod", False):
-            init_pw = getattr(settings, "ADMIN_INITIAL_PASSWORD", "") or ""
-            initial_pw_hash = hash_password(init_pw) if init_pw else None
-        else:
-            dev_pass = getattr(settings, "dev_password", "") or ""
-            initial_pw_hash = hash_password(dev_pass) if dev_pass else None
+        # Полное удаление встроенной учетной записи 'admin' и её сессий
+        await self.conn.execute("DELETE FROM public.argus_users WHERE LOWER(username) = 'admin';")
+        await self.conn.execute("DELETE FROM public.argus_sessions WHERE LOWER(username) = 'admin';")
 
-        for owner_login in initial_owners:
-            if not owner_login:
-                continue
+        # Миграция старых ролей owner/editor/viewer -> root/laborant/user и заполнение custom_permissions
+        await self.conn.execute(
+            """
+            UPDATE public.argus_users SET role = 'root', updated_at = NOW()
+            WHERE LOWER(role) IN ('owner', 'superadmin');
+            UPDATE public.argus_users SET role = 'laborant', updated_at = NOW()
+            WHERE LOWER(role) = 'editor';
+            UPDATE public.argus_users SET role = 'user', updated_at = NOW()
+            WHERE LOWER(role) IN ('viewer', 'guest');
+            UPDATE public.argus_users
+            SET custom_permissions = permissions
+            WHERE (custom_permissions IS NULL OR custom_permissions = '{}'::jsonb)
+              AND permissions IS NOT NULL AND permissions <> '{}'::jsonb;
+            """
+        )
+
+        # Гарантированный root-пользователь 24-zhuravlev.a.d
+        root_perms_json = json.dumps(default_permissions_dict(True))
+        for root_login in sorted(ROOT_LOGINS):
             await self.conn.execute(
                 """
                 INSERT INTO public.argus_users (
-                    username, password_hash, full_name, role, permissions, is_active, added_by
-                ) VALUES ($1, $2, $3, 'owner', $4::jsonb, TRUE, 'Система')
-                ON CONFLICT (username) DO NOTHING;
+                    username, full_name, role, permissions, custom_permissions, is_active, added_by
+                ) VALUES ($1, $2, 'root', $3::jsonb, $3::jsonb, TRUE, 'Система')
+                ON CONFLICT (username) DO UPDATE
+                SET role = 'root',
+                    is_active = TRUE,
+                    permissions = $3::jsonb,
+                    custom_permissions = $3::jsonb,
+                    updated_at = NOW()
+                WHERE public.argus_users.role <> 'root' OR public.argus_users.is_active = FALSE;
                 """,
-                owner_login,
-                initial_pw_hash,
-                f"Владелец ({owner_login})",
-                owner_perms_json,
+                root_login,
+                "Журавлев А.Д.",
+                root_perms_json,
             )
 
         await sync_auth_cache(self.conn)
+
+    async def count_active_roots(self) -> int:
+        val = await self.conn.fetchval(
+            "SELECT COUNT(*) FROM public.argus_users WHERE role = 'root' AND is_active = TRUE;"
+        )
+        return int(val or 0)
+
+    async def create_root_code(
+        self,
+        *,
+        ttl_seconds: int = 600,
+        created_by: str = "cli",
+        target_username: Optional[str] = None,
+    ) -> Tuple[str, datetime]:
+        raw_hex = secrets.token_hex(6).upper()
+        plain_code = f"ARGUS-{raw_hex[:4]}-{raw_hex[4:8]}-{raw_hex[8:12]}"
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(60, int(ttl_seconds)))
+        target = target_username.strip().lower() if target_username and target_username.strip() else None
+
+        await self.conn.execute(
+            "DELETE FROM public.argus_system_codes WHERE expires_at < NOW() - INTERVAL '1 day';"
+        )
+        await self.conn.execute(
+            """
+            INSERT INTO public.argus_system_codes (
+                code_hash, purpose, target_username, created_by, expires_at
+            ) VALUES ($1, 'grant_root', $2, $3, $4);
+            """,
+            _code_digest(plain_code),
+            target,
+            created_by[:100],
+            expires_at,
+        )
+        return plain_code, expires_at
+
+    async def verify_and_consume_root_code(
+        self,
+        raw_code: Optional[str],
+        *,
+        actor_username: str,
+        target_username: Optional[str] = None,
+    ) -> bool:
+        clean_code = (raw_code or "").strip().upper()
+        if not clean_code:
+            return False
+        digest = _code_digest(clean_code)
+        clean_target = target_username.strip().lower() if target_username else None
+
+        row = await self.conn.fetchrow(
+            """
+            UPDATE public.argus_system_codes
+            SET used_at = NOW(),
+                used_by = $2
+            WHERE code_hash = $1
+              AND purpose = 'grant_root'
+              AND used_at IS NULL
+              AND expires_at > NOW()
+              AND ($3::varchar IS NULL OR target_username IS NULL OR LOWER(target_username) = $3)
+            RETURNING id;
+            """,
+            digest,
+            actor_username[:100],
+            clean_target,
+        )
+        return row is not None
 
     async def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
         u = (username or "").strip().lower()
@@ -427,8 +527,8 @@ class AdminService:
             return None
         row = await self.conn.fetchrow(
             """
-            SELECT id, username, password_hash, full_name, role, permissions,
-                   is_active, added_by, created_at, updated_at
+            SELECT id, username, full_name, role, permissions, custom_permissions,
+                   is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
             FROM public.argus_users
             WHERE LOWER(username) = $1
             LIMIT 1;
@@ -441,14 +541,87 @@ class AdminService:
         _update_user_cache_entry(user_dict)
         return user_dict
 
+    async def record_login_and_ensure_user(
+        self,
+        username: str,
+        *,
+        display_name: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], Optional[datetime]]:
+        """
+        Создает запись доменного пользователя в public.argus_users (по умолчанию роль 'user',
+        для 24-zhuravlev.a.d — 'root'), обновляет ФИО из LDAP (если оно не было задано вручную)
+        и возвращает (user_dict, prev_seen_errors_at).
+        """
+        u = (username or "").strip().lower()
+        existing = await self.get_user_by_username(u)
+        prev_seen: Optional[datetime] = None
+
+        if existing:
+            prev_seen = existing.get("last_seen_errors_at") or existing.get("last_login_at")
+            next_name = existing.get("full_name") or u
+            if display_name and (not next_name or next_name.lower() == u or next_name.startswith("Владелец (")):
+                next_name = display_name.strip()
+            row = await self.conn.fetchrow(
+                """
+                UPDATE public.argus_users
+                SET full_name = $2,
+                    last_login_at = NOW(),
+                    updated_at = NOW()
+                WHERE LOWER(username) = $1
+                RETURNING id, username, full_name, role, permissions, custom_permissions,
+                          is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
+                """,
+                u,
+                next_name[:255],
+            )
+            user_dict = _row_to_user_dict(row)
+            _update_user_cache_entry(user_dict)
+            return user_dict, prev_seen
+
+        default_role = "root" if u in ROOT_LOGINS else "user"
+        perms = normalize_permissions({}, role=default_role)
+        perms_json = json.dumps(perms)
+        clean_name = (display_name or "").strip() or u
+        row = await self.conn.fetchrow(
+            """
+            INSERT INTO public.argus_users (
+                username, full_name, role, permissions, custom_permissions, is_active, added_by, last_login_at
+            ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, TRUE, 'LDAP', NOW())
+            RETURNING id, username, full_name, role, permissions, custom_permissions,
+                      is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
+            """,
+            u,
+            clean_name[:255],
+            default_role,
+            perms_json,
+        )
+        user_dict = _row_to_user_dict(row)
+        _update_user_cache_entry(user_dict)
+        return user_dict, None
+
+    async def mark_errors_seen(self, username: str) -> None:
+        u = (username or "").strip().lower()
+        if not u:
+            return
+        await self.conn.execute(
+            """
+            UPDATE public.argus_users
+            SET last_seen_errors_at = NOW(),
+                updated_at = NOW()
+            WHERE LOWER(username) = $1;
+            """,
+            u,
+        )
+        await self.get_user_by_username(u)
+
     async def list_users(self) -> List[Dict[str, Any]]:
         rows = await self.conn.fetch(
             """
-            SELECT id, username, password_hash, full_name, role, permissions,
-                   is_active, added_by, created_at, updated_at
+            SELECT id, username, full_name, role, permissions, custom_permissions,
+                   is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
             FROM public.argus_users
             ORDER BY
-                CASE WHEN role = 'owner' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END,
+                CASE role WHEN 'root' THEN 0 WHEN 'admin' THEN 1 WHEN 'laborant' THEN 2 ELSE 3 END,
                 created_at ASC,
                 id ASC;
             """
@@ -464,57 +637,93 @@ class AdminService:
         self,
         username: str,
         added_by: str,
+        *,
         full_name: Optional[str] = None,
-        role: str = "admin",
+        role: str = "user",
         permissions: Optional[Dict[str, bool]] = None,
-        password: Optional[str] = None,
         is_active: bool = True,
+        actor_username: Optional[str] = None,
+        actor_role: Optional[str] = None,
+        root_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         u = username.strip().lower()
-        clean_role = "owner" if u in OWNER_LOGINS else normalize_role(role, fallback="admin")
-        clean_perms = normalize_permissions(permissions, role=clean_role)
-        clean_full_name = (full_name or "").strip() or u
-        pw_hash = hash_password(password.strip()) if password and password.strip() else None
+        if not u or u == "admin":
+            raise ValueError("Недопустимый логин пользователя (встроенная учетная запись 'admin' запрещена)")
 
         existing = await self.get_user_by_username(u)
+        target_role = normalize_role(role, fallback=(existing["role"] if existing else "user"))
+        if u in ROOT_LOGINS:
+            target_role = "root"
+
+        actor_u = (actor_username or added_by or "").strip().lower()
+        actor_r = normalize_role(actor_role, fallback="user")
+
+        # Ограничения роли admin: не может редактировать root или назначать root
+        if existing and existing["role"] == "root" and actor_r != "root":
+            raise PermissionError("Только пользователь с ролью root может изменять учетную запись root")
+        if target_role == "root" and (not existing or existing["role"] != "root"):
+            if actor_r != "root":
+                raise PermissionError("Только пользователь с ролью root может назначать роль root")
+            ok_code = await self.verify_and_consume_root_code(
+                root_code, actor_username=actor_u or "root", target_username=u
+            )
+            if not ok_code:
+                raise PermissionError(
+                    "Для назначения роли root требуется действительный одноразовый код подтверждения (python -m app.cli get-root-code)"
+                )
+
+        # Защита от самопонижения / деактивации последнего root
+        if existing and existing["role"] == "root":
+            demoting = target_role != "root"
+            deactivating = not bool(is_active)
+            if demoting or deactivating:
+                if u in ROOT_LOGINS and deactivating:
+                    raise PermissionError("Системную учетную запись root нельзя деактивировать")
+                active_roots = await self.count_active_roots()
+                if active_roots <= 1:
+                    raise PermissionError(
+                        "Нельзя понизить или отключить единственного активного пользователя root в системе"
+                    )
+
+        clean_perms = normalize_permissions(permissions, role=target_role)
+        perms_json = json.dumps(clean_perms)
+        clean_full_name = (full_name or "").strip() or (existing["full_name"] if existing else u)
+        next_active = True if (u in ROOT_LOGINS and target_role == "root") else bool(is_active)
+
         if existing:
-            next_pw_hash = pw_hash if pw_hash is not None else existing.get("password_hash")
-            next_full_name = (full_name or "").strip() if full_name is not None else existing.get("full_name", u)
             row = await self.conn.fetchrow(
                 """
                 UPDATE public.argus_users
                 SET full_name = $2,
                     role = $3,
                     permissions = $4::jsonb,
+                    custom_permissions = $4::jsonb,
                     is_active = $5,
-                    password_hash = $6,
                     updated_at = NOW()
                 WHERE LOWER(username) = $1
-                RETURNING id, username, password_hash, full_name, role, permissions,
-                          is_active, added_by, created_at, updated_at;
+                RETURNING id, username, full_name, role, permissions, custom_permissions,
+                          is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
                 """,
                 u,
-                next_full_name,
-                clean_role,
-                json.dumps(clean_perms),
-                is_active if u not in OWNER_LOGINS else True,
-                next_pw_hash,
+                clean_full_name,
+                target_role,
+                perms_json,
+                next_active,
             )
         else:
             row = await self.conn.fetchrow(
                 """
                 INSERT INTO public.argus_users (
-                    username, password_hash, full_name, role, permissions, is_active, added_by
-                ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
-                RETURNING id, username, password_hash, full_name, role, permissions,
-                          is_active, added_by, created_at, updated_at;
+                    username, full_name, role, permissions, custom_permissions, is_active, added_by
+                ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, $5, $6)
+                RETURNING id, username, full_name, role, permissions, custom_permissions,
+                          is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
                 """,
                 u,
-                pw_hash,
                 clean_full_name,
-                clean_role,
-                json.dumps(clean_perms),
-                is_active if u not in OWNER_LOGINS else True,
+                target_role,
+                perms_json,
+                next_active,
                 added_by or "Система",
             )
         user_dict = _row_to_user_dict(row)
@@ -525,37 +734,75 @@ class AdminService:
         self,
         username: str,
         permissions: Dict[str, bool],
+        *,
         role: Optional[str] = None,
         full_name: Optional[str] = None,
         is_active: Optional[bool] = None,
+        actor_username: Optional[str] = None,
+        actor_role: Optional[str] = None,
+        root_code: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         u = username.strip().lower()
         existing = await self.get_user_by_username(u)
         if not existing:
             return None
 
+        actor_u = (actor_username or "").strip().lower()
+        actor_r = normalize_role(actor_role, fallback="user")
+
+        if existing["role"] == "root" and actor_r != "root":
+            raise PermissionError("Недостаточно прав для изменения пользователя с ролью root")
+
         next_role = existing["role"]
-        if role is not None and u not in OWNER_LOGINS:
-            next_role = normalize_role(role, fallback=existing["role"])
+        if role is not None:
+            requested_role = normalize_role(role, fallback=existing["role"])
+            if u in ROOT_LOGINS and requested_role != "root":
+                active_roots = await self.count_active_roots()
+                if active_roots <= 1 or actor_u == u:
+                    raise PermissionError(
+                        "Нельзя понизить учетную запись root, пока в системе нет другого активного root"
+                    )
+            next_role = requested_role
+
+        if next_role == "root" and existing["role"] != "root":
+            if actor_r != "root":
+                raise PermissionError("Только пользователь с ролью root может назначать роль root")
+            ok_code = await self.verify_and_consume_root_code(
+                root_code, actor_username=actor_u or "root", target_username=u
+            )
+            if not ok_code:
+                raise PermissionError(
+                    "Для назначения роли root требуется действительный одноразовый код подтверждения (python -m app.cli get-root-code)"
+                )
+
+        next_active = existing["is_active"] if is_active is None else bool(is_active)
+        if existing["role"] == "root" and (next_role != "root" or not next_active):
+            active_roots = await self.count_active_roots()
+            if active_roots <= 1:
+                raise PermissionError(
+                    "Нельзя понизить или деактивировать единственного активного пользователя root"
+                )
+
         next_perms = normalize_permissions(permissions, role=next_role)
+        perms_json = json.dumps(next_perms)
         next_name = full_name.strip() if full_name is not None else existing["full_name"]
-        next_active = existing["is_active"] if (is_active is None or u in OWNER_LOGINS) else bool(is_active)
 
         row = await self.conn.fetchrow(
             """
             UPDATE public.argus_users
             SET role = $2,
                 permissions = $3::jsonb,
+                custom_permissions = $3::jsonb,
                 full_name = $4,
                 is_active = $5,
                 updated_at = NOW()
             WHERE LOWER(username) = $1
-            RETURNING id, username, password_hash, full_name, role, permissions,
-                      is_active, added_by, created_at, updated_at;
+            RETURNING id, username, full_name, role, permissions, custom_permissions,
+                      is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
             """,
             u,
             next_role,
-            json.dumps(next_perms),
+            perms_json,
             next_name,
             next_active,
         )
@@ -565,35 +812,33 @@ class AdminService:
         _update_user_cache_entry(user_dict)
         return user_dict
 
-    async def update_user_password(self, username: str, new_password: str) -> bool:
+    async def delete_user(
+        self,
+        username: str,
+        *,
+        actor_username: Optional[str] = None,
+        actor_role: Optional[str] = None,
+    ) -> bool:
         u = username.strip().lower()
-        pw_hash = hash_password(new_password.strip())
-        res = await self.conn.execute(
-            """
-            UPDATE public.argus_users
-            SET password_hash = $2,
-                updated_at = NOW()
-            WHERE LOWER(username) = $1;
-            """,
-            u,
-            pw_hash,
-        )
-        if res == "UPDATE 1":
-            await self.get_user_by_username(u)
-            return True
-        return False
-
-    async def delete_user(self, username: str) -> bool:
-        u = username.strip().lower()
-        if u in OWNER_LOGINS:
-            return False
         existing = await self.get_user_by_username(u)
-        if existing and existing.get("role") == "owner":
-            owners_count = await self.conn.fetchval(
-                "SELECT COUNT(*) FROM public.argus_users WHERE role = 'owner' AND is_active = TRUE;"
-            )
-            if (owners_count or 0) <= 1:
-                return False
+        if not existing:
+            return False
+
+        actor_u = (actor_username or "").strip().lower()
+        actor_r = normalize_role(actor_role, fallback="user")
+
+        if existing.get("role") == "root":
+            if actor_r != "root":
+                raise PermissionError("Только пользователь с ролью root может удалить другого root")
+            if actor_u == u:
+                active_roots = await self.count_active_roots()
+                if active_roots <= 1:
+                    raise PermissionError("Запрещено удалять самого себя, если в системе нет другого активного root")
+            active_roots = await self.count_active_roots()
+            if active_roots <= 1:
+                raise PermissionError("Нельзя удалить единственного активного root-пользователя")
+
+        await self.conn.execute("DELETE FROM public.argus_sessions WHERE LOWER(username) = $1;", u)
         res = await self.conn.execute(
             "DELETE FROM public.argus_users WHERE LOWER(username) = $1;",
             u,
@@ -604,7 +849,7 @@ class AdminService:
         return False
 
     async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7) -> None:
-        clean_user = username.strip()
+        clean_user = username.strip().lower()
         if not token or not clean_user:
             return
         expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
@@ -640,8 +885,9 @@ class AdminService:
         if row["expires_at"] <= datetime.now(timezone.utc):
             await self.conn.execute("DELETE FROM public.argus_sessions WHERE token_hash = $1;", digest)
             return None
-        remember_session_cache(token, row["username"], row["expires_at"])
-        return str(row["username"]).strip() or None
+        uname = str(row["username"]).strip().lower()
+        remember_session_cache(token, uname, row["expires_at"])
+        return uname or None
 
     async def revoke_session(self, token: Optional[str]) -> None:
         if not token:

@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     face_recognition_service.ws_manager.set_loop(loop)
     setup_log_broadcaster(loop)
 
-    vision_mode = os.environ.get("VISION_MODE", "worker").strip().lower()
+    vision_mode = os.environ.get("VISION_MODE", "embedded").strip().lower()
 
     async def _on_vision_event(payload: dict) -> None:
         if payload.get("event") == "TEACHER_DETECTED":
@@ -64,6 +64,10 @@ async def lifespan(app: FastAPI):
             await face_recognition_service.load_biometrics_from_db(active_pool)
 
     async def _on_settings_sync(payload: dict) -> None:
+        if isinstance(payload.get("settings"), dict):
+            cam_src = payload["settings"].get("camera_source")
+            if cam_src is not None:
+                face_recognition_service.camera_source = str(cam_src).strip()
         await face_recognition_service.ws_manager.broadcast(payload)
 
     from .services.pg_event_bus import PgEventBusListener
@@ -86,7 +90,31 @@ async def lifespan(app: FastAPI):
                 print(f"Ошибка логирования подхода: {e}")
         asyncio.run_coroutine_threadsafe(_log(), loop)
 
+    def _camera_error_callback(event_type: str, detail: str) -> None:
+        async def _log_err():
+            try:
+                active_pool = getattr(app.state, "db_pool", None) or db_module.pool
+                if active_pool:
+                    async with active_pool.acquire() as conn:
+                        from .services.audit_service import ensure_audit_table, log_audit_event
+                        await ensure_audit_table(conn)
+                        await log_audit_event(
+                            conn,
+                            actor_username="vision_embedded",
+                            actor_role="system",
+                            action_type=event_type,
+                            entity_type="camera",
+                            entity_id=str(face_recognition_service.camera_source),
+                            level="error",
+                            details={"message": detail, "camera_source": str(face_recognition_service.camera_source)},
+                        )
+            except Exception as exc:
+                logger.debug("Ошибка записи сбоя камеры в аудит: %s", exc)
+
+        asyncio.run_coroutine_threadsafe(_log_err(), loop)
+
     face_recognition_service.set_log_callback(db_log_callback)
+    face_recognition_service.set_error_callback(_camera_error_callback)
 
     try:
         active_pool = getattr(app.state, "db_pool", None) or db_module.pool
@@ -108,6 +136,12 @@ async def lifespan(app: FastAPI):
             else:
                 face_recognition_service.start()
         else:
+            if active_pool:
+                async with active_pool.acquire() as conn:
+                    repo = KioskRepository(conn)
+                    settings_dict = await repo.get_settings()
+                    face_recognition_service.camera_source = str(settings_dict.get("camera_source", "0")).strip()
+                    face_recognition_service.video_source = face_recognition_service.camera_source
             logger.info("Режим VISION_MODE=%s: захват камеры вынесен в отдельный воркер vision_worker.", vision_mode)
     except Exception as e:
         print(f"Ошибка инициализации видеоаналитики киоска: {e}")
@@ -134,10 +168,66 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# Монтирование директории загруженных фото
+# Монтирование директории загруженных фото (с резервным чтением из PostgreSQL при переносе образа)
 UPLOAD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads"))
 os.makedirs(os.path.join(UPLOAD_DIR, "teachers"), exist_ok=True)
 os.makedirs(os.path.join(UPLOAD_DIR, "photos"), exist_ok=True)
+
+
+@app.get("/api/v1/uploads/teachers/{filename:path}", include_in_schema=False)
+async def serve_teacher_upload_with_db_fallback(
+    filename: str,
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    from fastapi.responses import Response
+    safe_name = os.path.basename(filename)
+    teachers_dir = os.path.join(UPLOAD_DIR, "teachers")
+    local_path = os.path.join(teachers_dir, safe_name)
+    if safe_name and os.path.isfile(local_path):
+        return FileResponse(local_path)
+
+    row = await conn.fetchrow(
+        """
+        SELECT photo_data, COALESCE(content_type, 'image/jpeg') AS content_type
+        FROM public.teacher_photos
+        WHERE photo_data IS NOT NULL
+          AND (file_path = $1 OR file_path LIKE '%/' || $2 OR file_path = $2)
+        ORDER BY is_primary DESC, created_at DESC
+        LIMIT 1;
+        """,
+        f"/api/v1/uploads/teachers/{safe_name}",
+        safe_name,
+    )
+    if row and row["photo_data"]:
+        raw = bytes(row["photo_data"])
+        try:
+            with open(local_path, "wb") as f:
+                f.write(raw)
+        except Exception:
+            pass
+        return Response(content=raw, media_type=row["content_type"])
+
+    tb_row = await conn.fetchrow(
+        """
+        SELECT photo_data
+        FROM public.teacher_biometrics
+        WHERE photo_data IS NOT NULL AND (photo_path = $1 OR photo_path LIKE '%/' || $1)
+        LIMIT 1;
+        """,
+        safe_name,
+    )
+    if tb_row and tb_row["photo_data"]:
+        raw = bytes(tb_row["photo_data"])
+        try:
+            with open(local_path, "wb") as f:
+                f.write(raw)
+        except Exception:
+            pass
+        return Response(content=raw, media_type="image/jpeg")
+
+    return JSONResponse({"detail": "Файл не найден"}, status_code=404)
+
+
 app.mount("/api/v1/uploads", StaticFiles(directory=UPLOAD_DIR), name="api_uploads")
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
@@ -300,7 +390,7 @@ async def health_check(conn: asyncpg.Connection = Depends(get_db_connection)):
 
 @app.get("/api/admin/health-status", tags=["admin"], summary="Мониторинг состояния служб АРГУС")
 async def api_admin_health_status_alias(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     return await get_admin_health_status(actor=actor, conn=conn)

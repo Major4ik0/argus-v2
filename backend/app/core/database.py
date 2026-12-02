@@ -22,6 +22,7 @@ async def init_kiosk_tables() -> None:
     );
 
     ALTER TABLE public.teacher_biometrics ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+    ALTER TABLE public.teacher_biometrics ADD COLUMN IF NOT EXISTS photo_data BYTEA;
 
     CREATE TABLE IF NOT EXISTS public.teacher_photos (
         id SERIAL PRIMARY KEY,
@@ -29,13 +30,18 @@ async def init_kiosk_tables() -> None:
         file_path TEXT NOT NULL,
         embedding BYTEA NOT NULL,
         is_primary BOOLEAN DEFAULT FALSE,
+        photo_data BYTEA,
+        content_type VARCHAR(64) DEFAULT 'image/jpeg',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
 
+    ALTER TABLE public.teacher_photos ADD COLUMN IF NOT EXISTS photo_data BYTEA;
+    ALTER TABLE public.teacher_photos ADD COLUMN IF NOT EXISTS content_type VARCHAR(64) DEFAULT 'image/jpeg';
+
     CREATE INDEX IF NOT EXISTS idx_teacher_photos_teacher_id ON public.teacher_photos(teacher_id);
 
-    INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, created_at)
-    SELECT tb.teacher_id, COALESCE(tb.photo_path, ''), tb.embedding, TRUE, COALESCE(tb.created_at, NOW())
+    INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, photo_data, created_at)
+    SELECT tb.teacher_id, COALESCE(tb.photo_path, ''), tb.embedding, TRUE, tb.photo_data, COALESCE(tb.created_at, NOW())
     FROM public.teacher_biometrics tb
     WHERE tb.embedding IS NOT NULL
       AND NOT EXISTS (
@@ -75,8 +81,68 @@ async def init_kiosk_tables() -> None:
     try:
         async with pool.acquire() as conn:
             await conn.execute(sql)
+            await sync_teacher_photos_storage(conn)
     except Exception as e:
         print(f"Ошибка инициализации таблиц киоска: {e}")
+
+
+async def sync_teacher_photos_storage(conn: asyncpg.Connection) -> None:
+    """
+    Двусторонняя синхронизация фото преподавателей между PostgreSQL (photo_data) и локальной папкой uploads/teachers:
+    - восстанавливает отсутствующие файлы на диске при переносе Docker-образа на другой сервер;
+    - дозаполняет photo_data в БД для ранее загруженных файлов с локального диска.
+    """
+    import os
+    teachers_dir = os.path.abspath(
+        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads", "teachers")
+    )
+    os.makedirs(teachers_dir, exist_ok=True)
+    try:
+        rows = await conn.fetch(
+            "SELECT id, file_path, photo_data FROM public.teacher_photos ORDER BY id ASC;"
+        )
+        for r in rows:
+            fname = os.path.basename(r["file_path"] or "")
+            if not fname:
+                continue
+            fpath = os.path.join(teachers_dir, fname)
+            if r["photo_data"]:
+                if not os.path.exists(fpath):
+                    with open(fpath, "wb") as f:
+                        f.write(bytes(r["photo_data"]))
+            elif os.path.isfile(fpath):
+                with open(fpath, "rb") as f:
+                    raw = f.read()
+                if raw:
+                    await conn.execute(
+                        "UPDATE public.teacher_photos SET photo_data = $2 WHERE id = $1;",
+                        r["id"],
+                        raw,
+                    )
+
+        tb_rows = await conn.fetch(
+            "SELECT teacher_id, photo_path, photo_data FROM public.teacher_biometrics;"
+        )
+        for tr in tb_rows:
+            fname = os.path.basename(tr["photo_path"] or "")
+            if not fname:
+                continue
+            fpath = os.path.join(teachers_dir, fname)
+            if tr["photo_data"]:
+                if not os.path.exists(fpath):
+                    with open(fpath, "wb") as f:
+                        f.write(bytes(tr["photo_data"]))
+            elif os.path.isfile(fpath):
+                with open(fpath, "rb") as f:
+                    raw = f.read()
+                if raw:
+                    await conn.execute(
+                        "UPDATE public.teacher_biometrics SET photo_data = $2 WHERE teacher_id = $1;",
+                        tr["teacher_id"],
+                        raw,
+                    )
+    except Exception as exc:
+        print(f"Предупреждение синхронизации фото преподавателей: {exc}")
 
 
 async def init_auth_tables() -> None:
@@ -86,10 +152,12 @@ async def init_auth_tables() -> None:
         return
     try:
         from ..services.admin_service import AdminService
+        from ..services.notification_service import ensure_notification_tables
         from ..services.schedule_meta_service import ensure_stage2_tables, sync_variant_calendar
         async with pool.acquire() as conn:
             service = AdminService(conn)
             await service.init_tables_and_seed()
+            await ensure_notification_tables(conn)
             await ensure_stage2_tables(conn)
             await sync_variant_calendar(conn)
     except Exception as e:

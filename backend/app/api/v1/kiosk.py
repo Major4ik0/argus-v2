@@ -131,8 +131,20 @@ async def take_snapshot_for_teacher(
     legacy_path = os.path.join(PHOTOS_DIR, f"teacher_{teacher_id}.jpg")
     cv2.imwrite(legacy_path, raw_frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
     face_recognition_service.add_single_face(photo_path, teacher_id, t_name)
+    ok_enc, enc_buf = cv2.imencode(".jpg", raw_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    raw_jpeg_bytes = enc_buf.tobytes() if ok_enc else None
 
-    await repo.save_biometrics(teacher_id, photo_fn, emb_bytes)
+    await repo.save_biometrics(teacher_id, photo_fn, emb_bytes, photo_data=raw_jpeg_bytes)
+    await conn.execute(
+        """
+        INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, photo_data, content_type, created_at)
+        VALUES ($1, $2, $3, TRUE, $4, 'image/jpeg', NOW());
+        """,
+        teacher_id,
+        f"/api/v1/uploads/teachers/{photo_fn}",
+        emb_bytes,
+        raw_jpeg_bytes,
+    )
     await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
     await log_audit_event(
         conn,
@@ -243,8 +255,23 @@ async def upload_teacher_biometrics(
     # 3. Мгновенно добавляем в память и сохраняем дисковый кэш face_cache_insightface.pkl (0.1 сек)
     face_recognition_service.add_single_face(photo_path, teacher_id, t_name)
 
+    ok_enc, enc_buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    raw_jpeg_bytes = enc_buf.tobytes() if ok_enc else None
+
     # 4. Сохраняем в PostgreSQL (для синхронизации и статуса has_photo: true)
-    await repo.save_biometrics(teacher_id, photo_filename, emb_bytes)
+    await repo.save_biometrics(teacher_id, photo_filename, emb_bytes, photo_data=raw_jpeg_bytes)
+    existing_cnt = await conn.fetchval("SELECT COUNT(*) FROM public.teacher_photos WHERE teacher_id = $1;", teacher_id)
+    if existing_cnt == 0:
+        await conn.execute(
+            """
+            INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, photo_data, content_type, created_at)
+            VALUES ($1, $2, $3, TRUE, $4, 'image/jpeg', NOW());
+            """,
+            teacher_id,
+            f"/api/v1/uploads/teachers/{photo_filename}",
+            emb_bytes,
+            raw_jpeg_bytes,
+        )
     await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
     await log_audit_event(
         conn,
@@ -345,6 +372,35 @@ async def get_teacher_photo(
     legacy_photo = os.path.join(PHOTOS_DIR, f"teacher_{teacher_id}.jpg")
     if os.path.exists(legacy_photo):
         return FileResponse(legacy_photo, media_type="image/jpeg", headers=no_cache_headers)
+
+    # 3. Восстановление/отдача напрямую из PostgreSQL (photo_data BYTEA) при переносе образа на другой сервер
+    db_photo = await conn.fetchrow(
+        """
+        SELECT file_path, photo_data, COALESCE(content_type, 'image/jpeg') AS content_type
+        FROM public.teacher_photos
+        WHERE teacher_id = $1 AND photo_data IS NOT NULL
+        ORDER BY is_primary DESC, created_at DESC
+        LIMIT 1;
+        """,
+        teacher_id,
+    )
+    if db_photo and db_photo["photo_data"]:
+        raw_bytes = bytes(db_photo["photo_data"])
+        try:
+            os.makedirs(face_recognition_service.path_images, exist_ok=True)
+            restore_name = os.path.basename(db_photo["file_path"] or f"{teacher_id}__.jpg")
+            with open(os.path.join(face_recognition_service.path_images, restore_name), "wb") as rf:
+                rf.write(raw_bytes)
+        except Exception:
+            pass
+        return Response(content=raw_bytes, media_type=db_photo["content_type"], headers=no_cache_headers)
+
+    tb_photo = await conn.fetchrow(
+        "SELECT photo_path, photo_data FROM public.teacher_biometrics WHERE teacher_id = $1 AND photo_data IS NOT NULL;",
+        teacher_id,
+    )
+    if tb_photo and tb_photo["photo_data"]:
+        return Response(content=bytes(tb_photo["photo_data"]), media_type="image/jpeg", headers=no_cache_headers)
 
     # SVG заглушка
     svg_data = """<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">

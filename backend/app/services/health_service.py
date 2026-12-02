@@ -160,18 +160,18 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
         pass
 
     # 4. Статус камеры / RTSP и Vision Worker
-    vision_mode = os.environ.get("VISION_MODE", "worker").strip().lower()
+    vision_mode = os.environ.get("VISION_MODE", "embedded").strip().lower()
     worker_row = None
     try:
         await ensure_worker_status_table(conn)
         worker_row = await conn.fetchrow(
             """
-            SELECT worker_id, pid, vision_mode, is_active, is_running, camera_connected,
+            SELECT worker_name, is_active, is_running, camera_connected,
                    camera_error, camera_source, recognition_threshold, detector_model,
                    recognizer_model, enrolled_teachers_count, active_teacher_id, updated_at,
                    EXTRACT(EPOCH FROM (NOW() - updated_at)) AS age_seconds
             FROM public.argus_worker_status
-            WHERE worker_id = 'vision-main';
+            WHERE worker_name = 'vision_worker';
             """
         )
     except Exception:
@@ -186,7 +186,7 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
         camera_info = {
             "mode": "worker",
             "worker_alive": worker_alive,
-            "worker_pid": worker_row["pid"],
+            "worker_pid": None,
             "heartbeat_age_sec": round(age_sec, 1),
             "is_active": bool(worker_row["is_active"]),
             "is_running": bool(worker_row["is_running"]) and worker_alive,
@@ -220,7 +220,7 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
 
     ad_status = await ad_probe_task
     ad_status["domain"] = settings.ad_domain
-    ad_status["dev_mode"] = bool(settings.dev_mode)
+    ad_status["auth_mode"] = "ldap_only"
     ad_status["app_env"] = settings.env_mode
 
     disk_info = get_server_disk_status(BASE_DIR)

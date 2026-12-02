@@ -2,12 +2,44 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import asyncpg
 from fastapi import Request
 
 logger = logging.getLogger("argus.audit")
+
+VALID_LEVELS = ("info", "warning", "error")
+
+_ERROR_ACTION_MARKERS = (
+    "FAILED",
+    "ERROR",
+    "UNAVAILABLE",
+    "SIGNAL_LOST",
+    "DENIED",
+    "LOCKED",
+)
+
+_WARNING_ACTION_MARKERS = (
+    "DELETE",
+    "ROLLBACK",
+    "TRUNCATE",
+    "DROP",
+    "RELOAD",
+    "SECURITY",
+)
+
+
+def infer_audit_level(action_type: str, explicit_level: Optional[str] = None) -> str:
+    if explicit_level and explicit_level.strip().lower() in VALID_LEVELS:
+        return explicit_level.strip().lower()
+    upper = (action_type or "").upper()
+    if any(m in upper for m in _ERROR_ACTION_MARKERS):
+        return "error"
+    if any(m in upper for m in _WARNING_ACTION_MARKERS):
+        return "warning"
+    return "info"
 
 
 def extract_client_ip(request: Optional[Request]) -> str:
@@ -36,8 +68,12 @@ async def ensure_audit_table(conn: asyncpg.Connection) -> None:
             action_type VARCHAR(64) NOT NULL,
             entity_type VARCHAR(64) NOT NULL,
             entity_id VARCHAR(128) NOT NULL DEFAULT '',
+            level VARCHAR(16) NOT NULL DEFAULT 'info',
             details_json JSONB NOT NULL DEFAULT '{}'::jsonb
         );
+
+        ALTER TABLE public.argus_audit_log
+            ADD COLUMN IF NOT EXISTS level VARCHAR(16) NOT NULL DEFAULT 'info';
 
         CREATE INDEX IF NOT EXISTS idx_argus_audit_created_at
             ON public.argus_audit_log (created_at DESC);
@@ -45,6 +81,8 @@ async def ensure_audit_table(conn: asyncpg.Connection) -> None:
             ON public.argus_audit_log (actor_username);
         CREATE INDEX IF NOT EXISTS idx_argus_audit_action
             ON public.argus_audit_log (action_type);
+        CREATE INDEX IF NOT EXISTS idx_argus_audit_level
+            ON public.argus_audit_log (level);
         """
     )
 
@@ -64,15 +102,17 @@ class AuditService:
         actor_username: str = "system",
         actor_role: str = "system",
         ip_address: str = "",
+        level: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
     ) -> None:
+        resolved_level = infer_audit_level(action_type, level)
         try:
             await self.conn.execute(
                 """
                 INSERT INTO public.argus_audit_log (
                     actor_username, actor_role, ip_address,
-                    action_type, entity_type, entity_id, details_json
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb);
+                    action_type, entity_type, entity_id, level, details_json
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb);
                 """,
                 (actor_username or "anonymous")[:100],
                 (actor_role or "guest")[:32],
@@ -80,6 +120,7 @@ class AuditService:
                 action_type[:64],
                 entity_type[:64],
                 str(entity_id if entity_id is not None else "")[:128],
+                resolved_level,
                 json.dumps(details or {}, ensure_ascii=False, default=str),
             )
         except Exception as exc:
@@ -93,6 +134,7 @@ class AuditService:
         username: Optional[str] = None,
         action_type: Optional[str] = None,
         entity_type: Optional[str] = None,
+        level: Optional[str] = None,
         page: int = 1,
         limit: int = 50,
     ) -> Dict[str, Any]:
@@ -101,40 +143,55 @@ class AuditService:
         idx = 1
 
         if date_from and date_from.strip():
-            clauses.append(f"created_at::date >= ${idx}::date")
+            clauses.append(f"a.created_at::date >= ${idx}::date")
             params.append(date_from.strip())
             idx += 1
         if date_to and date_to.strip():
-            clauses.append(f"created_at::date <= ${idx}::date")
+            clauses.append(f"a.created_at::date <= ${idx}::date")
             params.append(date_to.strip())
             idx += 1
         if username and username.strip():
-            clauses.append(f"LOWER(actor_username) LIKE ${idx}")
+            clauses.append(
+                f"(LOWER(a.actor_username) LIKE ${idx} OR LOWER(COALESCE(u.full_name, '')) LIKE ${idx})"
+            )
             params.append(f"%{username.strip().lower()}%")
             idx += 1
         if action_type and action_type.strip():
-            clauses.append(f"action_type = ${idx}")
+            clauses.append(f"a.action_type = ${idx}")
             params.append(action_type.strip())
             idx += 1
         if entity_type and entity_type.strip():
-            clauses.append(f"entity_type = ${idx}")
+            clauses.append(f"a.entity_type = ${idx}")
             params.append(entity_type.strip())
+            idx += 1
+        if level and level.strip().lower() in VALID_LEVELS:
+            clauses.append(f"LOWER(COALESCE(a.level, 'info')) = ${idx}")
+            params.append(level.strip().lower())
             idx += 1
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         total = await self.conn.fetchval(
-            f"SELECT COUNT(*) FROM public.argus_audit_log {where_sql};",
+            f"""
+            SELECT COUNT(*)
+            FROM public.argus_audit_log a
+            LEFT JOIN public.argus_users u ON LOWER(u.username) = LOWER(a.actor_username)
+            {where_sql};
+            """,
             *params,
         ) or 0
 
         offset = (max(1, page) - 1) * limit
         rows = await self.conn.fetch(
             f"""
-            SELECT id, created_at, actor_username, actor_role, ip_address,
-                   action_type, entity_type, entity_id, details_json
-            FROM public.argus_audit_log
+            SELECT a.id, a.created_at, a.actor_username, a.actor_role, a.ip_address,
+                   a.action_type, a.entity_type, a.entity_id,
+                   COALESCE(a.level, 'info') AS level,
+                   a.details_json,
+                   COALESCE(u.full_name, '') AS actor_full_name
+            FROM public.argus_audit_log a
+            LEFT JOIN public.argus_users u ON LOWER(u.username) = LOWER(a.actor_username)
             {where_sql}
-            ORDER BY created_at DESC, id DESC
+            ORDER BY a.created_at DESC, a.id DESC
             LIMIT ${idx} OFFSET ${idx + 1};
             """,
             *params,
@@ -161,11 +218,13 @@ class AuditService:
                 "id": r["id"],
                 "created_at": r["created_at"].strftime("%Y-%m-%d %H:%M:%S") if r["created_at"] else "",
                 "actor_username": r["actor_username"],
+                "actor_full_name": r["actor_full_name"] or r["actor_username"],
                 "actor_role": r["actor_role"],
                 "ip_address": r["ip_address"],
                 "action_type": r["action_type"],
                 "entity_type": r["entity_type"],
                 "entity_id": r["entity_id"],
+                "level": infer_audit_level(r["action_type"], r["level"]),
                 "details": raw_details if isinstance(raw_details, dict) else {},
             })
 
@@ -178,7 +237,58 @@ class AuditService:
             "total_pages": total_pages,
             "action_types": [r["action_type"] for r in action_rows],
             "actors": [r["actor_username"] for r in actor_rows],
+            "levels": list(VALID_LEVELS),
         }
+
+    async def query_missed_errors(
+        self,
+        since: Optional[datetime] = None,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        cutoff = since or (datetime.now(timezone.utc) - timedelta(hours=24))
+        rows = await self.conn.fetch(
+            """
+            SELECT a.id, a.created_at, a.actor_username, a.actor_role,
+                   a.action_type, a.entity_type, a.entity_id,
+                   COALESCE(a.level, 'info') AS level, a.details_json,
+                   COALESCE(u.full_name, '') AS actor_full_name
+            FROM public.argus_audit_log a
+            LEFT JOIN public.argus_users u ON LOWER(u.username) = LOWER(a.actor_username)
+            WHERE a.created_at > $1
+              AND (
+                  LOWER(COALESCE(a.level, 'info')) IN ('error', 'warning')
+                  AND (
+                      LOWER(COALESCE(a.level, 'info')) = 'error'
+                      OR a.entity_type IN ('camera', 'database_config', 'sync')
+                  )
+              )
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT $2;
+            """,
+            cutoff,
+            limit,
+        )
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            raw_details = r["details_json"]
+            if isinstance(raw_details, str):
+                try:
+                    raw_details = json.loads(raw_details)
+                except Exception:
+                    raw_details = {"raw": raw_details}
+            items.append({
+                "id": r["id"],
+                "created_at": r["created_at"].strftime("%Y-%m-%d %H:%M:%S") if r["created_at"] else "",
+                "actor_username": r["actor_username"],
+                "actor_full_name": r["actor_full_name"] or r["actor_username"],
+                "actor_role": r["actor_role"],
+                "action_type": r["action_type"],
+                "entity_type": r["entity_type"],
+                "entity_id": r["entity_id"],
+                "level": infer_audit_level(r["action_type"], r["level"]),
+                "details": raw_details if isinstance(raw_details, dict) else {},
+            })
+        return items
 
 
 async def log_audit_event(
@@ -191,6 +301,7 @@ async def log_audit_event(
     actor: Optional[Any] = None,
     actor_username: Optional[str] = None,
     actor_role: Optional[str] = None,
+    level: Optional[str] = None,
     details: Optional[Dict[str, Any]] = None,
 ) -> None:
     resolved_user = actor_username or (getattr(actor, "username", None) if actor else None) or "anonymous"
@@ -203,5 +314,6 @@ async def log_audit_event(
         actor_username=resolved_user,
         actor_role=resolved_role,
         ip_address=resolved_ip,
+        level=level,
         details=details,
     )

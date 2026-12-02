@@ -3,6 +3,7 @@ import json
 from typing import Any, Dict, List
 import asyncpg
 
+from ..notification_service import notify_schedule_change_for_teachers
 from ..schedule_meta_service import ensure_stage2_tables
 
 
@@ -64,6 +65,7 @@ async def rollback_import_batch(
 
     deleted_count = 0
     restored_count = 0
+    affected_teachers: set[int] = set()
 
     async with conn.transaction():
         for entry in reversed(snapshot):
@@ -71,6 +73,12 @@ async def rollback_import_batch(
             sheid = entry.get("sheid")
             if not sheid:
                 continue
+            cur_row = await conn.fetchrow(
+                "SELECT teacher_mid FROM public.nnz_schedule WHERE sheid = $1;",
+                sheid,
+            )
+            if cur_row and cur_row["teacher_mid"]:
+                affected_teachers.update(int(t) for t in cur_row["teacher_mid"] if t)
             if op == "insert":
                 res = await conn.execute(
                     "DELETE FROM public.nnz_schedule WHERE sheid = $1;",
@@ -80,6 +88,9 @@ async def rollback_import_batch(
                     deleted_count += 1
             elif op == "update" and isinstance(entry.get("before"), dict):
                 b = entry["before"]
+                for t in b.get("teacher_mid") or []:
+                    if t:
+                        affected_teachers.add(int(t))
                 res = await conn.execute(
                     """
                     UPDATE public.nnz_schedule
@@ -113,6 +124,16 @@ async def rollback_import_batch(
             """,
             import_batch_id,
             (actor_username or "system")[:100],
+        )
+
+    if affected_teachers:
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=affected_teachers,
+            change_type="excel_rollback",
+            title="Откат импорта Excel",
+            message=f"Отменен пакет импорта расписания ({row['filename']})",
+            details={"import_batch_id": import_batch_id, "filename": row["filename"]},
         )
 
     return {

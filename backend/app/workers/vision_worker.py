@@ -17,6 +17,7 @@ import sys
 from ..core import database as db_mod
 from ..core.config import settings
 from ..repositories.kiosk import KioskRepository
+from ..services.audit_service import ensure_audit_table, log_audit_event
 from ..services.camera import camera_service
 from ..services.pg_event_bus import (
     CHANNEL_SETTINGS_SYNC,
@@ -69,9 +70,31 @@ async def run_vision_worker() -> None:
 
         asyncio.run_coroutine_threadsafe(_log(), loop)
 
+    def _camera_error_callback(event_type: str, detail: str) -> None:
+        async def _log_err():
+            try:
+                if db_mod.pool:
+                    async with db_mod.pool.acquire() as conn:
+                        await ensure_audit_table(conn)
+                        await log_audit_event(
+                            conn,
+                            actor_username="vision_worker",
+                            actor_role="system",
+                            action_type=event_type,
+                            entity_type="camera",
+                            entity_id=str(camera_service.camera_source),
+                            level="error",
+                            details={"message": detail, "camera_source": str(camera_service.camera_source)},
+                        )
+            except Exception as exc:
+                logger.debug("Ошибка записи сбоя камеры в аудит: %s", exc)
+
+        asyncio.run_coroutine_threadsafe(_log_err(), loop)
+
     camera_service.ws_manager.set_loop(loop)
     camera_service.set_event_publisher(_publish_vision_event)
     camera_service.set_log_callback(_db_log_callback)
+    camera_service.set_error_callback(_camera_error_callback)
 
     if db_mod.pool:
         async with db_mod.pool.acquire() as conn:
@@ -106,14 +129,28 @@ async def run_vision_worker() -> None:
     async def _on_settings_sync(payload: dict) -> None:
         if payload.get("event") == "SETTINGS_UPDATED" and isinstance(payload.get("settings"), dict):
             s = payload["settings"]
-            logger.info("Получен NOTIFY argus_settings_sync — обновляю параметры камеры.")
-            camera_service.start(
-                camera_source=str(s.get("camera_source", camera_service.camera_source)),
-                threshold=float(s.get("recognition_threshold", camera_service.recognition_threshold)),
-                idle_timeout=int(s.get("idle_timeout", camera_service.idle_timeout)),
-                is_active=bool(s.get("is_active", camera_service.is_active)),
-                flip_horizontal=bool(s.get("camera_mirror", camera_service.flip_horizontal)),
-            )
+            next_source = str(s.get("camera_source", camera_service.camera_source)).strip()
+            next_threshold = float(s.get("recognition_threshold", camera_service.recognition_threshold))
+            next_idle = int(s.get("idle_timeout", camera_service.idle_timeout))
+            next_active = bool(s.get("is_active", camera_service.is_active))
+            next_flip = bool(s.get("camera_mirror", s.get("camera_flip", camera_service.flip_horizontal)))
+
+            source_changed = next_source != str(camera_service.camera_source).strip()
+            active_changed = next_active != bool(camera_service.is_active)
+
+            if source_changed or active_changed:
+                logger.info("Получен NOTIFY argus_settings_sync — перезапуск видеозахвата (%s, active=%s).", next_source, next_active)
+                camera_service.start(
+                    camera_source=next_source,
+                    threshold=next_threshold,
+                    idle_timeout=next_idle,
+                    is_active=next_active,
+                    flip_horizontal=next_flip,
+                )
+            else:
+                camera_service.recognition_threshold = next_threshold
+                camera_service.idle_timeout = next_idle
+                camera_service.set_flip_horizontal(next_flip)
 
     listener = PgEventBusListener(
         on_biometrics_sync=_on_biometrics_sync,
@@ -121,11 +158,20 @@ async def run_vision_worker() -> None:
     )
     listener.start()
 
+    async def _shared_frame_publisher_loop() -> None:
+        while not stop_event.is_set():
+            try:
+                await asyncio.to_thread(camera_service.write_shared_frames)
+            except Exception as exc:
+                logger.debug("Shared frame publish error: %s", exc)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.065)
+            except asyncio.TimeoutError:
+                pass
+
     async def _heartbeat_loop() -> None:
         while not stop_event.is_set():
             try:
-                # Сохраняем актуальный кадр для раздачи по /video_feed и /snapshot из API-воркеров
-                camera_service.write_shared_frames()
                 if db_mod.pool:
                     async with db_mod.pool.acquire() as conn:
                         await conn.execute(
@@ -170,10 +216,12 @@ async def run_vision_worker() -> None:
             except asyncio.TimeoutError:
                 pass
 
+    frame_pub_task = asyncio.create_task(_shared_frame_publisher_loop())
     hb_task = asyncio.create_task(_heartbeat_loop())
     logger.info("Воркер видеоаналитики АРГУС запущен.")
     await stop_event.wait()
 
+    frame_pub_task.cancel()
     hb_task.cancel()
     await listener.stop()
     if journal_cam is not None:

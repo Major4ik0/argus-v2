@@ -136,6 +136,9 @@ class FaceRecognitionCamera:
         self._face_recognition_idle_broadcasted: bool = False
 
         self.log_callback: Optional[Callable[[int, float], Any]] = None
+        self.error_callback: Optional[Callable[[str, str], Any]] = None
+        self._last_shared_write_key: Optional[Tuple[Any, ...]] = None
+        self._last_shared_write_ts: float = 0.0
         self.load_known_faces()
 
     def _extract_face_embedding(self, image_path: str) -> Optional[np.ndarray]:
@@ -390,8 +393,19 @@ class FaceRecognitionCamera:
     def set_log_callback(self, cb: Callable[[int, float], Any]):
         self.log_callback = cb
 
+    def set_error_callback(self, cb: Optional[Callable[[str, str], Any]]):
+        self.error_callback = cb
+
     def set_event_publisher(self, cb: Optional[Callable[[dict], None]]):
         self.ws_manager.set_external_publisher(cb)
+
+    def _emit_camera_error(self, event_type: str, detail: str) -> None:
+        cb = self.error_callback
+        if cb:
+            try:
+                cb(event_type, detail)
+            except Exception as exc:
+                logger.debug("Ошибка error_callback (%s): %s", event_type, exc)
 
     def register_visit(self, teacher_id: int, confidence: float) -> bool:
         now = time.time()
@@ -498,11 +512,16 @@ class FaceRecognitionCamera:
                 source = int(source)
 
         if isinstance(source, str) and source.startswith(("rtsp://", "http://", "https://")):
+            cap = None
             try:
                 if "OPENCV_FFMPEG_CAPTURE_OPTIONS" not in os.environ:
-                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000"
+                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                        "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|rw_timeout;5000000"
+                    )
                 cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
                 if not cap or not cap.isOpened():
+                    if cap is not None:
+                        cap.release()
                     cap = cv2.VideoCapture(source)
                 if cap and cap.isOpened():
                     try:
@@ -510,9 +529,14 @@ class FaceRecognitionCamera:
                     except Exception:
                         pass
                     return cap
-                if cap:
+                if cap is not None:
                     cap.release()
             except Exception as e:
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
                 logger.warning(f"[Камера] Ошибка подключения к потоку {source}: {e}")
             return None
 
@@ -782,6 +806,7 @@ class FaceRecognitionCamera:
                             self._last_camera_error = f"Camera source '{source}' unavailable"
                             if not error_logged:
                                 logger.warning(f"[Камера] Источник '{source}' недоступен. Повторное подключение в фоне.")
+                                self._emit_camera_error("CAMERA_UNAVAILABLE", f"Источник камеры '{source}' недоступен")
                                 error_logged = True
                     stop_ev.wait(0.5)
                     continue
@@ -799,6 +824,7 @@ class FaceRecognitionCamera:
                             logger.warning(f"[Камера] Потерян сигнал источника '{source}', переподключение...")
                             self._camera_connected = False
                             self._last_camera_error = f"Signal lost ({source})"
+                            self._emit_camera_error("CAMERA_SIGNAL_LOST", f"Потерян видеосигнал от источника '{source}'")
                             with self.frame_lock:
                                 self.raw_frame = None
                                 self._raw_frame = None
@@ -1169,11 +1195,20 @@ class FaceRecognitionCamera:
             cooldown = max(0.22, min(0.50, infer_elapsed * 0.6))
             stop_ev.wait(cooldown)
 
-    def write_shared_frames(self) -> None:
-        jpeg_bytes, _, is_live = self.get_jpeg_frame_with_meta()
+    def write_shared_frames(self, force: bool = False) -> None:
         with self.frame_lock:
+            cur_seq = self._frame_seq
             raw = self.raw_frame.copy() if self.raw_frame is not None else None
+        with self.results_lock:
+            det_seq = self._det_seq
+        now = time.time()
+        key = (cur_seq, det_seq, self._camera_connected)
+        if not force and key == self._last_shared_write_key and (now - self._last_shared_write_ts) < 1.5:
+            return
+        jpeg_bytes, _, is_live = self.get_jpeg_frame_with_meta()
         write_shared_frames_to_disk(self.path_images, jpeg_bytes, is_live, raw)
+        self._last_shared_write_key = key
+        self._last_shared_write_ts = now
 
     def get_raw_snapshot(self) -> Optional[np.ndarray]:
         with self.frame_lock:

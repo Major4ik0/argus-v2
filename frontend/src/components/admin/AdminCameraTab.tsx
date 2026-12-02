@@ -379,12 +379,15 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                             alt={t.full_name}
                             className="w-full h-full object-cover"
                             onError={(e) => {
-                              ;(e.target as HTMLElement).style.display = 'none'
+                              e.currentTarget.style.display = 'none'
+                              const sibling = e.currentTarget.nextElementSibling as HTMLElement | null
+                              if (sibling) sibling.style.display = 'inline'
                             }}
                           />
-                        ) : (
-                          <span>{t.lastname.slice(0, 1)}</span>
-                        )}
+                        ) : null}
+                        <span className={t.photo_url || t.has_photo ? 'hidden' : ''}>
+                          {t.lastname.slice(0, 1)}
+                        </span>
                       </div>
                     </td>
 

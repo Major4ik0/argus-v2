@@ -80,11 +80,14 @@ class JournalFaceRecognitionCamera:
         self._last_viewer_time = time.time()
 
     def uses_shared_camera(self) -> bool:
+        vision_mode = os.environ.get("VISION_MODE", "embedded").strip().lower()
         argus_src = str(getattr(camera_service, "camera_source", "0")).strip()
         cur_src = str(self.video_source_raw).strip()
-        if cur_src.startswith(("rtsp://", "http://", "https://")):
-            return False
-        return cur_src == argus_src
+        if cur_src == argus_src:
+            return True
+        if vision_mode == "worker" and not cur_src.startswith(("rtsp://", "http://", "https://")) and cur_src in ("0", ""):
+            return True
+        return False
 
     def _get_vision(self):
         return getattr(camera_service, "vision", None)

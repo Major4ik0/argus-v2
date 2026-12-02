@@ -1,146 +1,232 @@
 # backend/app/services/ad_auth.py
 # -*- coding: utf-8 -*-
 import asyncio
-from ldap3 import Server, Connection, SIMPLE, NONE, SUBTREE
+import logging
+from typing import Optional, Tuple
+
+from ldap3 import Connection, NONE, SIMPLE, SUBTREE, Server
+from ldap3.utils.conv import escape_filter_chars
+
 from ..core.config import settings
 
+logger = logging.getLogger("argus.ldap")
 
-def _sync_authenticate_ad(username: str, password: str) -> bool:
-    """Проверка учетных данных в OpenLDAP и Active Directory."""
-    clean_user = username.strip()
-    clean_pass = password.strip()
+_LDAP_TIMEOUT = 4
+_COMMON_OPENLDAP_OUS = ("users", "people", "accounts", "staff", "employees", "members")
 
-    if not clean_user or not clean_pass:
-        return False
 
-    # 1. Резервный dev-режим (только в APP_ENV=dev)
-    allowed_dev_users = {
-        "admin",
-        "24-zhuravlev.a.d",
-        getattr(settings, "initial_admin", "admin").lower(),
-    }
-    if not getattr(settings, "is_prod", False) and getattr(settings, "dev_mode", False):
-        dev_pass = getattr(settings, "dev_password", "")
-        if dev_pass and clean_user.lower() in allowed_dev_users and clean_pass == dev_pass:
-            print(f"[AUTH DEV] Вход через DEV-пароль: {clean_user}")
-            return True
+def _extract_short_username(login: str) -> str:
+    clean = (login or "").strip()
+    if "\\" in clean:
+        clean = clean.rsplit("\\", 1)[1].strip()
+    if "@" in clean:
+        clean = clean.split("@", 1)[0].strip()
+    return clean
 
-    server_ip = settings.ad_server
-    domain = settings.ad_domain
-    dc_suffix = ",".join([f"dc={part}" for part in domain.split(".")])
 
-    # 2. Если передан полный DN
-    if clean_user.startswith("cn=") or clean_user.startswith("uid="):
-        try:
-            server = Server(server_ip, port=389, get_info=NONE, connect_timeout=4)
-            conn = Connection(server, user=clean_user, password=clean_pass, authentication=SIMPLE, auto_bind=False)
-            if conn.bind():
-                conn.unbind()
-                print(f"[AUTH LDAP] Успешная авторизация по прямому DN: {clean_user}")
-                return True
-        except Exception as err:
-            print(f"[AUTH LDAP] Ошибка прямого DN {clean_user}: {err}")
-            return False
-
-    # 3. Попытка поиска точного DN пользователя через LDAP Search
-    # Многие OpenLDAP / Active Directory серверы разрешают анонимный поиск или поиск под админом
+def _extract_display_name(conn: Connection, base_dn: str, short_user: str) -> Optional[str]:
+    """Считывает displayName/cn/sn авторизованного пользователя без chasing referrals."""
     try:
-        server = Server(server_ip, port=389, get_info=NONE, connect_timeout=4)
+        escaped = escape_filter_chars(short_user)
+        search_filter = f"(|(sAMAccountName={escaped})(uid={escaped})(cn={escaped}))"
+        ok = conn.search(
+            search_base=base_dn,
+            search_filter=search_filter,
+            search_scope=SUBTREE,
+            attributes=["displayName", "cn", "gecos"],
+            size_limit=1,
+        )
+        if ok and conn.entries:
+            entry = conn.entries[0]
+            for attr in ("displayName", "cn", "gecos"):
+                val = getattr(entry, attr, None)
+                if val is not None and getattr(val, "value", None):
+                    text = str(val.value).strip()
+                    if text and text.lower() != short_user.lower():
+                        return text
+    except Exception as exc:
+        logger.debug("[AUTH LDAP] Не удалось прочитать профиль пользователя %s: %s", short_user, exc)
+    return None
 
-        # 3.1. Анонимный поиск
-        try:
-            anon_conn = Connection(server, authentication=SIMPLE, auto_bind=False)
-            if anon_conn.bind():
-                search_filter = f"(|(uid={clean_user})(cn={clean_user})(mail={clean_user}))"
-                anon_conn.search(search_base=dc_suffix, search_filter=search_filter, search_scope=SUBTREE, attributes=["cn", "uid"])
-                if anon_conn.entries:
-                    target_dn = str(anon_conn.entries[0].entry_dn)
-                    anon_conn.unbind()
-                    user_conn = Connection(server, user=target_dn, password=clean_pass, authentication=SIMPLE, auto_bind=False)
-                    if user_conn.bind():
-                        user_conn.unbind()
-                        print(f"[AUTH LDAP] Успешная авторизация через анонимный поиск DN: {target_dn}")
-                        return True
-                else:
-                    anon_conn.unbind()
-        except Exception:
-            pass
 
-        # 3.2. Поиск под служебным админом (если доступен dev_password)
-        admin_pass = getattr(settings, "dev_password", "12345678")
-        admin_dn = f"cn=admin,{dc_suffix}"
-        try:
-            admin_conn = Connection(server, user=admin_dn, password=admin_pass, authentication=SIMPLE, auto_bind=False)
-            if admin_conn.bind():
-                search_filter = f"(|(uid={clean_user})(cn={clean_user})(mail={clean_user}))"
-                admin_conn.search(search_base=dc_suffix, search_filter=search_filter, search_scope=SUBTREE, attributes=["cn", "uid"])
-                if admin_conn.entries:
-                    target_dn = str(admin_conn.entries[0].entry_dn)
-                    admin_conn.unbind()
-                    user_conn = Connection(server, user=target_dn, password=clean_pass, authentication=SIMPLE, auto_bind=False)
-                    if user_conn.bind():
-                        user_conn.unbind()
-                        print(f"[AUTH LDAP] Успешная авторизация через админ-поиск DN: {target_dn}")
-                        return True
-                else:
-                    admin_conn.unbind()
-        except Exception:
-            pass
-
-        # 4. Формируем расширенный список candidate DN для прямого bind (OpenLDAP и Active Directory)
-        principals_to_try = []
-        short_user = clean_user
-        if "\\" in short_user:
-            short_user = short_user.rsplit("\\", 1)[1].strip()
-        if "@" in short_user:
-            short_user = short_user.split("@", 1)[0].strip()
-
-        if short_user.lower() == "admin":
-            principals_to_try.append(f"cn=admin,{dc_suffix}")
-
-        # Прямой корень OpenLDAP (например, cn=24-zhuravlev.a.d,dc=academy,dc=org)
-        principals_to_try.append(f"cn={short_user},{dc_suffix}")
-        principals_to_try.append(f"uid={short_user},{dc_suffix}")
-
-        # Стандартные организационные подразделения OpenLDAP (ou=users, ou=people, ou=accounts, ou=staff)
-        common_ous = ["users", "people", "accounts", "staff", "employees", "members"]
-        for ou in common_ous:
-            principals_to_try.append(f"uid={short_user},ou={ou},{dc_suffix}")
-            principals_to_try.append(f"cn={short_user},ou={ou},{dc_suffix}")
-
-        # Windows Active Directory (UPN и Down-level logon)
-        if "@" in clean_user or "\\" in clean_user:
-            principals_to_try.append(clean_user)
-        else:
-            principals_to_try.append(f"{clean_user}@{domain}")
-            domain_netbios = domain.split(".")[0].upper()
-            principals_to_try.append(f"{domain_netbios}\\{clean_user}")
-
-        for principal in principals_to_try:
+def _try_bind(server: Server, principal: str, password: str) -> Tuple[Optional[Connection], int, str]:
+    """
+    Выполняет одиночную попытку SIMPLE bind к LDAP/AD без auto_referrals.
+    Возвращает (Connection|None, ldap_result_code, message).
+    """
+    conn = None
+    try:
+        conn = Connection(
+            server,
+            user=principal,
+            password=password,
+            authentication=SIMPLE,
+            auto_bind=False,
+            auto_referrals=False,
+            receive_timeout=_LDAP_TIMEOUT,
+        )
+        if conn.bind():
+            return conn, 0, ""
+        res = conn.result or {}
+        code = int(res.get("result", -1) or -1)
+        msg = str(res.get("message", "") or res.get("description", "") or "")
+        conn.unbind()
+        return None, code, msg
+    except Exception as exc:
+        if conn is not None:
             try:
-                conn = Connection(
-                    server,
-                    user=principal,
-                    password=clean_pass,
-                    authentication=SIMPLE,
-                    auto_bind=False
+                conn.unbind()
+            except Exception:
+                pass
+        return None, -1, str(exc)
+
+
+def _is_ad_hard_rejection(code: int, message: str) -> bool:
+    """
+    Определяет жесткий отказ Active Directory по неверному паролю/блокировке,
+    чтобы не плодить лишние bind-попытки и не блокировать учетную запись в домене.
+    """
+    if code != 49:
+        return False
+    msg_lower = (message or "").lower()
+    # Windows AD возвращает коды: 52e (неверный пароль), 775 (блокировка), 532/533/701 (истек/отключен)
+    return any(marker in msg_lower for marker in ("data 775", "data 533", "data 532", "data 701", "data 52e"))
+
+
+def _sync_authenticate_ad_with_profile(username: str, password: str) -> Tuple[bool, Optional[str]]:
+    clean_user = (username or "").strip()
+    if not clean_user or password is None or password == "":
+        return False, None
+
+    server_ip = (getattr(settings, "ad_server", "") or "").strip()
+    domain = (getattr(settings, "ad_domain", "") or "").strip()
+    if not server_ip or not domain:
+        logger.error("[AUTH LDAP] Не заданы AD_SERVER (%r) или AD_DOMAIN (%r)", server_ip, domain)
+        return False, None
+
+    dc_suffix = ",".join(f"dc={part.strip()}" for part in domain.split(".") if part.strip())
+    short_user = _extract_short_username(clean_user)
+    escaped_user = escape_filter_chars(short_user)
+
+    try:
+        # Обязательно get_info=NONE для стабильной работы с OpenLDAP и Windows AD в закрытом контуре
+        server = Server(server_ip, port=389, get_info=NONE, connect_timeout=_LDAP_TIMEOUT)
+
+        # 1. Если передан явный DN
+        lower_user = clean_user.lower()
+        if lower_user.startswith(("cn=", "uid=")):
+            conn, code, msg = _try_bind(server, clean_user, password)
+            if conn is not None:
+                display = _extract_display_name(conn, dc_suffix, short_user)
+                conn.unbind()
+                logger.info("[AUTH LDAP] Успешная авторизация по прямому DN: %s", clean_user)
+                return True, display
+            logger.warning("[AUTH LDAP] Ошибка входа по прямому DN %s (code=%s)", clean_user, code)
+            return False, None
+
+        # 2. Анонимный поиск точного DN (если разрешен сервером, без расхода попыток пароля)
+        try:
+            anon_conn = Connection(
+                server,
+                authentication=SIMPLE,
+                auto_bind=False,
+                auto_referrals=False,
+                receive_timeout=_LDAP_TIMEOUT,
+            )
+            if anon_conn.bind():
+                search_filter = f"(|(uid={escaped_user})(cn={escaped_user})(sAMAccountName={escaped_user})(mail={escaped_user}))"
+                ok = anon_conn.search(
+                    search_base=dc_suffix,
+                    search_filter=search_filter,
+                    search_scope=SUBTREE,
+                    attributes=["cn", "uid", "displayName"],
+                    size_limit=1,
                 )
-                bound = conn.bind()
-                if bound:
-                    conn.unbind()
-                    print(f"[AUTH LDAP] Успешная авторизация: {principal}")
-                    return True
-            except Exception as conn_err:
-                continue
+                if ok and anon_conn.entries:
+                    target_dn = str(anon_conn.entries[0].entry_dn)
+                    entry_disp = getattr(anon_conn.entries[0], "displayName", None)
+                    entry_cn = getattr(anon_conn.entries[0], "cn", None)
+                    anon_display = (
+                        str(entry_disp.value).strip()
+                        if entry_disp is not None and getattr(entry_disp, "value", None)
+                        else (str(entry_cn.value).strip() if entry_cn is not None and getattr(entry_cn, "value", None) else None)
+                    )
+                    anon_conn.unbind()
 
-        print(f"[AUTH LDAP] Доступ запрещен для пользователя: {clean_user}")
-        return False
+                    user_conn, code, _ = _try_bind(server, target_dn, password)
+                    if user_conn is not None:
+                        display = _extract_display_name(user_conn, dc_suffix, short_user) or anon_display
+                        user_conn.unbind()
+                        logger.info("[AUTH LDAP] Успешная авторизация через найденный DN: %s", target_dn)
+                        return True, display
+                    logger.warning("[AUTH LDAP] Неверный пароль для найденного DN %s (code=%s)", target_dn, code)
+                    return False, None
+                anon_conn.unbind()
+        except Exception as exc:
+            logger.debug("[AUTH LDAP] Анонимный поиск пропущен (%s): %s", server_ip, exc)
 
-    except Exception as e:
-        print(f"[AUTH LDAP] Ошибка сетевого соединения с {server_ip}: {e}")
-        return False
+        # 3. Если пользователь явно указал UPN (user@domain) или Down-level (DOMAIN\user)
+        if "@" in clean_user or "\\" in clean_user:
+            conn, code, msg = _try_bind(server, clean_user, password)
+            if conn is not None:
+                display = _extract_display_name(conn, dc_suffix, short_user)
+                conn.unbind()
+                logger.info("[AUTH LDAP] Успешная авторизация по принципалу: %s", clean_user)
+                return True, display
+            if _is_ad_hard_rejection(code, msg):
+                logger.warning("[AUTH LDAP] Отказ AD для %s (code=%s, %s)", clean_user, code, msg)
+                return False, None
+
+        # 4. Windows Active Directory: сначала UPN <login>@<domain>, затем NETBIOS\<login>
+        ad_principals = [f"{short_user}@{domain}"]
+        netbios_domain = domain.split(".")[0].strip().upper()
+        if netbios_domain:
+            ad_principals.append(f"{netbios_domain}\\{short_user}")
+
+        for principal in ad_principals:
+            conn, code, msg = _try_bind(server, principal, password)
+            if conn is not None:
+                display = _extract_display_name(conn, dc_suffix, short_user)
+                conn.unbind()
+                logger.info("[AUTH LDAP] Успешная авторизация AD: %s", principal)
+                return True, display
+            # Код 34 (invalidDNSyntax) характерен для OpenLDAP при передаче user@domain / DOMAIN\user
+            if code == 34:
+                break
+            if _is_ad_hard_rejection(code, msg):
+                logger.warning("[AUTH LDAP] Отказ AD для %s (%s): %s", principal, code, msg)
+                return False, None
+
+        # 5. OpenLDAP DNs: прямой корень и стандартные организационные подразделения
+        openldap_principals = [
+            f"cn={short_user},{dc_suffix}",
+            f"uid={short_user},{dc_suffix}",
+        ]
+        for ou in _COMMON_OPENLDAP_OUS:
+            openldap_principals.append(f"uid={short_user},ou={ou},{dc_suffix}")
+            openldap_principals.append(f"cn={short_user},ou={ou},{dc_suffix}")
+
+        for principal in openldap_principals:
+            conn, code, msg = _try_bind(server, principal, password)
+            if conn is not None:
+                display = _extract_display_name(conn, dc_suffix, short_user)
+                conn.unbind()
+                logger.info("[AUTH LDAP] Успешная авторизация OpenLDAP: %s", principal)
+                return True, display
+
+        logger.warning("[AUTH LDAP] Авторизация отклонена для %s (сервер=%s, домен=%s)", clean_user, server_ip, domain)
+        return False, None
+    except Exception as exc:
+        logger.error("[AUTH LDAP] Сетевая ошибка соединения с %s: %s", server_ip, exc)
+        return False, None
+
+
+async def authenticate_ad_with_profile(username: str, password: str) -> Tuple[bool, Optional[str]]:
+    """Асинхронная проверка учетных данных через ldap3 с возвратом (success, display_name)."""
+    return await asyncio.to_thread(_sync_authenticate_ad_with_profile, username, password)
 
 
 async def authenticate_ad(username: str, password: str) -> bool:
-    """Асинхронный вызов без блокировки основного потока FastAPI."""
-    return await asyncio.to_thread(_sync_authenticate_ad, username, password)
+    """Асинхронный вызов проверки учетных данных строго через ldap3."""
+    ok, _ = await asyncio.to_thread(_sync_authenticate_ad_with_profile, username, password)
+    return ok

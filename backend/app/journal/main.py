@@ -55,7 +55,7 @@ templates = Jinja2Templates(directory=TEMPLATES_DIR)
 def _load_config() -> dict:
     default_config = {
         "video_source": "0",
-        "initial_admin": getattr(settings, "initial_admin", "24-zhuravlev.a.d"),
+        "initial_admin": "24-zhuravlev.a.d",
     }
     if os.path.exists(CONFIG_PATH):
         try:

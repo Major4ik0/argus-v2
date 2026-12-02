@@ -107,6 +107,12 @@ class SettingsService:
                         settings[k] = int(v)
                     except (ValueError, TypeError):
                         pass
+                elif k == "active_schedule_variant_id":
+                    try:
+                        iv = int(str(v).strip())
+                        settings[k] = iv if iv > 0 else None
+                    except (ValueError, TypeError):
+                        settings[k] = None
                 elif k in ("camera_similarity_threshold", "recognition_threshold", "similarity_threshold"):
                     try:
                         settings[k] = float(v)
@@ -187,7 +193,11 @@ class SettingsService:
 
             if active_conn:
                 for k, v in new_settings.items():
-                    if v is not None:
+                    if k == "active_schedule_variant_id" and (v is None or str(v).strip() in ("", "0", "none", "null")):
+                        await active_conn.execute(
+                            "DELETE FROM public.kiosk_settings WHERE key = 'active_schedule_variant_id';"
+                        )
+                    elif v is not None:
                         val_str = str(v).lower() if isinstance(v, bool) else str(v)
                         sql = """
                             INSERT INTO public.kiosk_settings (key, value)
@@ -206,13 +216,15 @@ class SettingsService:
 
         # Обновляем локальный кэш
         for k, v in new_settings.items():
-            if v is not None:
+            if k == "active_schedule_variant_id" and (v is None or str(v).strip() in ("", "0", "none", "null")):
+                self._cached_config["active_schedule_variant_id"] = None
+            elif v is not None:
                 self._cached_config[k] = v
 
         current_config = await self.get_config(conn=conn)
 
         # Реакция на изменение камеры / распознавания (в embedded-режиме перезапускаем локально, в worker-режиме через NOTIFY)
-        vision_mode = os.environ.get("VISION_MODE", "worker").strip().lower()
+        vision_mode = os.environ.get("VISION_MODE", "embedded").strip().lower()
         if vision_mode == "embedded":
             try:
                 cam_source_changed = str(old_settings.get("camera_source")) != str(current_config.get("camera_source"))
@@ -253,6 +265,7 @@ class SettingsService:
                     "night_mode_enabled": current_config.get("night_mode_enabled", False),
                     "night_mode_start": current_config.get("night_mode_start", "21:00"),
                     "night_mode_end": current_config.get("night_mode_end", "07:30"),
+                    "active_schedule_variant_id": current_config.get("active_schedule_variant_id"),
                     # Алиасы
                     "recognition_threshold": current_config.get("camera_similarity_threshold", 0.45),
                     "similarity_threshold": current_config.get("camera_similarity_threshold", 0.45),

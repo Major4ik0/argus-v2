@@ -9,6 +9,8 @@ export type AdminTabKey =
   | 'monitoring'
   | 'security'
 
+export type UserRoleType = 'root' | 'admin' | 'laborant' | 'user'
+
 export interface AdminPermissions {
   can_view_admin: boolean
   can_edit_schedule: boolean
@@ -16,20 +18,29 @@ export interface AdminPermissions {
   can_manage_theming: boolean
   can_view_kafedra: boolean
   can_view_journal: boolean
+  tab_screen: boolean
+  tab_camera: boolean
+  tab_schedule: boolean
+  tab_tables: boolean
+  tab_sync: boolean
+  tab_monitoring: boolean
+  tab_logs: boolean
+  tab_audit: boolean
+  tab_security: boolean
 }
 
 export interface AdminUserItem {
   id?: number
   username: string
   full_name?: string
-  role?: 'owner' | 'admin' | 'editor' | 'viewer' | string
+  role?: UserRoleType | string
   is_active?: boolean
-  has_password?: boolean
   added_by: string
   created_at: string
   updated_at?: string
   is_superadmin: boolean
   permissions: AdminPermissions
+  custom_permissions?: AdminPermissions
 }
 
 export interface LogEntry {

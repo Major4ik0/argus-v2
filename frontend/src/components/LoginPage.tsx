@@ -7,7 +7,9 @@ interface LoginPageProps {
     role: 'user' | 'admin',
     isSuper?: boolean,
     username?: string,
-    permissions?: any
+    permissions?: any,
+    exactRole?: string,
+    missedErrors?: any[]
   ) => void
 }
 
@@ -57,10 +59,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
     const formData = new FormData(e.currentTarget)
     const submittedLogin = ((formData.get('login') as string) || login).trim()
-    const submittedPassword = ((formData.get('password') as string) || password).trim()
+    const submittedPassword = (formData.get('password') as string) || password
 
     if (!submittedLogin || !submittedPassword) {
-      setError('Заполните логин и пароль')
+      setError('Заполните доменный логин и пароль')
       return
     }
 
@@ -82,7 +84,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           res.data.is_admin ? 'admin' : 'user',
           Boolean(res.data.is_superadmin),
           res.data.username || submittedLogin,
-          res.data.permissions
+          res.data.permissions,
+          res.data.role,
+          Array.isArray(res.data.missed_errors) ? res.data.missed_errors : []
         )
       } else {
         setError('Неверный логин или пароль')

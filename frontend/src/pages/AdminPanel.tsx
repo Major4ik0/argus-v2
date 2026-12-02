@@ -71,7 +71,7 @@ import type {
 } from '../api'
 
 import { useKioskSocket } from '../context/WebSocketContext'
-import type { AdminPermissions, AdminTabKey, AdminUserItem, LogEntry } from '../components/admin/types'
+import type { AdminPermissions, AdminTabKey, AdminUserItem, LogEntry, UserRoleType } from '../components/admin/types'
 
 const AdminScreenTab = lazy(() => import('../components/admin/AdminScreenTab'))
 const AdminCameraTab = lazy(() => import('../components/admin/AdminCameraTab'))
@@ -87,14 +87,93 @@ interface AdminPanelProps {
   onClose?: () => void
   isModal?: boolean
   currentUser?: string
+  currentUserRole?: string
+  userPermissions?: AdminPermissions | null
+  initialTab?: AdminTabKey
+}
+
+const DEFAULT_NEW_USER_PERMS: AdminPermissions = {
+  can_view_admin: false,
+  can_edit_schedule: false,
+  can_manage_kiosk: false,
+  can_manage_theming: false,
+  can_view_kafedra: false,
+  can_view_journal: false,
+  tab_screen: false,
+  tab_camera: false,
+  tab_schedule: false,
+  tab_tables: false,
+  tab_sync: false,
+  tab_monitoring: false,
+  tab_logs: false,
+  tab_audit: false,
+  tab_security: false,
+}
+
+const ROLE_PRESETS: Record<UserRoleType, AdminPermissions> = {
+  root: {
+    can_view_admin: true,
+    can_edit_schedule: true,
+    can_manage_kiosk: true,
+    can_manage_theming: true,
+    can_view_kafedra: true,
+    can_view_journal: true,
+    tab_screen: true,
+    tab_camera: true,
+    tab_schedule: true,
+    tab_tables: true,
+    tab_sync: true,
+    tab_monitoring: true,
+    tab_logs: true,
+    tab_audit: true,
+    tab_security: true,
+  },
+  admin: {
+    can_view_admin: true,
+    can_edit_schedule: true,
+    can_manage_kiosk: true,
+    can_manage_theming: true,
+    can_view_kafedra: true,
+    can_view_journal: true,
+    tab_screen: true,
+    tab_camera: true,
+    tab_schedule: true,
+    tab_tables: true,
+    tab_sync: true,
+    tab_monitoring: true,
+    tab_logs: true,
+    tab_audit: true,
+    tab_security: true,
+  },
+  laborant: {
+    can_view_admin: false,
+    can_edit_schedule: true,
+    can_manage_kiosk: false,
+    can_manage_theming: false,
+    can_view_kafedra: true,
+    can_view_journal: true,
+    tab_screen: false,
+    tab_camera: false,
+    tab_schedule: false,
+    tab_tables: false,
+    tab_sync: false,
+    tab_monitoring: false,
+    tab_logs: false,
+    tab_audit: false,
+    tab_security: false,
+  },
+  user: { ...DEFAULT_NEW_USER_PERMS },
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   onClose,
   isModal = false,
-  currentUser = 'admin',
+  currentUser: _currentUser = '',
+  currentUserRole = 'user',
+  userPermissions = null,
+  initialTab,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTabKey>('screen')
+  const [activeTab, setActiveTab] = useState<AdminTabKey>(initialTab || 'screen')
 
   // Глобальная унифицированная конфигурация
   const [config, setConfig] = useState<UnifiedKioskConfig>({
@@ -212,6 +291,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [auditDateTo, setAuditDateTo] = useState('')
   const [auditUsername, setAuditUsername] = useState('')
   const [auditActionType, setAuditActionType] = useState('')
+  const [auditLevel, setAuditLevel] = useState('')
   const [auditActionTypes, setAuditActionTypes] = useState<string[]>([])
 
   // =========================================================================
@@ -261,27 +341,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [securityConfig, setSecurityConfig] = useState({
     ad_server: '127.0.0.1',
     ad_domain: 'academy.org',
-    initial_admin: 'admin',
-    dev_mode: true,
-    dev_password: '',
   })
   const [savingSecurity, setSavingSecurity] = useState(false)
   const [securityNotice, setSecurityNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
   const [adminsList, setAdminsList] = useState<AdminUserItem[]>([])
   const [newAdminLogin, setNewAdminLogin] = useState('')
   const [newAdminFullName, setNewAdminFullName] = useState('')
-  const [newAdminRole, setNewAdminRole] = useState<'owner' | 'admin' | 'editor' | 'viewer'>('admin')
-  const [newAdminPassword, setNewAdminPassword] = useState('')
-  const [passwordEditUser, setPasswordEditUser] = useState<string | null>(null)
-  const [passwordEditValue, setPasswordEditValue] = useState('')
-  const [newAdminPerms, setNewAdminPerms] = useState<AdminPermissions>({
-    can_view_admin: true,
-    can_edit_schedule: true,
-    can_manage_kiosk: true,
-    can_manage_theming: true,
-    can_view_kafedra: true,
-    can_view_journal: true,
-  })
+  const [newAdminRole, setNewAdminRole] = useState<UserRoleType>('user')
+  const [newAdminPerms, setNewAdminPerms] = useState<AdminPermissions>(ROLE_PRESETS.user)
+  const handleRolePresetChange = (nextRole: UserRoleType) => {
+    setNewAdminRole(nextRole)
+    setNewAdminPerms(ROLE_PRESETS[nextRole] || ROLE_PRESETS.user)
+  }
   const [dbConfig, setDbConfig] = useState({
     host: 'localhost',
     port: 5432,
@@ -293,6 +364,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingDb, setSavingDb] = useState(false)
   const [dbNotice, setDbNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
 
+  const effectiveRole = (currentUserRole || 'user').toLowerCase()
+  const isRootUser = effectiveRole === 'root'
+
+  const sidebarGroups = useMemo(() => {
+    const canShow = (tabKey: keyof AdminPermissions, legacyKey?: keyof AdminPermissions): boolean => {
+      if (isRootUser) return true
+      if (!userPermissions) return effectiveRole === 'admin'
+      if (tabKey in userPermissions) return Boolean(userPermissions[tabKey])
+      if (legacyKey && legacyKey in userPermissions) return Boolean(userPermissions[legacyKey])
+      return effectiveRole === 'admin'
+    }
+
+    const groups: Array<{
+      title: string
+      items: Array<{ key: AdminTabKey; label: string; icon: React.ComponentType<{ className?: string }>; visible: boolean }>
+    }> = [
+      {
+        title: 'Табло и биометрия',
+        items: [
+          { key: 'screen', label: 'Информационное табло', icon: Monitor, visible: canShow('tab_screen', 'can_manage_theming') },
+          { key: 'camera', label: 'Камера и биометрия', icon: Camera, visible: canShow('tab_camera', 'can_manage_kiosk') },
+        ],
+      },
+      {
+        title: 'Расписание и данные',
+        items: [
+          { key: 'schedule', label: 'Расписание и структура', icon: Calendar, visible: canShow('tab_schedule', 'can_edit_schedule') },
+          { key: 'tables', label: 'Таблицы данных', icon: TableIcon, visible: canShow('tab_tables', 'can_view_admin') },
+          { key: 'sync', label: 'Импорт из внешней БД', icon: GitPullRequest, visible: canShow('tab_sync', 'can_view_admin') },
+        ],
+      },
+      {
+        title: 'Система и диагностика',
+        items: [
+          { key: 'monitoring', label: 'Мониторинг служб', icon: Activity, visible: canShow('tab_monitoring', 'can_view_admin') },
+          { key: 'logs', label: 'Системные логи', icon: Terminal, visible: canShow('tab_logs', 'can_view_admin') },
+          { key: 'audit', label: 'Журнал аудита', icon: ClipboardList, visible: canShow('tab_audit', 'can_view_admin') },
+        ],
+      },
+      {
+        title: 'Администрирование',
+        items: [
+          { key: 'security', label: 'Пользователи и доступ', icon: Shield, visible: canShow('tab_security', 'can_view_admin') },
+        ],
+      },
+    ]
+
+    return groups
+      .map((g) => ({ ...g, items: g.items.filter((it) => it.visible) }))
+      .filter((g) => g.items.length > 0)
+  }, [isRootUser, effectiveRole, userPermissions])
+
+  const allowedTabKeys = useMemo(
+    () => sidebarGroups.flatMap((g) => g.items.map((it) => it.key)),
+    [sidebarGroups]
+  )
+
+  useEffect(() => {
+    if (initialTab && allowedTabKeys.includes(initialTab)) {
+      setActiveTab(initialTab)
+    } else if (allowedTabKeys.length > 0 && !allowedTabKeys.includes(activeTab)) {
+      setActiveTab(allowedTabKeys[0])
+    }
+  }, [initialTab, allowedTabKeys])
+
   // Первоначальная загрузка
   useEffect(() => {
     loadAllConfig()
@@ -303,7 +439,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     loadSecurityData()
     loadDbTablesList()
     loadSourceConfig()
-  }, [])
+  }, [effectiveRole])
 
   // Автоскролл терминала логов
   useEffect(() => {
@@ -343,6 +479,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         date_to: auditDateTo || undefined,
         username: auditUsername || undefined,
         action_type: auditActionType || undefined,
+        level: auditLevel || undefined,
         page: targetPage,
         limit: 40,
       })
@@ -538,28 +675,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadSecurityData = async () => {
     try {
-      const [secRes, adminsRes, dbRes] = await Promise.all([
-        fetchSecurityConfig(),
-        axios.get('/api/v1/admin/users'),
-        axios.get('/api/v1/admin/database/config'),
-      ])
-      if (secRes) {
-        setSecurityConfig({
-          ...secRes,
-          dev_password: secRes.dev_password || '',
-        })
+      const usersRes = await axios.get('/api/v1/admin/users').catch(() => null)
+      if (usersRes?.data) {
+        setAdminsList(usersRes.data)
       }
-      if (adminsRes?.data) {
-        setAdminsList(adminsRes.data)
-      }
-      if (dbRes?.data) {
-        setDbConfig({
-          host: dbRes.data.host || 'localhost',
-          port: dbRes.data.port || 5432,
-          db_name: dbRes.data.db_name || 'organaizer12',
-          user: dbRes.data.user || 'postgres',
-          password: '',
-        })
+      if (isRootUser) {
+        const [secRes, dbRes] = await Promise.all([
+          fetchSecurityConfig().catch(() => null),
+          axios.get('/api/v1/admin/database/config').catch(() => null),
+        ])
+        if (secRes) {
+          setSecurityConfig({
+            ad_server: secRes.ad_server || '127.0.0.1',
+            ad_domain: secRes.ad_domain || 'academy.org',
+          })
+        }
+        if (dbRes?.data) {
+          setDbConfig({
+            host: dbRes.data.host || 'localhost',
+            port: dbRes.data.port || 5432,
+            db_name: dbRes.data.db_name || 'organaizer12',
+            user: dbRes.data.user || 'postgres',
+            password: '',
+          })
+        }
       }
     } catch (err) {
       console.error('Ошибка параметров безопасности:', err)
@@ -1133,7 +1272,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }
 
   // Добавление пользователя (в PostgreSQL public.argus_users)
-  const handleAddAdmin = async (e: React.FormEvent) => {
+  const handleAddAdmin = async (e: React.FormEvent, rootCode?: string) => {
     e.preventDefault()
     if (!newAdminLogin.trim()) return
     try {
@@ -1141,19 +1280,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         username: newAdminLogin.trim(),
         full_name: newAdminFullName.trim() || undefined,
         role: newAdminRole,
-        password: newAdminPassword.trim() || undefined,
         is_active: true,
-        current_user: currentUser,
+        custom_permissions: newAdminPerms,
         permissions: newAdminPerms,
+        root_code: rootCode || undefined,
       })
       setNewAdminLogin('')
       setNewAdminFullName('')
-      setNewAdminPassword('')
-      setNewAdminRole('admin')
+      handleRolePresetChange('user')
       const usersRes = await axios.get('/api/v1/admin/users')
       if (usersRes.data) setAdminsList(usersRes.data)
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка добавления пользователя')
+      throw err
     }
   }
 
@@ -1169,7 +1308,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     try {
       await axios.put(`/api/v1/admin/users/${targetUser}/permissions`, {
-        current_user: currentUser,
+        custom_permissions: updated,
         permissions: updated,
       })
       const usersRes = await axios.get('/api/v1/admin/users')
@@ -1180,16 +1319,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }
 
   // Смена роли пользователя
-  const handleChangeUserRole = async (targetUser: string, role: string) => {
+  const handleChangeUserRole = async (targetUser: string, role: string, rootCode?: string) => {
+    const preset = ROLE_PRESETS[role as UserRoleType]
     try {
       await axios.put(`/api/v1/admin/users/${targetUser}`, {
-        current_user: currentUser,
         role,
+        ...(preset ? { custom_permissions: preset, permissions: preset } : {}),
+        ...(rootCode ? { root_code: rootCode } : {}),
       })
       const usersRes = await axios.get('/api/v1/admin/users')
       if (usersRes.data) setAdminsList(usersRes.data)
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка смены роли')
+      throw err
     }
   }
 
@@ -1197,7 +1339,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleToggleUserActive = async (targetUser: string, isActive: boolean) => {
     try {
       await axios.put(`/api/v1/admin/users/${targetUser}`, {
-        current_user: currentUser,
         is_active: isActive,
       })
       const usersRes = await axios.get('/api/v1/admin/users')
@@ -1207,28 +1348,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
-  // Установка / смена локального пароля
-  const handleUpdateUserPassword = async (targetUser: string) => {
-    if (!passwordEditValue.trim()) return
-    try {
-      await axios.put(`/api/v1/admin/users/${targetUser}/password`, {
-        current_user: currentUser,
-        password: passwordEditValue.trim(),
-      })
-      setPasswordEditUser(null)
-      setPasswordEditValue('')
-      const usersRes = await axios.get('/api/v1/admin/users')
-      if (usersRes.data) setAdminsList(usersRes.data)
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка смены пароля')
-    }
-  }
-
-  // Удаление администратора
+  // Удаление пользователя
   const handleDeleteAdmin = async (username: string) => {
     if (!window.confirm(`Удалить пользователя ${username} из базы данных?`)) return
     try {
-      await axios.delete(`/api/v1/admin/users/${username}?current_user=${currentUser}`)
+      await axios.delete(`/api/v1/admin/users/${username}`)
       const usersRes = await axios.get('/api/v1/admin/users')
       if (usersRes.data) setAdminsList(usersRes.data)
     } catch (err: any) {
@@ -1388,117 +1512,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* ================= ВКЛАДКИ НАВИГАЦИИ (7 ТАБОВ) ================= */}
-        <div className="bg-white border-b border-slate-200 px-6 flex items-center gap-1 shrink-0 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('screen')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'screen'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Monitor className="w-4 h-4" />
-            <span>Информационное табло</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('camera')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'camera'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Camera className="w-4 h-4" />
-            <span>Видеопоток и биометрия</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('schedule')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'schedule'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Calendar className="w-4 h-4" />
-            <span>Расписание и структура</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('tables')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'tables'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <TableIcon className="w-4 h-4" />
-            <span>Таблицы данных</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('sync')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'sync'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <GitPullRequest className="w-4 h-4" />
-            <span>Импорт из внешней БД</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('logs')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'logs'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Terminal className="w-4 h-4" />
-            <span>Системный монитор и логи</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('audit')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'audit'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ClipboardList className="w-4 h-4" />
-            <span>Журнал аудита</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('monitoring')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'monitoring'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Activity className="w-4 h-4" />
-            <span>Мониторинг</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('security')}
-            className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-              activeTab === 'security'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Shield className="w-4 h-4" />
-            <span>Безопасность и аккаунты</span>
-          </button>
-        </div>
-
         {/* Уведомление о сохранении параметров */}
         {configNotice && (
           <div
@@ -1517,16 +1530,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* ================= СОДЕРЖИМОЕ ВКЛАДОК ================= */}
-        <div className="flex-1 overflow-y-auto p-6 bg-slate-100">
-          <Suspense
-            fallback={
-              <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
-                <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-                <span>Загрузка модуля панели управления...</span>
+        {/* ================= ЛЕВАЯ БОКОВАЯ ПАНЕЛЬ И РАБОЧАЯ ОБЛАСТЬ ================= */}
+        <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+          <aside className="w-full md:w-56 lg:w-64 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 overflow-x-auto md:overflow-y-auto p-3 flex md:flex-col gap-3 md:gap-4">
+            {sidebarGroups.map((group) => (
+              <div key={group.title} className="shrink-0 md:shrink space-y-1">
+                <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {group.title}
+                </div>
+                <div className="flex md:flex-col gap-1">
+                  {group.items.map((item) => {
+                    const IconComp = item.icon
+                    const isActive = activeTab === item.key
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setActiveTab(item.key)}
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap w-auto md:w-full text-left ${
+                          isActive
+                            ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-sm'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+                        }`}
+                      >
+                        <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-            }
-          >
+            ))}
+          </aside>
+
+          {/* ================= СОДЕРЖИМОЕ ВКЛАДОК ================= */}
+          <main className="flex-1 overflow-y-auto p-6 bg-slate-100">
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                  <span>Загрузка модуля панели управления...</span>
+                </div>
+              }
+            >
             {activeTab === 'screen' && (
               <AdminScreenTab
                 config={config}
@@ -1696,7 +1742,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'audit' && (
+            {activeTab === 'audit' && allowedTabKeys.includes('audit') && (
               <AdminAuditTab
                 auditLogs={auditLogs}
                 auditTotal={auditTotal}
@@ -1711,15 +1757,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 setAuditUsername={setAuditUsername}
                 auditActionType={auditActionType}
                 setAuditActionType={setAuditActionType}
+                auditLevel={auditLevel}
+                setAuditLevel={setAuditLevel}
                 auditActionTypes={auditActionTypes}
                 loadAuditLogs={loadAuditLogs}
               />
             )}
 
-            {activeTab === 'monitoring' && <AdminMonitoringTab />}
+            {activeTab === 'monitoring' && allowedTabKeys.includes('monitoring') && <AdminMonitoringTab />}
 
-            {activeTab === 'security' && (
+            {activeTab === 'security' && allowedTabKeys.includes('security') && (
               <AdminSecurityTab
+                currentUserRole={effectiveRole}
                 securityNotice={securityNotice}
                 securityConfig={securityConfig}
                 setSecurityConfig={setSecurityConfig}
@@ -1731,20 +1780,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 newAdminFullName={newAdminFullName}
                 setNewAdminFullName={setNewAdminFullName}
                 newAdminRole={newAdminRole}
-                setNewAdminRole={setNewAdminRole}
-                newAdminPassword={newAdminPassword}
-                setNewAdminPassword={setNewAdminPassword}
+                setNewAdminRole={handleRolePresetChange}
                 newAdminPerms={newAdminPerms}
                 setNewAdminPerms={setNewAdminPerms}
                 adminsList={adminsList}
                 handleChangeUserRole={handleChangeUserRole}
                 handleToggleUserActive={handleToggleUserActive}
                 handleToggleAdminPermission={handleToggleAdminPermission}
-                passwordEditUser={passwordEditUser}
-                setPasswordEditUser={setPasswordEditUser}
-                passwordEditValue={passwordEditValue}
-                setPasswordEditValue={setPasswordEditValue}
-                handleUpdateUserPassword={handleUpdateUserPassword}
                 handleDeleteAdmin={handleDeleteAdmin}
                 dbNotice={dbNotice}
                 dbConfig={dbConfig}
@@ -1755,7 +1797,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 handleSaveDb={handleSaveDb}
               />
             )}
-          </Suspense>
+            </Suspense>
+          </main>
         </div>
       </div>
     </div>

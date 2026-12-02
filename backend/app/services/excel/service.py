@@ -10,6 +10,7 @@ import asyncpg
 from ...schemas.excel import ExcelImportResult, ExcelRowError
 from ...repositories.schedule import ScheduleRepository
 from ...core.calendar_utils import parse_variant_week_start
+from ..notification_service import notify_schedule_change_for_teachers
 from ..schedule_meta_service import (
     detect_slot_conflicts,
     ensure_stage2_tables,
@@ -413,6 +414,37 @@ class ExcelService:
                             event_date=today_date,
                             actor_username=actor_username,
                             details={"import_batch_id": import_batch_id},
+                        )
+
+                    # Групповые персональные уведомления преподавателям по импортированным парам
+                    teacher_dates: Dict[int, Set[str]] = {}
+                    for snap in snapshot_entries:
+                        b = snap.get("before") or {}
+                        for old_tid in b.get("teacher_mid") or []:
+                            if old_tid:
+                                teacher_dates.setdefault(int(old_tid), set())
+                    for rec in records:
+                        d_str = rec["_date"].strftime("%d.%m.%Y") if rec.get("_date") else ""
+                        for tid in rec.get("teacher_mid") or []:
+                            if tid:
+                                s_dates = teacher_dates.setdefault(int(tid), set())
+                                if d_str:
+                                    s_dates.add(d_str)
+                    for tid, d_set in teacher_dates.items():
+                        dates_list = sorted(d_set)[:4]
+                        dates_text = ", ".join(dates_list)
+                        msg = (
+                            f"Расписание обновлено при импорте Excel ({filename}). Затронутые даты: {dates_text}"
+                            if dates_text
+                            else f"Расписание обновлено при импорте Excel ({filename})"
+                        )
+                        await notify_schedule_change_for_teachers(
+                            self.conn,
+                            teacher_ids=[tid],
+                            change_type="excel_import",
+                            title="Обновление расписания (Excel)",
+                            message=msg,
+                            details={"filename": filename, "import_batch_id": import_batch_id, "dates": dates_list},
                         )
             except Exception as exc:
                 return ExcelImportResult(

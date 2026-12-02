@@ -9,6 +9,11 @@ from pydantic import BaseModel, Field
 from ...core.database import get_db_connection
 from ...core.security import AuthenticatedUser, require_permission
 from ...services.audit_service import log_audit_event
+from ...services.notification_service import (
+    build_human_lesson_summary,
+    notify_schedule_change_for_teachers,
+    snapshot_lesson_context,
+)
 from ...services.schedule_meta_service import (
     detect_slot_conflicts,
     ensure_variant_calendar_entry,
@@ -169,6 +174,18 @@ async def create_schedule_item(
     repo = ScheduleRepository(conn)
     new_id = await repo.create(payload.model_dump())
     item = await repo.get_by_id(new_id)
+    ctx = await snapshot_lesson_context(conn, new_id)
+    summary = build_human_lesson_summary(ctx)
+    if ctx and ctx.get("teacher_mids"):
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=ctx["teacher_mids"],
+            change_type="schedule_create",
+            title="Добавлено новое занятие",
+            message=summary or "Вам добавлено новое занятие в расписание",
+            sheid=new_id,
+            details=ctx,
+        )
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -177,7 +194,7 @@ async def create_schedule_item(
         action_type="SCHEDULE_CREATE",
         entity_type="nnz_schedule",
         entity_id=new_id,
-        details={"gid": payload.gid, "cid": payload.cid, "day_of_week": payload.day_of_week, "period": payload.period},
+        details={"gid": payload.gid, "cid": payload.cid, "day_of_week": payload.day_of_week, "period": payload.period, "summary": summary, **(ctx or {})},
     )
     return item
 
@@ -191,11 +208,33 @@ async def update_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
+    before_ctx = await snapshot_lesson_context(conn, sheid)
     success = await repo.update(sheid, payload.model_dump(exclude_unset=True))
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись расписания #{sheid} не найдена или не обновлена"
+        )
+    after_ctx = await snapshot_lesson_context(conn, sheid)
+    extra = None
+    title = "Изменение занятия"
+    if before_ctx and after_ctx and before_ctx.get("rooms") != after_ctx.get("rooms"):
+        extra = f"Ауд. {before_ctx.get('rooms') or '—'} -> {after_ctx.get('rooms') or '—'}"
+        title = "Смена аудитории"
+    elif before_ctx and after_ctx and set(before_ctx.get("teacher_mids", [])) != set(after_ctx.get("teacher_mids", [])):
+        extra = f"Преподаватель: {before_ctx.get('teacher_names') or '—'} -> {after_ctx.get('teacher_names') or '—'}"
+        title = "Замена преподавателя"
+    summary = build_human_lesson_summary(after_ctx or before_ctx, extra=extra)
+    affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
+    if affected_tids:
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=affected_tids,
+            change_type="schedule_update",
+            title=title,
+            message=summary or "В вашем расписании изменены параметры занятия",
+            sheid=sheid,
+            details=after_ctx or before_ctx,
         )
     await _notify_schedule_change()
     await log_audit_event(
@@ -205,7 +244,7 @@ async def update_schedule_item(
         action_type="SCHEDULE_UPDATE",
         entity_type="nnz_schedule",
         entity_id=sheid,
-        details=payload.model_dump(exclude_unset=True),
+        details={**payload.model_dump(exclude_unset=True), "summary": summary, **(after_ctx or {})},
     )
     return await repo.get_by_id(sheid)
 
@@ -219,11 +258,25 @@ async def move_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
+    before_ctx = await snapshot_lesson_context(conn, sheid)
     success = await repo.move_slot(sheid, payload.day_of_week, payload.period)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Не удалось переместить запись #{sheid}"
+        )
+    after_ctx = await snapshot_lesson_context(conn, sheid)
+    summary = build_human_lesson_summary(after_ctx or before_ctx)
+    affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
+    if affected_tids:
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=affected_tids,
+            change_type="schedule_move",
+            title="Перенос занятия",
+            message=summary or "Занятие перенесено на другое время",
+            sheid=sheid,
+            details=after_ctx or before_ctx,
         )
     await _notify_schedule_change()
     await log_audit_event(
@@ -233,7 +286,7 @@ async def move_schedule_item(
         action_type="SCHEDULE_MOVE",
         entity_type="nnz_schedule",
         entity_id=sheid,
-        details={"day_of_week": payload.day_of_week, "period": payload.period},
+        details={"day_of_week": payload.day_of_week, "period": payload.period, "summary": summary, **(after_ctx or {})},
     )
     return await repo.get_by_id(sheid)
 
@@ -246,11 +299,23 @@ async def delete_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
+    before_ctx = await snapshot_lesson_context(conn, sheid)
     success = await repo.delete(sheid)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись расписания #{sheid} не найдена"
+        )
+    summary = build_human_lesson_summary(before_ctx)
+    if before_ctx and before_ctx.get("teacher_mids"):
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=before_ctx["teacher_mids"],
+            change_type="schedule_delete",
+            title="Удаление / отмена занятия",
+            message=summary or f"Занятие #{sheid} удалено из расписания",
+            sheid=sheid,
+            details=before_ctx,
         )
     await _notify_schedule_change()
     await log_audit_event(
@@ -260,6 +325,8 @@ async def delete_schedule_item(
         action_type="SCHEDULE_DELETE",
         entity_type="nnz_schedule",
         entity_id=sheid,
+        level="warning",
+        details={"summary": summary, **(before_ctx or {})},
     )
     return None
 
@@ -364,12 +431,26 @@ async def swap_schedule(
         )
 
     try:
+        before_ctx = await snapshot_lesson_context(conn, payload.schedule_id)
         result = await repo.swap_lesson(
             sheid=payload.schedule_id,
             target_teacher_id=target_mid,
             target_date=target_date_obj,
             target_period=payload.target_period,
             source_teacher_id=payload.source_teacher_id,
+        )
+        after_ctx = await snapshot_lesson_context(conn, payload.schedule_id)
+        summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.target_date)
+        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", [])) | {target_mid}
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=affected_tids,
+            change_type="substitution",
+            title="Замена / перенос занятия",
+            message=summary or f"Занятие перенесено на {payload.target_date} ({payload.target_period} пара)",
+            sheid=payload.schedule_id,
+            event_date=target_date_obj,
+            details=after_ctx or before_ctx,
         )
         await record_operational_alert_if_today(
             conn,
@@ -388,7 +469,7 @@ async def swap_schedule(
             action_type="SCHEDULE_SWAP",
             entity_type="nnz_schedule",
             entity_id=payload.schedule_id,
-            details={"target_teacher_id": target_mid, "target_date": payload.target_date, "target_period": payload.target_period},
+            details={"target_teacher_id": target_mid, "target_date": payload.target_date, "target_period": payload.target_period, "summary": summary, **(after_ctx or {})},
         )
         return result
     except ValueError as e:
@@ -420,11 +501,25 @@ async def move_event_compat(
         raise HTTPException(status_code=400, detail="Неверный формат даты, ожидается YYYY-MM-DD")
 
     try:
+        before_ctx = await snapshot_lesson_context(conn, payload.event_id)
         result = await repo.swap_lesson(
             sheid=payload.event_id,
             target_teacher_id=payload.target_teacher_id,
             target_date=target_date_obj,
             target_period=payload.target_period_id,
+        )
+        after_ctx = await snapshot_lesson_context(conn, payload.event_id)
+        summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.target_date)
+        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", [])) | {payload.target_teacher_id}
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=affected_tids,
+            change_type="schedule_move",
+            title="Перенос / замена занятия",
+            message=summary or f"Занятие перенесено на {payload.target_date}",
+            sheid=payload.event_id,
+            event_date=target_date_obj,
+            details=after_ctx or before_ctx,
         )
         await record_operational_alert_if_today(
             conn,
@@ -443,7 +538,7 @@ async def move_event_compat(
             action_type="SCHEDULE_MOVE",
             entity_type="nnz_schedule",
             entity_id=payload.event_id,
-            details={"target_teacher_id": payload.target_teacher_id, "target_date": payload.target_date, "target_period_id": payload.target_period_id},
+            details={"target_teacher_id": payload.target_teacher_id, "target_date": payload.target_date, "target_period_id": payload.target_period_id, "summary": summary, **(after_ctx or {})},
         )
         return {"success": True, "message": "Пара успешно перемещена", "result": result}
     except ValueError as e:
@@ -462,11 +557,23 @@ async def delete_event_compat(
 ):
     repo = ScheduleRepository(conn)
     existing = await repo.get_by_id(event_id)
+    before_ctx = await snapshot_lesson_context(conn, event_id)
     success = await repo.delete(event_id)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Занятие #{event_id} не найдено"
+        )
+    summary = build_human_lesson_summary(before_ctx)
+    if before_ctx and before_ctx.get("teacher_mids"):
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=before_ctx["teacher_mids"],
+            change_type="schedule_delete",
+            title="Отмена занятия",
+            message=summary or f"Занятие #{event_id} удалено из расписания",
+            sheid=event_id,
+            details=before_ctx,
         )
     if existing and existing.get("sh_var_id") and existing.get("day_of_week"):
         await record_operational_alert_if_today(
@@ -487,6 +594,8 @@ async def delete_event_compat(
         action_type="SCHEDULE_DELETE",
         entity_type="nnz_schedule",
         entity_id=event_id,
+        level="warning",
+        details={"summary": summary, **(before_ctx or {})},
     )
     return {"success": True, "message": f"Занятие #{event_id} удалено"}
 
@@ -761,6 +870,19 @@ async def create_event_compat(
         lesson_num
     )
 
+    ctx = await snapshot_lesson_context(conn, new_sheid)
+    summary = build_human_lesson_summary(ctx, event_date=payload.event_date)
+    if ctx and ctx.get("teacher_mids"):
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=ctx["teacher_mids"],
+            change_type="schedule_create",
+            title="Добавлено занятие",
+            message=summary or f"Добавлено занятие на {payload.event_date}",
+            sheid=new_sheid,
+            event_date=event_date_obj,
+            details=ctx,
+        )
     await record_operational_alert_if_today(
         conn,
         sheid=new_sheid,
@@ -778,7 +900,7 @@ async def create_event_compat(
         action_type="SCHEDULE_CREATE",
         entity_type="nnz_schedule",
         entity_id=new_sheid,
-        details={"event_date": payload.event_date, "gid": gid, "cid": cid, "teacher_mids": t_mids, "conflicts": len(conflicts)},
+        details={"event_date": payload.event_date, "gid": gid, "cid": cid, "teacher_mids": t_mids, "conflicts": len(conflicts), "summary": summary, **(ctx or {})},
     )
     return {"success": True, "schedule_id": new_sheid, "sheid": new_sheid, "conflicts": conflicts}
 
@@ -797,6 +919,7 @@ async def update_event_compat(
         raise HTTPException(status_code=400, detail="Неверный формат даты YYYY-MM-DD")
 
     repo = ScheduleRepository(conn)
+    before_ctx = await snapshot_lesson_context(conn, event_id)
     day_of_week = event_date_obj.isoweekday()
     study_year_id = await repo.get_study_year_id_by_date(event_date_obj)
     if not study_year_id:
@@ -997,6 +1120,28 @@ async def update_event_compat(
     if res != "UPDATE 1":
         raise HTTPException(status_code=404, detail=f"Занятие #{event_id} не найдено")
 
+    after_ctx = await snapshot_lesson_context(conn, event_id)
+    extra = None
+    title = "Обновление занятия"
+    if before_ctx and after_ctx and before_ctx.get("rooms") != after_ctx.get("rooms"):
+        extra = f"Ауд. {before_ctx.get('rooms') or '—'} -> {after_ctx.get('rooms') or '—'}"
+        title = "Смена аудитории"
+    elif before_ctx and after_ctx and set(before_ctx.get("teacher_mids", [])) != set(after_ctx.get("teacher_mids", [])):
+        extra = f"Преподаватель: {before_ctx.get('teacher_names') or '—'} -> {after_ctx.get('teacher_names') or '—'}"
+        title = "Замена преподавателя"
+    summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.event_date, extra=extra)
+    affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
+    if affected_tids:
+        await notify_schedule_change_for_teachers(
+            conn,
+            teacher_ids=affected_tids,
+            change_type="schedule_update",
+            title=title,
+            message=summary or f"Изменено занятие на {payload.event_date}",
+            sheid=event_id,
+            event_date=event_date_obj,
+            details=after_ctx or before_ctx,
+        )
     await record_operational_alert_if_today(
         conn,
         sheid=event_id,
@@ -1014,6 +1159,6 @@ async def update_event_compat(
         action_type="SCHEDULE_UPDATE",
         entity_type="nnz_schedule",
         entity_id=event_id,
-        details={"event_date": payload.event_date, "gid": gid, "cid": cid, "teacher_mids": t_mids, "conflicts": len(conflicts)},
+        details={"event_date": payload.event_date, "gid": gid, "cid": cid, "teacher_mids": t_mids, "conflicts": len(conflicts), "summary": summary, **(after_ctx or {})},
     )
     return {"success": True, "sheid": event_id, "conflicts": conflicts}

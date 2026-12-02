@@ -95,7 +95,9 @@ class KioskRepository:
     async def update_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
         """Обновить настройки терминала."""
         for k, v in new_settings.items():
-            if v is not None:
+            if k == "active_schedule_variant_id" and (v is None or str(v).strip() in ("", "0", "none", "null")):
+                await self.conn.execute("DELETE FROM public.kiosk_settings WHERE key = 'active_schedule_variant_id';")
+            elif v is not None:
                 val_str = str(v).lower() if isinstance(v, bool) else str(v)
                 sql = """
                     INSERT INTO public.kiosk_settings (key, value)
@@ -105,17 +107,24 @@ class KioskRepository:
                 await self.conn.execute(sql, k, val_str)
         return await self.get_settings()
 
-    async def save_biometrics(self, teacher_id: int, photo_path: str, embedding_bytes: bytes) -> bool:
+    async def save_biometrics(
+        self,
+        teacher_id: int,
+        photo_path: str,
+        embedding_bytes: bytes,
+        photo_data: Optional[bytes] = None,
+    ) -> bool:
         """Сохранить или обновить биометрический профиль преподавателя."""
         sql = """
-            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, updated_at)
-            VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, photo_data, updated_at)
+            VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
             ON CONFLICT (teacher_id) DO UPDATE 
             SET photo_path = EXCLUDED.photo_path,
                 embedding = EXCLUDED.embedding,
+                photo_data = COALESCE(EXCLUDED.photo_data, public.teacher_biometrics.photo_data),
                 updated_at = CURRENT_TIMESTAMP;
         """
-        await self.conn.execute(sql, teacher_id, photo_path, embedding_bytes)
+        await self.conn.execute(sql, teacher_id, photo_path, embedding_bytes, photo_data)
         return True
 
     async def delete_biometrics(self, teacher_id: int) -> bool:
@@ -395,9 +404,49 @@ class KioskRepository:
         acad_start_year = today.year if today.month >= 9 else today.year - 1
         acad_base_monday = get_academic_week_base_monday(acad_start_year)
 
+        current_week_var_name: Optional[str] = None
+        try:
+            current_week_var_name = await self.conn.fetchval(
+                """
+                WITH schedule_variants AS (
+                    SELECT
+                        nsv.sh_var_id,
+                        nsv.sh_var_name,
+                        COALESCE(
+                            avc.week_start,
+                            CASE
+                                WHEN nsv.sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}' THEN
+                                    DATE_TRUNC('week', TO_DATE(substring(nsv.sh_var_name from '\\((\\d{2}\\.\\d{2}\\.\\d{4})'), 'DD.MM.YYYY'))::date
+                                WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' AND nsv.sh_var_name ~ '(\\d{4})\\s*[-/]\\s*\\d{4}' THEN
+                                    (DATE_TRUNC('week', MAKE_DATE(CAST(substring(nsv.sh_var_name from '(\\d{4})\\s*[-/]\\s*\\d{4}') AS INTEGER), 9, 1))::date
+                                     + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                                WHEN nsv.sh_var_name ~* 'расписания\\s+(\\d+)\\s+недел' THEN
+                                    ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)расписания\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                                WHEN nsv.sh_var_name ~* 'недел[яи]\\s+(\\d+)' THEN
+                                    ($1::date + (CAST(substring(nsv.sh_var_name from '(?i)недел[яи]\\s+(\\d+)') AS INTEGER) - 1) * INTERVAL '1 week')::date
+                                ELSE NULL
+                            END
+                        ) AS week_start_date
+                    FROM public.nnz_schedule_variants nsv
+                    LEFT JOIN public.argus_variant_calendar avc ON avc.variant_id = nsv.sh_var_id
+                    WHERE nsv.sh_var_name IS NOT NULL OR avc.variant_id IS NOT NULL
+                )
+                SELECT sh_var_name
+                FROM schedule_variants
+                WHERE week_start_date = DATE_TRUNC('week', $2::date)::date
+                ORDER BY (sh_var_name ~ '\\(\\d{2}\\.\\d{2}\\.\\d{4}') DESC, sh_var_id ASC
+                LIMIT 1;
+                """,
+                acad_base_monday,
+                window_start,
+            )
+        except Exception:
+            current_week_var_name = None
+
         return {
             "explicit_sh_var_id": None,
-            "sh_var_name": f"Неделя ({window_start.strftime('%d.%m.%Y')} - {window_end.strftime('%d.%m.%Y')})",
+            "has_current_week_variant": bool(current_week_var_name),
+            "sh_var_name": current_week_var_name or f"Неделя ({window_start.strftime('%d.%m.%Y')} - {window_end.strftime('%d.%m.%Y')})",
             "window_start": window_start,
             "window_end": window_end,
             "monday": monday,
@@ -547,7 +596,12 @@ class KioskRepository:
         if has_any_in_window and teacher_id is not None:
             return [], ctx["sh_var_name"], False
 
-        # Если на текущую неделю вообще ни у кого нет пар — показываем последний активный вариант с парами
+        # В авторежиме: если календарная текущая неделя (например, Неделя 14) существует в БД,
+        # не откатываем заголовок табло назад в прошлую неделю (Неделя 13) даже если пар пока 0.
+        if ctx.get("has_current_week_variant"):
+            return [], ctx["sh_var_name"], False
+
+        # Если для текущей даты вообще нет варианта недели — показываем последний активный вариант с парами
         latest_var = await self.conn.fetchrow("""
             SELECT ns.sh_var_id, nsv.sh_var_name, MAX(ns.sheid) AS max_sheid
             FROM public.nnz_schedule ns

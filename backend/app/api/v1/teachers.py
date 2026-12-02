@@ -7,9 +7,11 @@ import cv2
 import numpy as np
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, status
+from fastapi.responses import Response
 from pydantic import BaseModel
 
-from ...core.database import get_db_connection, pool as db_pool
+from ...core import database as db_module
+from ...core.database import get_db_connection
 from ...core.security import AuthenticatedUser, require_permission
 from ...services.audit_service import log_audit_event
 from ...services.camera import camera_service
@@ -94,11 +96,47 @@ async def get_teacher_photos(
         created_str = r["created_at"].isoformat() if r["created_at"] else ""
         items.append({
             "id": r["id"],
-            "url": format_photo_url(r["file_path"]),
+            "url": f"/api/v1/teachers/photos/{r['id']}/image",
             "is_primary": bool(r["is_primary"]),
             "created_at": created_str,
         })
     return items
+
+
+@router.get("/photos/{photo_id}/image", summary="Получить изображение фотографии (с диска или из PostgreSQL)")
+async def get_teacher_photo_image(
+    photo_id: int,
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    row = await conn.fetchrow(
+        "SELECT file_path, photo_data, COALESCE(content_type, 'image/jpeg') AS content_type FROM public.teacher_photos WHERE id = $1;",
+        photo_id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Фотография не найдена")
+
+    no_cache = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+    disk_path = resolve_local_photo_path(row["file_path"] or "")
+    if disk_path and os.path.exists(disk_path):
+        with open(disk_path, "rb") as f:
+            return Response(content=f.read(), media_type=row["content_type"], headers=no_cache)
+
+    if row["photo_data"]:
+        raw_bytes = bytes(row["photo_data"])
+        try:
+            os.makedirs(TEACHERS_UPLOADS_DIR, exist_ok=True)
+            restore_name = os.path.basename(row["file_path"] or f"photo_{photo_id}.jpg")
+            with open(os.path.join(TEACHERS_UPLOADS_DIR, restore_name), "wb") as rf:
+                rf.write(raw_bytes)
+        except Exception:
+            pass
+        return Response(content=raw_bytes, media_type=row["content_type"], headers=no_cache)
+
+    raise HTTPException(status_code=404, detail="Файл фотографии отсутствует на диске и в БД")
 
 
 @router.post("/{teacher_id}/photos", response_model=TeacherPhotoItem, status_code=status.HTTP_201_CREATED, summary="Загрузить фотографию преподавателя")
@@ -169,18 +207,21 @@ async def upload_teacher_photo(
     )
     is_primary = (existing_count == 0)
 
-    # Сохранение записи в teacher_photos с гарантированным web URL
+    # Сохранение записи в teacher_photos (включая бинарный JPEG в PostgreSQL для переноса между серверами)
     web_url = f"/api/v1/uploads/teachers/{unique_filename}"
+    content_type = file.content_type or ("image/png" if file_ext == ".png" else "image/jpeg")
     row = await conn.fetchrow(
         """
-        INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, created_at)
-        VALUES ($1, $2, $3, $4, NOW())
+        INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, photo_data, content_type, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW())
         RETURNING id, created_at;
         """,
         teacher_id,
         web_url,
         emb_bytes,
         is_primary,
+        content,
+        content_type,
     )
 
     photo_id = row["id"]
@@ -190,20 +231,22 @@ async def upload_teacher_photo(
     if is_primary:
         await conn.execute(
             """
-            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, updated_at)
-            VALUES ($1, $2, $3, NOW())
+            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, photo_data, updated_at)
+            VALUES ($1, $2, $3, $4, NOW())
             ON CONFLICT (teacher_id) DO UPDATE SET
                 photo_path = EXCLUDED.photo_path,
                 embedding = EXCLUDED.embedding,
+                photo_data = EXCLUDED.photo_data,
                 updated_at = NOW();
             """,
             teacher_id,
             unique_filename,
             emb_bytes,
+            content,
         )
 
     # Обновление рабочего кэша биометрии в памяти камеры без перезапуска сервера
-    active_pool = db_pool
+    active_pool = getattr(request.app.state, "db_pool", None) or db_module.pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
     await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
@@ -220,7 +263,7 @@ async def upload_teacher_photo(
 
     return {
         "id": photo_id,
-        "url": web_url,
+        "url": f"/api/v1/teachers/photos/{photo_id}/image",
         "is_primary": is_primary,
         "created_at": created_at_str,
     }
@@ -263,6 +306,8 @@ async def capture_snapshot_for_teacher(
     dest_path = os.path.join(TEACHERS_UPLOADS_DIR, unique_filename)
 
     cv2.imwrite(dest_path, raw, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    ok_enc, enc_buf = cv2.imencode(".jpg", raw, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    snap_bytes = enc_buf.tobytes() if ok_enc else None
 
     existing_count = await conn.fetchval(
         "SELECT COUNT(*) FROM public.teacher_photos WHERE teacher_id = $1", teacher_id
@@ -272,14 +317,15 @@ async def capture_snapshot_for_teacher(
     web_url = f"/api/v1/uploads/teachers/{unique_filename}"
     row = await conn.fetchrow(
         """
-        INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, created_at)
-        VALUES ($1, $2, $3, $4, NOW())
+        INSERT INTO public.teacher_photos (teacher_id, file_path, embedding, is_primary, photo_data, content_type, created_at)
+        VALUES ($1, $2, $3, $4, $5, 'image/jpeg', NOW())
         RETURNING id, created_at;
         """,
         teacher_id,
         web_url,
         emb_bytes,
         is_primary,
+        snap_bytes,
     )
 
     photo_id = row["id"]
@@ -288,19 +334,21 @@ async def capture_snapshot_for_teacher(
     if is_primary:
         await conn.execute(
             """
-            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, updated_at)
-            VALUES ($1, $2, $3, NOW())
+            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, photo_data, updated_at)
+            VALUES ($1, $2, $3, $4, NOW())
             ON CONFLICT (teacher_id) DO UPDATE SET
                 photo_path = EXCLUDED.photo_path,
                 embedding = EXCLUDED.embedding,
+                photo_data = EXCLUDED.photo_data,
                 updated_at = NOW();
             """,
             teacher_id,
             unique_filename,
             emb_bytes,
+            snap_bytes,
         )
 
-    active_pool = db_pool
+    active_pool = getattr(request.app.state, "db_pool", None) or db_module.pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
     await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
@@ -317,7 +365,7 @@ async def capture_snapshot_for_teacher(
 
     return {
         "id": photo_id,
-        "url": web_url,
+        "url": f"/api/v1/teachers/photos/{photo_id}/image",
         "is_primary": is_primary,
         "created_at": created_at_str,
     }
@@ -338,7 +386,7 @@ async def set_primary_photo(
     4. Обновляет кэш распознавания в сервисе камеры.
     """
     row = await conn.fetchrow(
-        "SELECT id, teacher_id, file_path, embedding FROM public.teacher_photos WHERE id = $1", photo_id
+        "SELECT id, teacher_id, file_path, embedding, photo_data FROM public.teacher_photos WHERE id = $1", photo_id
     )
     if not row:
         raise HTTPException(status_code=404, detail="Фотография не найдена")
@@ -346,6 +394,7 @@ async def set_primary_photo(
     teacher_id = row["teacher_id"]
     file_path = row["file_path"]
     emb_bytes = row["embedding"]
+    p_data = row["photo_data"]
 
     async with conn.transaction():
         await conn.execute(
@@ -357,19 +406,21 @@ async def set_primary_photo(
         filename = os.path.basename(file_path)
         await conn.execute(
             """
-            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, updated_at)
-            VALUES ($1, $2, $3, NOW())
+            INSERT INTO public.teacher_biometrics (teacher_id, photo_path, embedding, photo_data, updated_at)
+            VALUES ($1, $2, $3, $4, NOW())
             ON CONFLICT (teacher_id) DO UPDATE SET
                 photo_path = EXCLUDED.photo_path,
                 embedding = EXCLUDED.embedding,
+                photo_data = COALESCE(EXCLUDED.photo_data, public.teacher_biometrics.photo_data),
                 updated_at = NOW();
             """,
             teacher_id,
             filename,
             emb_bytes,
+            p_data,
         )
 
-    active_pool = db_pool
+    active_pool = getattr(request.app.state, "db_pool", None) or db_module.pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
     await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})
@@ -457,7 +508,7 @@ async def delete_teacher_photo(
                 # Фотографий больше нет
                 await conn.execute("DELETE FROM public.teacher_biometrics WHERE teacher_id = $1", teacher_id)
 
-    active_pool = db_pool
+    active_pool = getattr(request.app.state, "db_pool", None) or db_module.pool
     if active_pool:
         await camera_service.load_biometrics_from_db(active_pool)
     await publish_pg_notify(conn, CHANNEL_BIOMETRICS_SYNC, {"event": "BIOMETRICS_UPDATED", "teacher_id": teacher_id})

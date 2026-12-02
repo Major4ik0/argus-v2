@@ -239,11 +239,10 @@ export const clearAdminLogs = async (): Promise<{ success: boolean; message: str
 }
 
 export const fetchSecurityConfig = async (): Promise<{
+  app_env?: string
   ad_server: string
   ad_domain: string
-  initial_admin: string
-  dev_mode: boolean
-  dev_password?: string
+  auth_mode?: string
 }> => {
   const { data } = await api.get('/admin/security/config')
   return data
@@ -252,9 +251,6 @@ export const fetchSecurityConfig = async (): Promise<{
 export const saveSecurityConfig = async (payload: {
   ad_server: string
   ad_domain: string
-  initial_admin: string
-  dev_mode: boolean
-  dev_password?: string
 }): Promise<{ success: boolean; message: string }> => {
   const { data } = await api.post('/admin/security/config', payload)
   return data
@@ -442,11 +438,13 @@ export interface AuditLogItem {
   id: number
   created_at: string
   actor_username: string
+  actor_full_name?: string
   actor_role: string
   ip_address: string
   action_type: string
   entity_type: string
   entity_id: string
+  level?: 'info' | 'warning' | 'error' | string
   details: Record<string, any>
 }
 
@@ -458,6 +456,7 @@ export interface AuditLogResponse {
   total_pages: number
   action_types: string[]
   actors: string[]
+  levels?: string[]
 }
 
 export const fetchAuditLogs = async (params: {
@@ -466,6 +465,7 @@ export const fetchAuditLogs = async (params: {
   username?: string
   action_type?: string
   entity_type?: string
+  level?: string
   page?: number
   limit?: number
 }): Promise<AuditLogResponse> => {
@@ -475,9 +475,62 @@ export const fetchAuditLogs = async (params: {
   if (params.username) query.append('username', params.username)
   if (params.action_type) query.append('action_type', params.action_type)
   if (params.entity_type) query.append('entity_type', params.entity_type)
+  if (params.level) query.append('level', params.level)
   if (params.page) query.append('page', String(params.page))
   if (params.limit) query.append('limit', String(params.limit))
   const { data } = await api.get<AuditLogResponse>(`/admin/audit?${query.toString()}`)
+  return data
+}
+
+export interface MissedErrorItem {
+  id: number
+  created_at: string
+  actor_username: string
+  actor_full_name?: string
+  actor_role: string
+  action_type: string
+  entity_type: string
+  entity_id: string
+  level: string
+  details: Record<string, any>
+}
+
+export const fetchMissedErrors = async (): Promise<{ count: number; items: MissedErrorItem[] }> => {
+  const { data } = await api.get('/admin/missed-errors')
+  return data
+}
+
+export const ackMissedErrors = async (): Promise<{ success: boolean }> => {
+  const { data } = await api.post('/admin/missed-errors/ack')
+  return data
+}
+
+export interface TeacherNotificationItem {
+  id: number
+  recipient_username: string
+  teacher_id: number | null
+  title: string
+  message: string
+  change_type: string
+  sheid: number | null
+  event_date: string | null
+  details: Record<string, any>
+  is_read: boolean
+  created_at: string
+}
+
+export const fetchMyNotifications = async (limit: number = 30): Promise<{
+  matched_teacher_ids: number[]
+  unread_count: number
+  items: TeacherNotificationItem[]
+}> => {
+  const { data } = await api.get(`/notifications/?limit=${limit}`)
+  return data
+}
+
+export const markNotificationsRead = async (notificationId?: number): Promise<{ success: boolean; updated: number }> => {
+  const qs = notificationId !== undefined ? `?notification_id=${notificationId}` : ''
+  const { data } = await api.post(`/notifications/read${qs}`)
   return data
 }
 
@@ -493,7 +546,7 @@ export interface AdminHealthStatus {
     port: number
     latency_ms: number | null
     error: string | null
-    dev_mode: boolean
+    auth_mode?: string
     app_env: string
   }
   database: {

@@ -140,8 +140,9 @@ async def logs_websocket_endpoint(
     """
     tok = (token or "").strip() or (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip()
     username = resolve_session_cache(tok)
+    perms = get_user_permissions_sync(username) if username else {}
     if not username or not (
-        is_superadmin_sync(username) or get_user_permissions_sync(username).get("can_view_admin", False)
+        is_superadmin_sync(username) or perms.get("can_view_admin", False) or perms.get("tab_logs", False)
     ):
         await websocket.close(code=1008)
         return
@@ -163,7 +164,7 @@ async def logs_websocket_endpoint(
 @router.get("/logs", summary="Получить последние записи журнала логов")
 async def get_system_logs(
     limit: int = Query(100, ge=1, le=500),
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_logs")),
 ):
     """Резервный REST эндпоинт для получения логов."""
     items = list(log_buffer)[-limit:]
@@ -175,7 +176,7 @@ async def get_system_logs(
 
 @router.post("/logs/clear", summary="Очистить буфер логов")
 async def clear_system_logs(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_logs")),
 ):
     """Очистка локального буфера логов."""
     log_buffer.clear()

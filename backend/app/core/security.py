@@ -6,14 +6,14 @@ from typing import Callable, Dict, Optional
 import asyncpg
 from fastapi import Depends, HTTPException, Request, status
 
-from .database import get_db_connection
 from ..services.admin_service import (
     ADMIN_ROLE_KEYS,
-    OWNER_LOGINS,
     AdminService,
+    PERMISSION_KEYS,
+    ROOT_LOGINS,
     default_permissions_dict,
 )
-from ..services.audit_service import extract_client_ip
+from .database import get_db_connection
 
 ARGUS_SESSION_COOKIE = "argus_session"
 
@@ -22,39 +22,56 @@ ARGUS_SESSION_COOKIE = "argus_session"
 class AuthenticatedUser:
     username: str
     full_name: str = ""
-    role: str = "viewer"
+    role: str = "user"
     is_superadmin: bool = False
     is_admin: bool = False
     is_active: bool = True
-    permissions: Dict[str, bool] = field(default_factory=lambda: default_permissions_dict(False))
+    permissions: Dict[str, bool] = field(default_factory=dict)
     ip_address: str = ""
 
     def has_permission(self, key: str) -> bool:
-        if self.is_superadmin or self.role == "owner":
+        if self.is_superadmin or self.role == "root":
             return True
+        if not self.is_active:
+            return False
+        if self.role == "admin":
+            return bool(self.permissions.get(key, True))
         return bool(self.permissions.get(key, False))
 
 
-def extract_argus_token(request: Request, explicit_token: Optional[str] = None) -> Optional[str]:
-    if explicit_token and explicit_token.strip():
-        return explicit_token.strip()
-    auth = request.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        tok = auth[7:].strip()
-        if tok:
-            return tok
-    cookie_tok = request.cookies.get(ARGUS_SESSION_COOKIE)
-    if cookie_tok and cookie_tok.strip():
-        return cookie_tok.strip()
+def extract_argus_token(request: Request) -> Optional[str]:
+    cookie_token = request.cookies.get(ARGUS_SESSION_COOKIE)
+    if cookie_token:
+        return cookie_token.strip()
+
+    header_token = request.headers.get("X-Argus-Token")
+    if header_token:
+        return header_token.strip()
+
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+
     return None
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("X-Forwarded-For", "").strip()
+    if fwd:
+        return fwd.split(",")[0].strip()[:64]
+    real_ip = request.headers.get("X-Real-IP", "").strip()
+    if real_ip:
+        return real_ip[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return ""
 
 
 async def resolve_authenticated_user(
     request: Request,
     conn: asyncpg.Connection,
-    explicit_token: Optional[str] = None,
 ) -> Optional[AuthenticatedUser]:
-    token = extract_argus_token(request, explicit_token=explicit_token)
+    token = extract_argus_token(request)
     if not token:
         return None
 
@@ -63,13 +80,14 @@ async def resolve_authenticated_user(
     if not username:
         return None
 
-    ip_addr = extract_client_ip(request)
     db_user = await service.get_user_by_username(username)
+    ip_addr = _client_ip(request)
+
     if db_user is not None:
         if not db_user.get("is_active", True):
             return AuthenticatedUser(
                 username=db_user["username"],
-                full_name=db_user.get("full_name") or username,
+                full_name=db_user.get("full_name") or db_user["username"],
                 role=db_user["role"],
                 is_superadmin=bool(db_user["is_superadmin"]),
                 is_admin=False,
@@ -78,15 +96,15 @@ async def resolve_authenticated_user(
                 ip_address=ip_addr,
             )
         perms = dict(db_user["permissions"])
-        is_owner = bool(db_user["is_superadmin"]) or db_user["role"] == "owner"
-        is_admin = is_owner or db_user["role"] == "admin" or any(
+        is_root = db_user["role"] == "root"
+        is_admin = is_root or db_user["role"] == "admin" or any(
             bool(perms.get(k, False)) for k in ADMIN_ROLE_KEYS
         )
         return AuthenticatedUser(
             username=db_user["username"],
             full_name=db_user.get("full_name") or db_user["username"],
             role=db_user["role"],
-            is_superadmin=is_owner,
+            is_superadmin=is_root,
             is_admin=is_admin,
             is_active=True,
             permissions=perms,
@@ -94,15 +112,15 @@ async def resolve_authenticated_user(
         )
 
     uname = username.strip().lower()
-    is_owner = uname in OWNER_LOGINS
+    is_root = uname in ROOT_LOGINS
     return AuthenticatedUser(
         username=uname,
         full_name=uname,
-        role="owner" if is_owner else "viewer",
-        is_superadmin=is_owner,
-        is_admin=is_owner,
+        role="root" if is_root else "user",
+        is_superadmin=is_root,
+        is_admin=is_root,
         is_active=True,
-        permissions=default_permissions_dict(is_owner),
+        permissions=default_permissions_dict(is_root),
         ip_address=ip_addr,
     )
 
@@ -139,18 +157,31 @@ def require_auth(user: AuthenticatedUser = Depends(get_current_user)) -> Authent
     return user
 
 
-def require_owner(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
-    if not (user.is_superadmin or user.role == "owner"):
+def require_root(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    if not (user.is_superadmin or user.role == "root"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Только владелец системы (owner) может выполнять эту операцию",
+            detail="Только главный администратор (root) может выполнять эту операцию",
         )
     return user
 
 
+# Совместимый алиас для существующих роутов
+require_owner = require_root
+
+
+def require_user_manager(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    if user.role in ("root", "admin") or user.has_permission("tab_security"):
+        return user
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Недостаточно прав для управления пользователями",
+    )
+
+
 def require_permission(*perm_keys: str) -> Callable[..., AuthenticatedUser]:
     async def _dependency(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
-        if user.is_superadmin or user.role == "owner":
+        if user.is_superadmin or user.role == "root":
             return user
         if any(user.has_permission(k) for k in perm_keys):
             return user

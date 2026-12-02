@@ -1,51 +1,39 @@
-import React from 'react'
-import { KeyRound, Loader2, Save, Trash2, UserPlus } from 'lucide-react'
-import type { AdminPermissions, AdminUserItem } from './types'
+import React, { useState } from 'react'
+import { KeyRound, Loader2, Lock, Save, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react'
+import type { AdminPermissions, AdminUserItem, UserRoleType } from './types'
 
 interface AdminSecurityTabProps {
+  currentUserRole: string
   securityNotice: { text: string; type: 'success' | 'error' } | null
   securityConfig: {
     ad_server: string
     ad_domain: string
-    initial_admin: string
-    dev_mode: boolean
-    dev_password: string
   }
   setSecurityConfig: React.Dispatch<
     React.SetStateAction<{
       ad_server: string
       ad_domain: string
-      initial_admin: string
-      dev_mode: boolean
-      dev_password: string
     }>
   >
   savingSecurity: boolean
   handleSaveSecurity: () => Promise<void> | void
-  handleAddAdmin: (e: React.FormEvent) => Promise<void> | void
+  handleAddAdmin: (e: React.FormEvent, rootCode?: string) => Promise<boolean> | Promise<void> | void
   newAdminLogin: string
   setNewAdminLogin: React.Dispatch<React.SetStateAction<string>>
   newAdminFullName: string
   setNewAdminFullName: React.Dispatch<React.SetStateAction<string>>
-  newAdminRole: 'owner' | 'admin' | 'editor' | 'viewer'
-  setNewAdminRole: React.Dispatch<React.SetStateAction<'owner' | 'admin' | 'editor' | 'viewer'>>
-  newAdminPassword: string
-  setNewAdminPassword: React.Dispatch<React.SetStateAction<string>>
+  newAdminRole: UserRoleType
+  setNewAdminRole: (role: UserRoleType) => void
   newAdminPerms: AdminPermissions
   setNewAdminPerms: React.Dispatch<React.SetStateAction<AdminPermissions>>
   adminsList: AdminUserItem[]
-  handleChangeUserRole: (username: string, role: string) => Promise<void> | void
+  handleChangeUserRole: (username: string, role: string, rootCode?: string) => Promise<void> | void
   handleToggleUserActive: (username: string, isActive: boolean) => Promise<void> | void
   handleToggleAdminPermission: (
     username: string,
     currentPerms: AdminPermissions,
     key: keyof AdminPermissions
   ) => Promise<void> | void
-  passwordEditUser: string | null
-  setPasswordEditUser: React.Dispatch<React.SetStateAction<string | null>>
-  passwordEditValue: string
-  setPasswordEditValue: React.Dispatch<React.SetStateAction<string>>
-  handleUpdateUserPassword: (username: string) => Promise<void> | void
   handleDeleteAdmin: (username: string) => Promise<void> | void
   dbNotice: { text: string; type: 'success' | 'error' } | null
   dbConfig: {
@@ -70,7 +58,36 @@ interface AdminSecurityTabProps {
   handleSaveDb: () => Promise<void> | void
 }
 
+const ROLE_LABELS: Record<string, { label: string; cls: string }> = {
+  root: { label: 'root', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+  admin: { label: 'admin', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  laborant: { label: 'laborant', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  user: { label: 'user', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+}
+
+const ACTION_PERMS: Array<[keyof AdminPermissions, string]> = [
+  ['can_view_admin', 'Вход в админку'],
+  ['can_edit_schedule', 'Правка расписания'],
+  ['can_manage_kiosk', 'Камера и киоск'],
+  ['can_manage_theming', 'Темы и цвета'],
+  ['can_view_kafedra', 'Личный состав'],
+  ['can_view_journal', 'Эл. журнал'],
+]
+
+const TAB_PERMS: Array<[keyof AdminPermissions, string]> = [
+  ['tab_screen', 'Табло'],
+  ['tab_camera', 'Камера'],
+  ['tab_schedule', 'Расписание'],
+  ['tab_tables', 'Таблицы БД'],
+  ['tab_sync', 'Импорт БД'],
+  ['tab_monitoring', 'Мониторинг'],
+  ['tab_logs', 'Логи'],
+  ['tab_audit', 'Аудит'],
+  ['tab_security', 'Доступ'],
+]
+
 export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
+  currentUserRole,
   securityNotice,
   securityConfig,
   setSecurityConfig,
@@ -83,19 +100,12 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   setNewAdminFullName,
   newAdminRole,
   setNewAdminRole,
-  newAdminPassword,
-  setNewAdminPassword,
   newAdminPerms,
   setNewAdminPerms,
   adminsList,
   handleChangeUserRole,
   handleToggleUserActive,
   handleToggleAdminPermission,
-  passwordEditUser,
-  setPasswordEditUser,
-  passwordEditValue,
-  setPasswordEditValue,
-  handleUpdateUserPassword,
   handleDeleteAdmin,
   dbNotice,
   dbConfig,
@@ -105,8 +115,55 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   savingDb,
   handleSaveDb,
 }) => {
+  const isActorRoot = currentUserRole === 'root'
+
+  const [rootCodeModal, setRootCodeModal] = useState<{
+    mode: 'add' | 'promote'
+    username: string
+  } | null>(null)
+  const [rootCodeInput, setRootCodeInput] = useState('')
+  const [rootCodeSubmitting, setRootCodeSubmitting] = useState(false)
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newAdminLogin.trim()) return
+    if (newAdminRole === 'root') {
+      setRootCodeInput('')
+      setRootCodeModal({ mode: 'add', username: newAdminLogin.trim().toLowerCase() })
+      return
+    }
+    await handleAddAdmin(e)
+  }
+
+  const onRoleSelectChange = (username: string, currentRole: string, nextRole: string) => {
+    if (nextRole === currentRole) return
+    if (nextRole === 'root') {
+      setRootCodeInput('')
+      setRootCodeModal({ mode: 'promote', username })
+      return
+    }
+    handleChangeUserRole(username, nextRole)
+  }
+
+  const handleConfirmRootCode = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!rootCodeModal || !rootCodeInput.trim()) return
+    setRootCodeSubmitting(true)
+    try {
+      if (rootCodeModal.mode === 'add') {
+        await handleAddAdmin(e, rootCodeInput.trim())
+      } else {
+        await handleChangeUserRole(rootCodeModal.username, 'root', rootCodeInput.trim())
+      }
+      setRootCodeModal(null)
+      setRootCodeInput('')
+    } finally {
+      setRootCodeSubmitting(false)
+    }
+  }
+
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-5xl mx-auto space-y-6">
       {securityNotice && (
         <div
           className={`p-3 rounded-xl border text-xs font-medium ${
@@ -119,194 +176,146 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="font-bold text-slate-900 text-sm">Доменная авторизация (Active Directory / OpenLDAP)</h3>
-            <p className="text-xs text-slate-500">Интеграция с корпоративной службой каталогов и резервный мастер-доступ</p>
-          </div>
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input
-              type="checkbox"
-              checked={securityConfig.dev_mode}
-              onChange={(e) => setSecurityConfig({ ...securityConfig, dev_mode: e.target.checked })}
-              className="sr-only peer"
-            />
-            <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Сервер контроллера домена (IP или Hostname)
-            </label>
-            <input
-              type="text"
-              value={securityConfig.ad_server}
-              onChange={(e) => setSecurityConfig({ ...securityConfig, ad_server: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
+      {isActorRoot && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-blue-600" />
+                <span>Доменная авторизация (строго LDAP / Active Directory)</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Локальные пароли отключены. Все пользователи проходят проверку учетных данных через контроллер домена.
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+              LDAP-ONLY
+            </span>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Доменная зона (например academy.org)
-            </label>
-            <input
-              type="text"
-              value={securityConfig.ad_domain}
-              onChange={(e) => setSecurityConfig({ ...securityConfig, ad_domain: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Сервер контроллера домена (IP или Hostname)
+              </label>
+              <input
+                type="text"
+                value={securityConfig.ad_server}
+                onChange={(e) => setSecurityConfig({ ...securityConfig, ad_server: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Доменная зона (например academy.org)
+              </label>
+              <input
+                type="text"
+                value={securityConfig.ad_domain}
+                onChange={(e) => setSecurityConfig({ ...securityConfig, ad_domain: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Логин главного администратора</label>
-            <input
-              type="text"
-              value={securityConfig.initial_admin}
-              onChange={(e) => setSecurityConfig({ ...securityConfig, initial_admin: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">DEV-пароль (резервный мастер-пароль)</label>
-            <input
-              type="password"
-              value={securityConfig.dev_password || ''}
-              onChange={(e) => setSecurityConfig({ ...securityConfig, dev_password: e.target.value })}
-              placeholder="Введите новый пароль..."
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={handleSaveSecurity}
+              disabled={savingSecurity}
+              className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+            >
+              {savingSecurity ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>Сохранить параметры LDAP/AD</span>
+            </button>
           </div>
         </div>
-
-        <div className="flex justify-end pt-2">
-          <button
-            type="button"
-            onClick={handleSaveSecurity}
-            disabled={savingSecurity}
-            className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-          >
-            {savingSecurity ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>Сохранить параметры AD</span>
-          </button>
-        </div>
-      </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-        <div>
-          <h3 className="font-bold text-slate-900 text-sm">Управление пользователями и правами</h3>
-          <p className="text-xs text-slate-500">
-            Назначение доменных пользователей с гибким разграничением доступа к разделам
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-slate-900 text-sm">Пользователи, роли и доступ к вкладкам</h3>
+            <p className="text-xs text-slate-500">
+              Роли: <span className="font-semibold text-rose-700">root</span> (полный контроль),{' '}
+              <span className="font-semibold text-indigo-700">admin</span> (управление без привилегий root),{' '}
+              <span className="font-semibold text-amber-700">laborant</span> (правка расписания),{' '}
+              <span className="font-semibold text-slate-700">user</span> (только просмотр).
+            </p>
+          </div>
         </div>
 
-        <form onSubmit={handleAddAdmin} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+        <form onSubmit={handleSubmitForm} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
             <input
               type="text"
-              placeholder="Логин (например: ivanov.i.i)..."
+              placeholder="Доменный логин (например: ivanov.i.i)"
               value={newAdminLogin}
               onChange={(e) => setNewAdminLogin(e.target.value)}
-              className="sm:col-span-3 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="sm:col-span-4 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <input
               type="text"
-              placeholder="ФИО (необязательно)"
+              placeholder="ФИО (для отображения и уведомлений)"
               value={newAdminFullName}
               onChange={(e) => setNewAdminFullName(e.target.value)}
-              className="sm:col-span-3 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="sm:col-span-4 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <select
               value={newAdminRole}
-              onChange={(e) => setNewAdminRole(e.target.value as 'owner' | 'admin' | 'editor' | 'viewer')}
+              onChange={(e) => setNewAdminRole(e.target.value as UserRoleType)}
               className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
+              <option value="user">user</option>
+              <option value="laborant">laborant</option>
               <option value="admin">admin</option>
-              <option value="editor">editor</option>
-              <option value="viewer">viewer</option>
-              <option value="owner">owner</option>
+              {isActorRoot && <option value="root">root (по коду CLI)</option>}
             </select>
-            <input
-              type="password"
-              placeholder="Локальный пароль (опц.)"
-              value={newAdminPassword}
-              onChange={(e) => setNewAdminPassword(e.target.value)}
-              className="sm:col-span-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
             <button
               type="submit"
               disabled={!newAdminLogin.trim()}
               className="sm:col-span-2 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50 flex items-center justify-center gap-1.5"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>Добавить</span>
+              <span>Сохранить</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAdminPerms.can_view_admin}
-                onChange={(e) => setNewAdminPerms({ ...newAdminPerms, can_view_admin: e.target.checked })}
-                className="rounded text-blue-600"
-              />
-              <span>Административный центр</span>
-            </label>
+          <div className="space-y-2 pt-1">
+            <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+              Базовые разрешения
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs">
+              {ACTION_PERMS.map(([permKey, label]) => (
+                <label key={permKey} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(newAdminPerms[permKey])}
+                    onChange={(e) => setNewAdminPerms({ ...newAdminPerms, [permKey]: e.target.checked })}
+                    className="rounded text-blue-600"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
 
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAdminPerms.can_edit_schedule}
-                onChange={(e) => setNewAdminPerms({ ...newAdminPerms, can_edit_schedule: e.target.checked })}
-                className="rounded text-blue-600"
-              />
-              <span>Правка расписания</span>
-            </label>
-
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAdminPerms.can_manage_kiosk}
-                onChange={(e) => setNewAdminPerms({ ...newAdminPerms, can_manage_kiosk: e.target.checked })}
-                className="rounded text-blue-600"
-              />
-              <span>Табло и камера</span>
-            </label>
-
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAdminPerms.can_manage_theming}
-                onChange={(e) => setNewAdminPerms({ ...newAdminPerms, can_manage_theming: e.target.checked })}
-                className="rounded text-blue-600"
-              />
-              <span>Темы и цвета</span>
-            </label>
-
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAdminPerms.can_view_kafedra}
-                onChange={(e) => setNewAdminPerms({ ...newAdminPerms, can_view_kafedra: e.target.checked })}
-                className="rounded text-emerald-600"
-              />
-              <span className="font-semibold text-emerald-800">Личный состав</span>
-            </label>
-
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAdminPerms.can_view_journal}
-                onChange={(e) => setNewAdminPerms({ ...newAdminPerms, can_view_journal: e.target.checked })}
-                className="rounded text-sky-600"
-              />
-              <span className="font-semibold text-sky-800">Электронный журнал</span>
-            </label>
+            <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide pt-1">
+              Видимые вкладки админ-панели (custom_permissions)
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2 text-xs">
+              {TAB_PERMS.map(([tabKey, label]) => (
+                <label key={tabKey} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(newAdminPerms[tabKey])}
+                    onChange={(e) => setNewAdminPerms({ ...newAdminPerms, [tabKey]: e.target.checked })}
+                    className="rounded text-indigo-600"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
           </div>
         </form>
 
@@ -316,242 +325,294 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
               <tr>
                 <th className="py-2.5 px-4">Пользователь</th>
                 <th className="py-2.5 px-4">Роль и статус</th>
-                <th className="py-2.5 px-4">Права доступа</th>
+                <th className="py-2.5 px-4">Права и вкладки админ-панели</th>
                 <th className="py-2.5 px-4 text-right">Действие</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {adminsList.map((a) => (
-                <tr key={a.username} className={`hover:bg-slate-50/80 transition ${a.is_active === false ? 'opacity-60' : ''}`}>
-                  <td className="py-2.5 px-4 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-900">{a.username}</span>
-                      {a.is_superadmin && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-50 text-blue-700 border border-blue-200 font-bold">
-                          Owner
+              {adminsList.map((a) => {
+                const userRole = String(a.role || 'user').toLowerCase()
+                const isTargetRoot = userRole === 'root'
+                const canEditTarget = isActorRoot || !isTargetRoot
+                const badge = ROLE_LABELS[userRole] || ROLE_LABELS.user
+
+                return (
+                  <tr key={a.username} className={`hover:bg-slate-50/80 transition ${a.is_active === false ? 'opacity-60' : ''}`}>
+                    <td className="py-2.5 px-4 whitespace-nowrap align-top">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-slate-900">{a.username}</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] border font-bold uppercase ${badge.cls}`}>
+                          {badge.label}
                         </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {a.full_name && a.full_name !== a.username ? `${a.full_name} · ` : ''}
-                      добавлен: {a.added_by || 'Система'}
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-4 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <select
-                        disabled={a.is_superadmin}
-                        value={a.role || (a.is_superadmin ? 'owner' : 'admin')}
-                        onChange={(e) => handleChangeUserRole(a.username, e.target.value)}
-                        className="px-2 py-1 bg-white border border-slate-200 rounded text-[11px] font-medium disabled:opacity-60"
-                      >
-                        <option value="owner">owner</option>
-                        <option value="admin">admin</option>
-                        <option value="editor">editor</option>
-                        <option value="viewer">viewer</option>
-                      </select>
-                      {!a.is_superadmin && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleUserActive(a.username, a.is_active === false)}
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
-                            a.is_active === false
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          }`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {a.full_name && a.full_name !== a.username ? `${a.full_name} · ` : ''}
+                        добавлен: {a.added_by || 'LDAP'}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-4 whitespace-nowrap align-top">
+                      <div className="flex items-center gap-2">
+                        <select
+                          disabled={!canEditTarget}
+                          value={userRole}
+                          onChange={(e) => onRoleSelectChange(a.username, userRole, e.target.value)}
+                          className="px-2 py-1 bg-white border border-slate-200 rounded text-[11px] font-medium disabled:opacity-60"
                         >
-                          {a.is_active === false ? 'Отключен' : 'Активен'}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-4">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
-                      {(
-                        [
-                          ['can_view_admin', 'Админка'],
-                          ['can_edit_schedule', 'Расписание'],
-                          ['can_manage_kiosk', 'Табло'],
-                          ['can_manage_theming', 'Темы'],
-                          ['can_view_kafedra', 'Личный состав'],
-                          ['can_view_journal', 'Электронный журнал'],
-                        ] as Array<[keyof AdminPermissions, string]>
-                      ).map(([permKey, label]) => (
-                        <label
-                          key={permKey}
-                          className={`flex items-center gap-1 select-none ${
-                            a.is_superadmin ? 'opacity-60 cursor-default' : 'cursor-pointer'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={a.is_superadmin}
-                            checked={Boolean(a.permissions?.[permKey])}
-                            onChange={() => handleToggleAdminPermission(a.username, a.permissions, permKey)}
-                            className="rounded text-blue-600 focus:ring-0"
-                          />
-                          <span className="text-slate-700">{label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
-                      {passwordEditUser === a.username ? (
-                        <div className="inline-flex items-center gap-1">
-                          <input
-                            type="password"
-                            placeholder="Новый пароль"
-                            value={passwordEditValue}
-                            onChange={(e) => setPasswordEditValue(e.target.value)}
-                            className="w-28 px-2 py-1 bg-white border border-slate-200 rounded text-[11px]"
-                          />
+                          <option value="user">user</option>
+                          <option value="laborant">laborant</option>
+                          <option value="admin">admin</option>
+                          {(isActorRoot || isTargetRoot) && <option value="root">root</option>}
+                        </select>
+                        {canEditTarget && (
                           <button
                             type="button"
-                            onClick={() => handleUpdateUserPassword(a.username)}
-                            className="px-2 py-1 bg-blue-600 text-white rounded text-[10px] font-bold hover:bg-blue-700"
+                            onClick={() => handleToggleUserActive(a.username, a.is_active === false)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
+                              a.is_active === false
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
                           >
-                            OK
+                            {a.is_active === false ? 'Отключен' : 'Активен'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPasswordEditUser(null)
-                              setPasswordEditValue('')
-                            }}
-                            className="px-1.5 py-1 bg-slate-100 text-slate-600 rounded text-[10px]"
-                          >
-                            Отмена
-                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-4 align-top">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                          {ACTION_PERMS.map(([permKey, label]) => (
+                            <label
+                              key={permKey}
+                              className={`flex items-center gap-1 select-none ${
+                                isTargetRoot || !canEditTarget ? 'opacity-60 cursor-default' : 'cursor-pointer'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={isTargetRoot || !canEditTarget}
+                                checked={Boolean(a.permissions?.[permKey])}
+                                onChange={() => handleToggleAdminPermission(a.username, a.permissions, permKey)}
+                                className="rounded text-blue-600 focus:ring-0"
+                              />
+                              <span className="text-slate-700">{label}</span>
+                            </label>
+                          ))}
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPasswordEditUser(a.username)
-                            setPasswordEditValue('')
-                          }}
-                          className="p-1 text-slate-400 hover:text-blue-600 rounded transition"
-                          title={a.has_password ? 'Сменить пароль' : 'Задать пароль'}
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {!a.is_superadmin && (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] pt-1 border-t border-slate-100">
+                          <span className="text-slate-400 font-semibold uppercase">Вкладки:</span>
+                          {TAB_PERMS.map(([tabKey, label]) => (
+                            <label
+                              key={tabKey}
+                              className={`flex items-center gap-1 select-none ${
+                                isTargetRoot || !canEditTarget ? 'opacity-60 cursor-default' : 'cursor-pointer'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={isTargetRoot || !canEditTarget}
+                                checked={Boolean(a.permissions?.[tabKey])}
+                                onChange={() => handleToggleAdminPermission(a.username, a.permissions, tabKey)}
+                                className="rounded text-indigo-600 focus:ring-0"
+                              />
+                              <span className="text-slate-600">{label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap align-top">
+                      {canEditTarget ? (
                         <button
                           type="button"
                           onClick={() => handleDeleteAdmin(a.username)}
-                          className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition"
                           title="Удалить пользователя"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                          <Lock className="w-3 h-3" /> Защищён
+                        </span>
                       )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-        <div>
-          <h3 className="font-bold text-slate-900 text-sm">Подключение к PostgreSQL (Основная база)</h3>
-          <p className="text-xs text-slate-500">
-            Реквизиты подключения к базе данных расписания и горячая перезагрузка пула
-          </p>
+      {isActorRoot && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+          <div>
+            <h3 className="font-bold text-slate-900 text-sm">Подключение к PostgreSQL (Основная база)</h3>
+            <p className="text-xs text-slate-500">
+              Реквизиты подключения к базе данных расписания и горячая перезагрузка пула (только для root)
+            </p>
+          </div>
+
+          {dbNotice && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-medium ${
+                dbNotice.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {dbNotice.text}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Хост сервера БД</label>
+              <input
+                type="text"
+                value={dbConfig.host}
+                onChange={(e) => setDbConfig({ ...dbConfig, host: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Порт</label>
+              <input
+                type="number"
+                value={dbConfig.port}
+                onChange={(e) => setDbConfig({ ...dbConfig, port: Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Имя базы данных</label>
+              <input
+                type="text"
+                value={dbConfig.db_name}
+                onChange={(e) => setDbConfig({ ...dbConfig, db_name: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Пользователь</label>
+              <input
+                type="text"
+                value={dbConfig.user}
+                onChange={(e) => setDbConfig({ ...dbConfig, user: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Пароль (оставьте пустым, чтобы не менять текущий)
+              </label>
+              <input
+                type="password"
+                value={dbConfig.password}
+                onChange={(e) => setDbConfig({ ...dbConfig, password: e.target.value })}
+                placeholder="••••••••"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={handleTestDb}
+              disabled={testingDb}
+              className="flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition disabled:opacity-50"
+            >
+              {testingDb && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Проверить соединение</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveDb}
+              disabled={savingDb}
+              className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+            >
+              {savingDb ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>Сохранить и перезапустить пул</span>
+            </button>
+          </div>
         </div>
+      )}
 
-        {dbNotice && (
-          <div
-            className={`p-3 rounded-xl border text-xs font-medium ${
-              dbNotice.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            }`}
+      {rootCodeModal && (
+        <div className="fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmRootCode}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4"
           >
-            {dbNotice.text}
-          </div>
-        )}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Подтверждение назначения роли ROOT</h4>
+                  <p className="text-xs text-slate-500">Пользователь: {rootCodeModal.username}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRootCodeModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Хост сервера БД</label>
-            <input
-              type="text"
-              value={dbConfig.host}
-              onChange={(e) => setDbConfig({ ...dbConfig, host: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 space-y-1.5">
+              <div>Для выдачи максимальных прав выполните в консоли сервера команду:</div>
+              <code className="block px-2.5 py-1.5 bg-slate-900 text-emerald-400 rounded-lg font-mono text-[11px]">
+                python -m app.cli get-root-code
+              </code>
+              <div className="text-[11px] text-slate-500">
+                Полученный одноразовый код действует 10 минут.
+              </div>
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Порт</label>
-            <input
-              type="number"
-              value={dbConfig.port}
-              onChange={(e) => setDbConfig({ ...dbConfig, port: Number(e.target.value) })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Одноразовый код подтверждения</label>
+              <input
+                type="text"
+                required
+                autoFocus
+                placeholder="ARGUS-XXXX-XXXX-XXXX"
+                value={rootCodeInput}
+                onChange={(e) => setRootCodeInput(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono uppercase focus:ring-2 focus:ring-rose-500 focus:outline-none"
+              />
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Имя базы данных</label>
-            <input
-              type="text"
-              value={dbConfig.db_name}
-              onChange={(e) => setDbConfig({ ...dbConfig, db_name: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Пользователь</label>
-            <input
-              type="text"
-              value={dbConfig.user}
-              onChange={(e) => setDbConfig({ ...dbConfig, user: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Пароль к базе данных (оставьте пустым для сохранения текущего)
-            </label>
-            <input
-              type="password"
-              placeholder="••••••••"
-              value={dbConfig.password}
-              onChange={(e) => setDbConfig({ ...dbConfig, password: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRootCodeModal(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={rootCodeSubmitting || !rootCodeInput.trim()}
+                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {rootCodeSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Подтвердить и выдать ROOT</span>
+              </button>
+            </div>
+          </form>
         </div>
-
-        <div className="flex items-center justify-between pt-2">
-          <button
-            type="button"
-            onClick={handleTestDb}
-            disabled={testingDb}
-            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition disabled:opacity-50"
-          >
-            {testingDb ? 'Проверка...' : 'Проверить соединение'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSaveDb}
-            disabled={savingDb}
-            className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-          >
-            {savingDb ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>Сохранить и перезапустить пул</span>
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   )
 }

@@ -1,7 +1,15 @@
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react'
 import axios from 'axios'
 import type { ReferencesData, ScheduleEvent, KioskSettings } from './types/schedule'
-import { fetchKioskSettings } from './api'
+import {
+  ackMissedErrors,
+  fetchKioskSettings,
+  fetchMyNotifications,
+  markNotificationsRead,
+  type MissedErrorItem,
+  type TeacherNotificationItem,
+} from './api'
+import type { AdminTabKey } from './components/admin/types'
 import { useKioskSocket } from './context/WebSocketContext'
 import { ModernCard } from './components/ModernCard'
 import type { FacultyItem } from './components/FacultyColorsModal'
@@ -60,6 +68,11 @@ import {
   Sun,
   Moon,
   AlertCircle,
+  AlertTriangle,
+  Bell,
+  BellOff,
+  CheckCheck,
+  Laptop,
 } from 'lucide-react'
 
 export function App() {
@@ -74,9 +87,20 @@ export function App() {
 
   // Прямой переход на автономную панель управления администратора
   if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
+    let savedPerms: any = null
+    try {
+      const raw = localStorage.getItem('user_permissions')
+      savedPerms = raw ? JSON.parse(raw) : null
+    } catch {
+      savedPerms = null
+    }
     return (
       <Suspense fallback={<div className="min-h-screen bg-slate-100" />}>
-        <AdminPanel />
+        <AdminPanel
+          currentUser={localStorage.getItem('current_username') || ''}
+          currentUserRole={localStorage.getItem('exact_role') || localStorage.getItem('user_role') || 'user'}
+          userPermissions={savedPerms}
+        />
       </Suspense>
     )
   }
@@ -692,6 +716,120 @@ export function App() {
     localStorage.setItem('site_theme', siteTheme)
   }, [siteTheme])
 
+  const [exactRole, setExactRole] = useState<string>(() => {
+    return localStorage.getItem('exact_role') || localStorage.getItem('user_role') || 'user'
+  })
+
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTabKey | undefined>(undefined)
+
+  // Модалка пропущенных ошибок при входе (для root и admin)
+  const [missedErrorsModal, setMissedErrorsModal] = useState<MissedErrorItem[]>([])
+
+  // Персональные уведомления преподавателя (строгая привязка к доверенному ПК по логину)
+  const [trustedPcOwner, setTrustedPcOwner] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem('argus_trusted_pc_binding')
+      if (!raw) return ''
+      const parsed = JSON.parse(raw)
+      return parsed && parsed.token && parsed.username ? String(parsed.username).toLowerCase() : ''
+    } catch {
+      return ''
+    }
+  })
+  const [isNotifMenuOpen, setIsNotifMenuOpen] = useState(false)
+  const [notificationsList, setNotificationsList] = useState<TeacherNotificationItem[]>([])
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0)
+  const [matchedTeacherIds, setMatchedTeacherIds] = useState<number[]>([])
+  const [notifToast, setNotifToast] = useState<TeacherNotificationItem | null>(null)
+
+  const normalizedLogin = (currentUsername || '').trim().toLowerCase()
+  const isAuthenticatedAccount = Boolean(
+    normalizedLogin && normalizedLogin !== 'гость' && localStorage.getItem('auth_token') !== 'guest_session'
+  )
+  const isPcTrustedForUser = Boolean(
+    isAuthenticatedAccount && trustedPcOwner && trustedPcOwner === normalizedLogin
+  )
+
+  const handleTrustThisPc = async () => {
+    if (!isAuthenticatedAccount) return
+    const randomToken =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    localStorage.setItem(
+      'argus_trusted_pc_binding',
+      JSON.stringify({ username: normalizedLogin, token: randomToken, boundAt: new Date().toISOString() })
+    )
+    setTrustedPcOwner(normalizedLogin)
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission()
+      } catch {
+        // Игнорируем отказ браузера
+      }
+    }
+  }
+
+  const handleUntrustThisPc = () => {
+    localStorage.removeItem('argus_trusted_pc_binding')
+    setTrustedPcOwner('')
+    setNotificationsList([])
+    setUnreadNotifCount(0)
+  }
+
+  const loadTeacherNotifications = async () => {
+    if (!isPcTrustedForUser) return
+    try {
+      const res = await fetchMyNotifications(30)
+      setNotificationsList(res.items || [])
+      setUnreadNotifCount(res.unread_count || 0)
+      setMatchedTeacherIds(res.matched_teacher_ids || [])
+    } catch {
+      // Не мешаем работе интерфейса при сетевом сбое
+    }
+  }
+
+  useEffect(() => {
+    if (isPcTrustedForUser) {
+      loadTeacherNotifications()
+    } else {
+      setNotificationsList([])
+      setUnreadNotifCount(0)
+      setNotifToast(null)
+    }
+  }, [isPcTrustedForUser, normalizedLogin])
+
+  useEffect(() => {
+    if (!isPcTrustedForUser || !lastMessage) return
+    if (lastMessage.event === 'TEACHER_NOTIFICATION' && Array.isArray(lastMessage.notifications)) {
+      const mine = (lastMessage.notifications as TeacherNotificationItem[]).filter((item) => {
+        const recU = (item.recipient_username || '').trim().toLowerCase()
+        if (recU && recU === normalizedLogin) return true
+        if (!recU && item.teacher_id && matchedTeacherIds.includes(item.teacher_id)) return true
+        return false
+      })
+      if (mine.length > 0) {
+        setNotificationsList((prev) => {
+          const seen = new Set(prev.map((x) => x.id))
+          const fresh = mine.filter((x) => !seen.has(x.id))
+          return [...fresh, ...prev].slice(0, 40)
+        })
+        setUnreadNotifCount((prev) => prev + mine.length)
+        const latest = mine[0]
+        setNotifToast(latest)
+        setTimeout(() => setNotifToast((cur) => (cur?.id === latest.id ? null : cur)), 7000)
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            new Notification(latest.title, { body: latest.message })
+          } catch {
+            // Браузер заблокировал нативное уведомление
+          }
+        }
+      }
+    }
+  }, [lastMessage, isPcTrustedForUser, normalizedLogin, matchedTeacherIds])
+
   // Гранулярные права пользователя
   const [userPermissions, setUserPermissions] = useState<any>(() => {
     try {
@@ -714,13 +852,19 @@ export function App() {
       .then((res) => {
         if (res.data?.authenticated && res.data?.permissions) {
           const nextRole = res.data.is_admin ? 'admin' : 'user'
+          const nextExactRole = res.data.role || nextRole
           const nextSuper = Boolean(res.data.is_superadmin)
           setUserRole(nextRole)
+          setExactRole(nextExactRole)
           setIsSuperAdmin(nextSuper)
           setUserPermissions(res.data.permissions)
           localStorage.setItem('user_role', nextRole)
+          localStorage.setItem('exact_role', nextExactRole)
           localStorage.setItem('is_superadmin', String(nextSuper))
           localStorage.setItem('user_permissions', JSON.stringify(res.data.permissions))
+          if (Array.isArray(res.data.missed_errors) && res.data.missed_errors.length > 0) {
+            setMissedErrorsModal(res.data.missed_errors)
+          }
         } else if (res.data && res.data.authenticated === false) {
           localStorage.removeItem('auth_token')
           localStorage.removeItem('user_permissions')
@@ -749,12 +893,16 @@ export function App() {
     role: 'user' | 'admin',
     isSuper?: boolean,
     username?: string,
-    permissions?: any
+    permissions?: any,
+    serverRole?: string,
+    missedErrors?: any[]
   ) => {
     const user = username || ''
     const superAdminFlag = Boolean(isSuper)
+    const cleanExactRole = serverRole || role
 
     setUserRole(role)
+    setExactRole(cleanExactRole)
     setIsSuperAdmin(superAdminFlag)
     setCurrentUsername(user)
     if (permissions) {
@@ -762,9 +910,15 @@ export function App() {
     } else {
       setUserPermissions(null)
     }
+    if (Array.isArray(missedErrors) && missedErrors.length > 0) {
+      setMissedErrorsModal(missedErrors)
+    } else {
+      setMissedErrorsModal([])
+    }
     setCurrentPage('schedule')
 
     localStorage.setItem('user_role', role)
+    localStorage.setItem('exact_role', cleanExactRole)
     localStorage.setItem('is_superadmin', String(superAdminFlag))
     localStorage.setItem('current_username', user)
   }
@@ -773,14 +927,20 @@ export function App() {
     axios.post('/api/v1/admin/logout').catch(() => {})
     localStorage.removeItem('auth_token')
     localStorage.removeItem('user_role')
+    localStorage.removeItem('exact_role')
     localStorage.removeItem('is_superadmin')
     localStorage.removeItem('current_username')
     localStorage.removeItem('user_permissions')
 
     setUserRole('user')
+    setExactRole('user')
     setIsSuperAdmin(false)
     setCurrentUsername('')
     setUserPermissions(null)
+    setNotificationsList([])
+    setUnreadNotifCount(0)
+    setMissedErrorsModal([])
+    setIsNotifMenuOpen(false)
     setIsProfileMenuOpen(false)
     setCurrentPage('login')
   }
@@ -1083,6 +1243,128 @@ export function App() {
           </button>
 
           <div className="h-4 w-px bg-slate-300 dark:bg-slate-700" />
+
+          {/* КОЛОКОЛЬЧИК УВЕДОМЛЕНИЙ ПРЕПОДАВАТЕЛЯ (ЗАЩИТА ОБЩЕГО ПК) */}
+          {isAuthenticatedAccount && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsNotifMenuOpen((prev) => !prev)}
+                className={`relative flex items-center justify-center w-9 h-9 rounded-xl border transition ${
+                  isPcTrustedForUser
+                    ? 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                    : 'border-amber-300/70 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                }`}
+                title={
+                  isPcTrustedForUser
+                    ? 'Уведомления об изменениях расписания'
+                    : 'ПК не подтвержден — уведомления отключены'
+                }
+              >
+                {isPcTrustedForUser ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                {isPcTrustedForUser && unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                  </span>
+                )}
+              </button>
+
+              {isNotifMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-[55]" onClick={() => setIsNotifMenuOpen(false)} />
+                  <div className="absolute right-0 top-12 z-[60] w-80 sm:w-96 rounded-2xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-white">
+                    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                      <div className="text-xs font-bold">Персональные уведомления</div>
+                      {isPcTrustedForUser && unreadNotifCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await markNotificationsRead()
+                            setNotificationsList((prev) => prev.map((x) => ({ ...x, is_read: true })))
+                            setUnreadNotifCount(0)
+                          }}
+                          className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          <span>Прочитать все</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {!isPcTrustedForUser ? (
+                      <div className="p-4 space-y-3">
+                        <div className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                          <Laptop className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              Защита общих компьютеров
+                            </div>
+                            <p className="mt-1 text-[11px] leading-relaxed">
+                              Уведомления о заменах и переносах ваших пар отключены по умолчанию, чтобы посторонние не видели чужое расписание на общем ПК.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleTrustThisPc}
+                          className="w-full py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition"
+                        >
+                          Это мой рабочий ПК — включить уведомления
+                        </button>
+                      </div>
+                    ) : (
+                      <div>
+                        <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                          {notificationsList.length === 0 ? (
+                            <div className="py-8 px-4 text-center text-xs text-slate-400">
+                              Новых уведомлений об изменениях расписания нет
+                            </div>
+                          ) : (
+                            notificationsList.map((n) => (
+                              <div
+                                key={n.id}
+                                onClick={async () => {
+                                  if (!n.is_read) {
+                                    await markNotificationsRead(n.id)
+                                    setNotificationsList((prev) =>
+                                      prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x))
+                                    )
+                                    setUnreadNotifCount((c) => Math.max(0, c - 1))
+                                  }
+                                }}
+                                className={`px-4 py-3 text-xs cursor-pointer transition hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
+                                  n.is_read ? 'opacity-70' : 'bg-blue-50/50 dark:bg-blue-950/20'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-900 dark:text-white">{n.title}</span>
+                                  {!n.is_read && <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />}
+                                </div>
+                                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                                  {n.message}
+                                </p>
+                                <div className="text-[10px] font-mono text-slate-400 mt-1">{n.created_at}</div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                        <div className="px-4 py-2 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                          <span className="text-[10px] text-slate-500">Привязан: {normalizedLogin}</span>
+                          <button
+                            type="button"
+                            onClick={handleUntrustThisPc}
+                            className="text-[11px] font-semibold text-rose-600 hover:underline"
+                          >
+                            Отвязать этот ПК
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {/* ВЫПАДАЮЩЕЕ МЕНЮ ПРОФИЛЯ: z-[60] поверх таблицы */}
           <div className="relative">
@@ -1786,10 +2068,93 @@ export function App() {
             isModal={true}
             onClose={() => {
               setIsAdminModalOpen(false)
+              setAdminInitialTab(undefined)
               syncMyPermissions()
             }}
             currentUser={currentUsername}
+            currentUserRole={exactRole}
+            userPermissions={userPermissions}
+            initialTab={adminInitialTab}
           />
+        )}
+
+        {missedErrorsModal.length > 0 && (exactRole === 'root' || exactRole === 'admin') && (
+          <div className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 shadow-2xl overflow-hidden text-slate-900 dark:text-white">
+              <div className="px-5 py-4 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-600" />
+                  <div>
+                    <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200">
+                      Обнаружены пропущенные сбои системы ({missedErrorsModal.length})
+                    </h3>
+                    <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                      События зафиксированы в журнале аудита за время вашего отсутствия
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {missedErrorsModal.map((err) => (
+                  <div key={err.id} className="py-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-rose-700 dark:text-rose-400">{err.action_type}</span>
+                      <span className="font-mono text-[10px] text-slate-400">{err.created_at}</span>
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-300">
+                      {(err.details && (err.details.message || err.details.summary || err.details.reason)) ||
+                        `${err.entity_type} #${err.entity_id}`}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await ackMissedErrors().catch(() => {})
+                    setMissedErrorsModal([])
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-100 transition"
+                >
+                  Понятно
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await ackMissedErrors().catch(() => {})
+                    setMissedErrorsModal([])
+                    setAdminInitialTab('audit')
+                    setIsAdminModalOpen(true)
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition"
+                >
+                  Перейти в журнал аудита
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {notifToast && (
+          <div className="fixed bottom-5 right-5 z-[110] max-w-sm bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 shadow-2xl rounded-2xl p-4 text-xs text-slate-900 dark:text-white animate-fade-in">
+            <div className="flex items-start gap-2.5">
+              <Bell className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <div className="font-bold">{notifToast.title}</div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">{notifToast.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotifToast(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         )}
 
         {lessonModalConfig.isOpen && (

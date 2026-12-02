@@ -752,13 +752,13 @@ export const KioskDisplay: React.FC = () => {
                 АРГУС
               </span>
               <span
-                className={`px-2 py-0.5 rounded text-[10px] 2xl:text-[11px] font-black uppercase tracking-widest ${
+                className={`px-2 py-0.5 rounded text-[10px] 2xl:text-[11px] font-black tracking-wide ${
                   isDark
                     ? 'bg-sky-950/80 text-sky-300 border border-sky-800'
                     : 'bg-sky-100 text-sky-800 border border-sky-300'
                 }`}
               >
-                ТАБЛО
+                12 кафедра
               </span>
             </div>
             <div

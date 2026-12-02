@@ -13,7 +13,6 @@ SOURCE_DB_CONFIG_PATH = DATA_DIR / "source_db_config.json"
 
 DEFAULT_DB_HOST = "217.60.98.50"
 DEFAULT_DB_PASSWORD = "12345678"
-DEFAULT_DEV_PASSWORD = "12345678"
 
 
 def _read_json_file(path: Path, label: str) -> Dict[str, Any]:
@@ -83,11 +82,7 @@ class Settings(BaseSettings):
     SOURCE_DB_PASSWORD: str = ""
     SOURCE_DB_NAME: str = "organaizer_source"
 
-    # Active Directory / LDAP и безопасность
-    dev_mode: bool = True
-    dev_password: str = DEFAULT_DEV_PASSWORD
-    initial_admin: str = "admin"
-    ADMIN_INITIAL_PASSWORD: str = ""
+    # Active Directory / LDAP (строго из .env / окружения)
     ad_server: str = "127.0.0.1"
     ad_domain: str = "academy.org"
 
@@ -145,9 +140,9 @@ class Settings(BaseSettings):
             if json_key not in custom:
                 continue
             val = custom[json_key]
-            if val is None or (isinstance(val, str) and not val.strip() and attr_name not in ("DB_PASSWORD", "SOURCE_DB_PASSWORD", "dev_password")):
+            if val is None or (isinstance(val, str) and not val.strip() and attr_name not in ("DB_PASSWORD", "SOURCE_DB_PASSWORD")):
                 continue
-            if respect_env and self._env_has(*env_names):
+            if respect_env and (attr_name in self.model_fields_set or self._env_has(*env_names)):
                 continue
             if attr_name in ("DB_PORT", "SOURCE_DB_PORT"):
                 try:
@@ -155,15 +150,19 @@ class Settings(BaseSettings):
                     applied_json = True
                 except (ValueError, TypeError):
                     pass
-            elif attr_name in ("SOURCE_DB_ENABLED", "dev_mode"):
+            elif attr_name == "SOURCE_DB_ENABLED":
                 setattr(self, attr_name, bool(val))
                 applied_json = True
             else:
                 setattr(self, attr_name, str(val))
                 applied_json = True
 
-        if respect_env and any(self._env_has(*env_names) for _, (_, env_names) in mapping.items()):
-            self._config_sources[source_group] = "ENV + JSON" if applied_json else "ENV"
+        env_present = any(
+            attr_name in self.model_fields_set or self._env_has(*env_names)
+            for _, (attr_name, env_names) in mapping.items()
+        )
+        if respect_env and env_present:
+            self._config_sources[source_group] = "ENV + JSON" if applied_json else "ENV/.env"
         elif applied_json:
             self._config_sources[source_group] = "JSON"
         else:
@@ -188,24 +187,17 @@ class Settings(BaseSettings):
         )
 
     def apply_custom_security_config(self, respect_env: bool = True) -> bool:
-        """Применяет параметры безопасности из data/security_config.json."""
+        """Применяет параметры AD/LDAP из data/security_config.json (только ad_server и ad_domain)."""
         custom = read_security_config_file()
-        applied = self._apply_mapped(
+        return self._apply_mapped(
             custom,
             {
                 "ad_server": ("ad_server", ("AD_SERVER", "ad_server")),
                 "ad_domain": ("ad_domain", ("AD_DOMAIN", "ad_domain")),
-                "initial_admin": ("initial_admin", ("INITIAL_ADMIN", "initial_admin")),
-                "dev_mode": ("dev_mode", ("DEV_MODE", "dev_mode")),
-                "dev_password": ("dev_password", ("DEV_PASSWORD", "dev_password")),
             },
             "security",
             respect_env=respect_env,
         )
-        if self.is_prod:
-            self.dev_mode = False
-            self.dev_password = ""
-        return applied
 
     def apply_custom_db_config(self, respect_env: bool = True) -> bool:
         """Применяет параметры подключения из файла data/db_config.json при его наличии."""
@@ -226,20 +218,10 @@ class Settings(BaseSettings):
     def enforce_environment_policy(self, raise_on_error: bool = True) -> None:
         """
         Строгая проверка конфигурации для режима APP_ENV=prod:
-        - принудительно отключает dev_mode и дефолтный dev_password;
         - запрещает запуск с зашитыми в коде дефолтными реквизитами БД.
         """
         if not self.is_prod:
             return
-
-        env_dev_mode = os.environ.get("DEV_MODE", "").strip().lower()
-        if raise_on_error and env_dev_mode in ("1", "true", "yes", "on"):
-            raise RuntimeError(
-                "[SECURITY] В режиме APP_ENV=prod запрещено включать DEV_MODE=true."
-            )
-
-        self.dev_mode = False
-        self.dev_password = ""
 
         if raise_on_error:
             if not self.DB_PASSWORD or self.DB_PASSWORD == DEFAULT_DB_PASSWORD:
@@ -256,7 +238,7 @@ class Settings(BaseSettings):
     def log_startup_summary(self, log: Optional[logging.Logger] = None) -> None:
         target = log or logging.getLogger("argus.config")
         target.info(
-            "Конфигурация [APP_ENV=%s]: db=%s:%s/%s (%s), ad=%s@%s (%s), dev_mode=%s, source_db=%s (%s)",
+            "Конфигурация [APP_ENV=%s]: db=%s:%s/%s (%s), ad=%s@%s (%s), source_db=%s (%s)",
             self.env_mode,
             self.DB_HOST,
             self.DB_PORT,
@@ -265,7 +247,6 @@ class Settings(BaseSettings):
             self.ad_domain,
             self.ad_server,
             self._config_sources.get("security", "default"),
-            self.dev_mode,
             self.SOURCE_DB_ENABLED,
             self._config_sources.get("source_db", "default"),
         )
