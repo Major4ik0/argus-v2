@@ -13,10 +13,11 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from starlette.concurrency import run_in_threadpool
 from starlette.responses import RedirectResponse, Response, StreamingResponse
 
-from .api.v1.admin import ARGUS_SESSION_COOKIE, is_user_admin, resolve_argus_token
+from .core import database
+from .core.security import ARGUS_SESSION_COOKIE
+from .services.admin_service import token_digest
 
 router = APIRouter(prefix="/tavern", include_in_schema=False)
 GRANT_COOKIE = "argus_tavern"
@@ -82,10 +83,22 @@ class Activation(BaseModel):
     phrase: str = Field(max_length=64)
 
 
-def _admin_session(request: Request) -> str:
+async def _tavern_session(request: Request) -> str:
     token = request.cookies.get(ARGUS_SESSION_COOKIE)
-    username = resolve_argus_token(token)
-    if not token or not username or not is_user_admin(username):
+    if not token or database.pool is None:
+        raise HTTPException(404)
+    async with database.pool.acquire() as conn:
+        allowed = await conn.fetchval(
+            """
+            SELECT TRUE
+            FROM public.argus_sessions AS session
+            JOIN public.argus_users AS account ON LOWER(account.username) = LOWER(session.username)
+            WHERE session.token_hash = $1 AND session.expires_at > NOW()
+              AND account.is_active AND account.tavern_access;
+            """,
+            token_digest(token),
+        )
+    if not allowed:
         raise HTTPException(404)
     return token
 
@@ -94,8 +107,8 @@ def _signature(token: str, expires: str) -> str:
     return hmac.new(GRANT_KEY, f"{expires}:{token}".encode(), hashlib.sha256).hexdigest()
 
 
-def _access(request: Request) -> None:
-    token = _admin_session(request)
+async def _access(request: Request) -> None:
+    token = await _tavern_session(request)
     expires, _, signature = request.cookies.get(GRANT_COOKIE, "").partition(".")
     if not (
         expires.isascii() and expires.isdecimal() and len(expires) <= 12
@@ -113,8 +126,8 @@ def _check_post(request: Request) -> None:
 
 
 @router.post("/activate", status_code=204)
-def activate(body: Activation, request: Request):
-    token = _admin_session(request)
+async def activate(body: Activation, request: Request):
+    token = await _tavern_session(request)
     _check_post(request)
     if not hmac.compare_digest(body.phrase.encode(), ENTRY_PHRASE):
         raise HTTPException(404)
@@ -131,14 +144,14 @@ def activate(body: Activation, request: Request):
 
 
 @router.get("")
-def redirect_to_game(request: Request):
-    _access(request)
+async def redirect_to_game(request: Request):
+    await _access(request)
     return RedirectResponse("/tavern/", headers={"Cache-Control": "no-store"})
 
 
 @router.api_route("/{resource:path}", methods=["GET", "POST"])
 async def game(request: Request, resource: str):
-    await run_in_threadpool(_access, request)
+    await _access(request)
     if any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
         raise HTTPException(404)
     if resource.startswith("api/folder/"):
@@ -178,7 +191,7 @@ async def game(request: Request, resource: str):
             async for chunk in result.aiter_bytes():
                 if resource == "api/events" and time.monotonic() >= next_check:
                     try:
-                        await run_in_threadpool(_access, request)
+                        await _access(request)
                     except HTTPException:
                         return
                     next_check = time.monotonic() + 10

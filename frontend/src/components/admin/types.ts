@@ -41,6 +41,7 @@ export interface AdminUserItem {
   is_superadmin: boolean
   permissions: AdminPermissions
   custom_permissions?: AdminPermissions
+  tavern_access?: boolean
 }
 
 export interface LogEntry {

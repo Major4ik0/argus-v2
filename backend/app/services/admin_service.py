@@ -323,6 +323,8 @@ class AdminService:
         ALTER TABLE public.argus_users
             ADD COLUMN IF NOT EXISTS last_seen_errors_at TIMESTAMP WITH TIME ZONE;
         ALTER TABLE public.argus_users
+            ADD COLUMN IF NOT EXISTS tavern_access BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE public.argus_users
             DROP COLUMN IF EXISTS password_hash;
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_argus_users_username_lower
