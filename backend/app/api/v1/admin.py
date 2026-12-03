@@ -148,6 +148,13 @@ class AdminUserItem(BaseModel):
     permissions: AdminPermissions
     custom_permissions: Optional[AdminPermissions] = None
 
+    tavern_access: Optional[bool] = None
+
+
+class TavernAccessUpdate(BaseModel):
+    username: str
+    enabled: bool
+
 
 class AddAdminRequest(BaseModel):
     username: str
@@ -421,13 +428,17 @@ async def ack_missed_errors(
     return {"success": True}
 
 
-@router.get("/users", response_model=List[AdminUserItem], summary="Список пользователей и прав из PostgreSQL")
+@router.get("/users", response_model=List[AdminUserItem], response_model_exclude_unset=True, summary="Список пользователей и прав из PostgreSQL")
 async def list_admins(
     actor: AuthenticatedUser = Depends(require_user_manager),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     service = AdminService(conn)
     users = await service.list_users()
+    grants = None
+    if actor.role == "root":
+        rows = await conn.fetch("SELECT id FROM public.argus_users WHERE tavern_access;")
+        grants = {row["id"] for row in rows}
     return [
         AdminUserItem(
             id=u["id"],
@@ -441,9 +452,30 @@ async def list_admins(
             is_superadmin=u["is_superadmin"],
             permissions=AdminPermissions(**u["permissions"]),
             custom_permissions=AdminPermissions(**u["custom_permissions"]),
+            **({"tavern_access": u["id"] in grants} if grants is not None else {}),
         )
         for u in users
     ]
+
+
+@router.post("/users/settings", include_in_schema=False, status_code=204)
+async def set_tavern_access(
+    payload: TavernAccessUpdate,
+    actor: AuthenticatedUser = Depends(require_root),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    updated = await conn.fetchval(
+        """
+        UPDATE public.argus_users
+        SET tavern_access = $2
+        WHERE LOWER(username) = $1
+        RETURNING id;
+        """,
+        payload.username.strip().lower(),
+        payload.enabled,
+    )
+    if updated is None:
+        raise HTTPException(404, "Пользователь не найден")
 
 
 @router.post("/users/add", summary="Создание/обновление пользователя админки в PostgreSQL")

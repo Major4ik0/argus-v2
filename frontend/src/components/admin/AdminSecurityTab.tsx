@@ -34,6 +34,7 @@ interface AdminSecurityTabProps {
     currentPerms: AdminPermissions,
     key: keyof AdminPermissions
   ) => Promise<void> | void
+  handleToggleTavernAccess: (username: string, enabled: boolean) => Promise<void>
   handleDeleteAdmin: (username: string) => Promise<void> | void
   dbNotice: { text: string; type: 'success' | 'error' } | null
   dbConfig: {
@@ -106,6 +107,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   handleChangeUserRole,
   handleToggleUserActive,
   handleToggleAdminPermission,
+  handleToggleTavernAccess,
   handleDeleteAdmin,
   dbNotice,
   dbConfig,
@@ -400,6 +402,17 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
                           ))}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] pt-1 border-t border-slate-100">
+                          {isActorRoot && typeof a.tavern_access === 'boolean' && (
+                            <label className="flex items-center gap-1">
+                              <input
+                                type="checkbox"
+                                checked={a.tavern_access}
+                                onChange={(event) => handleToggleTavernAccess(a.username, event.target.checked)}
+                                className="rounded text-indigo-600 focus:ring-0"
+                              />
+                              <span>Доступ к Таверне</span>
+                            </label>
+                          )}
                           <span className="text-slate-400 font-semibold uppercase">Вкладки:</span>
                           {TAB_PERMS.map(([tabKey, label]) => (
                             <label

@@ -947,7 +947,7 @@ export function App() {
 
   useEffect(() => {
     setTavernUnlocked(false)
-    if (currentPage !== 'schedule' || (userRole !== 'admin' && !isSuperAdmin)) return
+    if (currentPage !== 'schedule' || !currentUsername) return
 
     const phrase = 'Hearstone top 123'
     const controller = new AbortController()
@@ -1408,7 +1408,7 @@ export function App() {
                     </button>
                   )}
 
-                  {tavernUnlocked && (isAdmin || isSuperAdmin) && (
+                  {tavernUnlocked && (
                     <a
                       href="/tavern/"
                       className="block w-full px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-xl transition"

@@ -1318,6 +1318,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
+  const handleToggleTavernAccess = async (username: string, enabled: boolean) => {
+    try {
+      await axios.post('/api/v1/admin/users/settings', { username, enabled })
+      setAdminsList(users => users.map(user =>
+        user.username === username ? { ...user, tavern_access: enabled } : user
+      ))
+    } catch (error) {
+      alert(axios.isAxiosError(error) && error.response?.data?.detail || 'Ошибка изменения доступа к Таверне')
+    }
+  }
+
   // Смена роли пользователя
   const handleChangeUserRole = async (targetUser: string, role: string, rootCode?: string) => {
     const preset = ROLE_PRESETS[role as UserRoleType]
@@ -1787,6 +1798,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 handleChangeUserRole={handleChangeUserRole}
                 handleToggleUserActive={handleToggleUserActive}
                 handleToggleAdminPermission={handleToggleAdminPermission}
+                handleToggleTavernAccess={handleToggleTavernAccess}
                 handleDeleteAdmin={handleDeleteAdmin}
                 dbNotice={dbNotice}
                 dbConfig={dbConfig}
