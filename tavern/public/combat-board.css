@@ -13,6 +13,7 @@
 .combat-portrait-window{position:absolute;inset:2px;overflow:hidden;border:4px ridge #bd9966;
  border-radius:47% 47% 43% 43%;background:#33291f;box-shadow:inset 0 0 12px #0009,0 4px 9px #000a}
 .combat-portrait-window img{position:absolute;width:265%;max-width:none;height:auto;left:-82.5%;top:-32%;pointer-events:none}
+.combat-portrait-window.original-portrait img{inset:0;width:100%;height:100%;object-fit:cover}
 .combat-zone .golden .combat-portrait-window{border-color:#ffe298;box-shadow:0 0 12px #efb843aa}
 .combat-zone .hs-card.card>.full-card-image,.combat-zone .hs-card.card>.card-description,
 .combat-zone .hs-card.card>.token-name,.combat-zone .hs-card.card>.hs-tier{display:none}

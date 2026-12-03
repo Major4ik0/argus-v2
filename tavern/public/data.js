@@ -36,7 +36,24 @@
   keywords.stealth='Маскировка';keywords.poisonous='Ядовитость';
   const matchLibrary=typeof module!=='undefined'?require('./match-library'):root.MATCH_LIBRARY;
   const spellCards=typeof module!=='undefined'?require('./spell-cards'):root.TAVERN_SPELL_CARDS;spellCards.enrich(spells);
-  const data = { version: '0.31.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
+  const illustratedCreatures = [
+    'amber_lantern_keeper', 'amber_dock_patron', 'amber_shore_gunner',
+    'amber_forge_sentinel', 'amber_ossuary_guard', 'amber_pit_veteran',
+    'amber_rune_tender', 'amber_tide_runner', 'amber_fire_courier',
+    'amber_grave_marshal', 'amber_bonfire_wolf', 'amber_crossroads_hound',
+    'amber_amber_drake', 'amber_mirror_hatchling', 'amber_thunder_caller',
+    'amber_vault_shade', 'amber_watcher_in_mist', 'amber_skull_drummer',
+    'amber_salt_lecturer', 'amber_reef_chemist', 'amber_banner_carrier',
+    'amber_cathedral_shield', 'amber_arc_furnace', 'amber_bench_assembler',
+    'amber_crystal_bear', 'amber_warehouse_guard', 'amber_burning_dune',
+    'amber_forest_oracle', 'amber_grim_flint', 'amber_rift_harvester',
+    'amber_festival_organist', 'amber_basalt_guard', 'amber_wind_apprentice',
+    'aberration_tentacle', 'aberration_golem', 'amber_time_lantern',
+    'amber_time_sundial', 'amber_time_quartz', 'amber_time_wolf',
+    'amber_time_drake', 'amber_time_forge', 'amber_rift_keeper',
+  ];
+  const creatureArt = Object.fromEntries(illustratedCreatures.map(id=>[id,'assets/amber-creatures/'+id+'.jpg']));
+  const data = { creatureArt, version: '0.31.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
   if (typeof module !== 'undefined') module.exports = data;
   else root.GAME_DATA = data;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
