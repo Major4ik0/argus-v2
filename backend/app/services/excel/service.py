@@ -310,6 +310,16 @@ class ExcelService:
                 await ensure_stage2_tables(self.conn)
                 import_batch_id = str(uuid.uuid4())
                 async with self.conn.transaction():
+                    # Serialize imports that can write to the same schedule slots.
+                    await self.conn.fetch(
+                        """
+                        SELECT sh_var_id FROM public.nnz_schedule_variants
+                        WHERE sh_var_id = ANY($1::int[])
+                        ORDER BY sh_var_id
+                        FOR NO KEY UPDATE;
+                        """,
+                        sorted({item["sh_var_id"] for item in records}),
+                    )
                     for item in records:
                         existing_row = await self.conn.fetchrow(
                             """

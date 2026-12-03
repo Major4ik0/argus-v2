@@ -51,6 +51,10 @@ async def publish_pg_notify(
         if isinstance(conn_or_pool, asyncpg.pool.Pool):
             async with conn_or_pool.acquire() as conn:
                 await conn.execute("SELECT pg_notify($1, $2);", channel, msg)
+        elif conn_or_pool.is_in_transaction():
+            # A failed best-effort notification must not abort the caller's transaction.
+            async with conn_or_pool.transaction():
+                await conn_or_pool.execute("SELECT pg_notify($1, $2);", channel, msg)
         else:
             await conn_or_pool.execute("SELECT pg_notify($1, $2);", channel, msg)
         return True
@@ -69,6 +73,11 @@ async def broadcast_cluster_event(
     Рассылает WS-событие всем локальным клиентам текущего воркера и дублирует его
     через PostgreSQL NOTIFY другим Uvicorn-воркерам и vision-worker.
     """
+    if conn is not None and conn.is_in_transaction():
+        # LISTEN receives this event only after commit, including in the current worker.
+        await publish_pg_notify(conn, channel, payload)
+        return
+
     try:
         from .camera import camera_service
         await camera_service.ws_manager.broadcast(payload)

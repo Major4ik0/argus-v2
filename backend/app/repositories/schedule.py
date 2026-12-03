@@ -106,9 +106,10 @@ class ScheduleRepository:
             LIMIT 1;
         """
         try:
-            cal_row = await self.conn.fetchrow(sql_calendar, s_year_id, target_date)
-            if cal_row and cal_row["sh_var_id"]:
-                return cal_row["sh_var_id"]
+            async with self.conn.transaction():
+                cal_row = await self.conn.fetchrow(sql_calendar, s_year_id, target_date)
+                if cal_row and cal_row["sh_var_id"]:
+                    return cal_row["sh_var_id"]
         except Exception:
             pass
 
@@ -126,7 +127,8 @@ class ScheduleRepository:
         row = await self.conn.fetchrow(sql_direct, s_year_id, f"%{monday_str}%")
         if row and row["sh_var_id"]:
             try:
-                await ensure_variant_calendar_entry(self.conn, row["sh_var_id"], target_monday, target_sunday)
+                async with self.conn.transaction():
+                    await ensure_variant_calendar_entry(self.conn, row["sh_var_id"], target_monday, target_sunday)
             except Exception:
                 pass
             return row["sh_var_id"]
@@ -177,7 +179,8 @@ class ScheduleRepository:
         row = await self.conn.fetchrow(sql_date, acad_base_monday, s_year_id, target_date)
         if row and row["sh_var_id"]:
             try:
-                await ensure_variant_calendar_entry(self.conn, row["sh_var_id"], target_monday, target_sunday)
+                async with self.conn.transaction():
+                    await ensure_variant_calendar_entry(self.conn, row["sh_var_id"], target_monday, target_sunday)
             except Exception:
                 pass
             return row["sh_var_id"]
@@ -201,7 +204,8 @@ class ScheduleRepository:
         )
         if week_row and week_row["sh_var_id"]:
             try:
-                await ensure_variant_calendar_entry(self.conn, week_row["sh_var_id"], target_monday, target_sunday)
+                async with self.conn.transaction():
+                    await ensure_variant_calendar_entry(self.conn, week_row["sh_var_id"], target_monday, target_sunday)
             except Exception:
                 pass
             return week_row["sh_var_id"]
@@ -210,13 +214,21 @@ class ScheduleRepository:
         if s_year_id:
             new_var_name = f"Неделя {study_week} ({target_monday.strftime('%d.%m.%Y')} - {target_sunday.strftime('%d.%m.%Y')})"
             try:
-                new_var_id = await self.conn.fetchval(
-                    "INSERT INTO public.nnz_schedule_variants (sh_var_name, s_year_id) VALUES ($1, $2) RETURNING sh_var_id;",
-                    new_var_name, s_year_id
-                )
-                if new_var_id:
-                    await ensure_variant_calendar_entry(self.conn, new_var_id, target_monday, target_sunday)
-                    return new_var_id
+                async with self.conn.transaction():
+                    # Serialize automatic creation for the same calendar week.
+                    await self.conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('argus.schedule.variant'), $1);",
+                        target_monday.toordinal(),
+                    )
+                    variant_id = await self.conn.fetchval(sql_direct, s_year_id, f"%{monday_str}%")
+                    if variant_id is None:
+                        variant_id = await self.conn.fetchval(
+                            "INSERT INTO public.nnz_schedule_variants (sh_var_name, s_year_id) VALUES ($1, $2) RETURNING sh_var_id;",
+                            new_var_name, s_year_id
+                        )
+                    if variant_id:
+                        await ensure_variant_calendar_entry(self.conn, variant_id, target_monday, target_sunday)
+                        return variant_id
             except Exception:
                 pass
 
