@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import asyncpg
 
+from ..core.calendar_utils import extract_pair_number
 from .pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
 
 logger = logging.getLogger("argus.notifications")
@@ -192,14 +193,16 @@ async def snapshot_lesson_context(
         """
         SELECT s.sheid, s.cid, s.gid, s.teacher_mid, s.rid, s.sh_var_id,
                s.day_of_week, s.period, s.lesson_num,
-               COALESCE(NULLIF(TRIM(c.course_alias), ''), NULLIF(TRIM(c.course_title), ''), 'Дисциплина') AS discipline,
-               COALESCE(NULLIF(TRIM(g.gtitle), ''), 'Группа') AS group_name,
-               v.sh_var_name
+               COALESCE(NULLIF(TRIM(c.alias), ''), NULLIF(TRIM(c.title), ''), 'Дисциплина') AS discipline,
+               COALESCE(NULLIF(TRIM(g.name), ''), 'Группа') AS group_name,
+               p.short_time AS period_short_time, p.name AS period_name, v.sh_var_name
         FROM public.nnz_schedule s
         LEFT JOIN public.courses c ON c.cid = s.cid
         LEFT JOIN public.groupname g ON g.gid = s.gid
         LEFT JOIN public.nnz_schedule_variants v ON v.sh_var_id = s.sh_var_id
-        WHERE s.sheid = $1;
+        LEFT JOIN public.periods p ON p.lid = s.period
+        WHERE s.sheid = $1
+        FOR UPDATE OF s;
         """,
         sheid,
     )
@@ -210,10 +213,15 @@ async def snapshot_lesson_context(
     rooms_str = ""
     if rids:
         room_rows = await conn.fetch(
-            "SELECT rname FROM public.room WHERE rid = ANY($1::int[]) ORDER BY rname;",
+            """
+            SELECT COALESCE(NULLIF(TRIM(short_name), ''), NULLIF(TRIM(name), '')) AS room_name
+            FROM public.rooms
+            WHERE rid = ANY($1::int[])
+            ORDER BY room_name;
+            """,
             rids,
         )
-        rooms_str = ", ".join(str(r["rname"]).strip() for r in room_rows if r["rname"])
+        rooms_str = ", ".join(r["room_name"] for r in room_rows if r["room_name"])
 
     tmids = [int(x) for x in (row["teacher_mid"] or []) if x]
     teachers_str = ""
@@ -233,18 +241,11 @@ async def snapshot_lesson_context(
             t_names.append(f"{ln} {initials}".strip())
         teachers_str = ", ".join(t_names)
 
-    pair_num = None
-    if row["period"] is not None:
-        p_row = await conn.fetchrow(
-            "SELECT s_name FROM public.nnz_shedule_days WHERE lid = $1;",
-            int(row["period"]),
-        )
-        if p_row and p_row["s_name"]:
-            m = re.search(r"\d+", str(p_row["s_name"]))
-            if m:
-                pair_num = int(m.group(0))
-            else:
-                pair_num = str(p_row["s_name"]).strip()
+    pair_num = (
+        extract_pair_number(row["period_short_time"])
+        or extract_pair_number(row["period_name"])
+        or row["period"]
+    )
 
     return {
         "sheid": int(row["sheid"]),
@@ -254,7 +255,7 @@ async def snapshot_lesson_context(
         "group_name": row["group_name"],
         "rooms": rooms_str,
         "day_of_week": row["day_of_week"],
-        "pair": pair_num or row["period"],
+        "pair": pair_num,
         "variant_name": row["sh_var_name"] or "",
     }
 

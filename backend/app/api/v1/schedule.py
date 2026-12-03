@@ -172,20 +172,21 @@ async def create_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
-    new_id = await repo.create(payload.model_dump())
-    item = await repo.get_by_id(new_id)
-    ctx = await snapshot_lesson_context(conn, new_id)
-    summary = build_human_lesson_summary(ctx)
-    if ctx and ctx.get("teacher_mids"):
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=ctx["teacher_mids"],
-            change_type="schedule_create",
-            title="Добавлено новое занятие",
-            message=summary or "Вам добавлено новое занятие в расписание",
-            sheid=new_id,
-            details=ctx,
-        )
+    async with conn.transaction():
+        new_id = await repo.create(payload.model_dump())
+        item = await repo.get_by_id(new_id)
+        ctx = await snapshot_lesson_context(conn, new_id)
+        summary = build_human_lesson_summary(ctx)
+        if ctx and ctx.get("teacher_mids"):
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=ctx["teacher_mids"],
+                change_type="schedule_create",
+                title="Добавлено новое занятие",
+                message=summary or "Вам добавлено новое занятие в расписание",
+                sheid=new_id,
+                details=ctx,
+            )
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -208,34 +209,36 @@ async def update_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
-    before_ctx = await snapshot_lesson_context(conn, sheid)
-    success = await repo.update(sheid, payload.model_dump(exclude_unset=True))
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Запись расписания #{sheid} не найдена или не обновлена"
-        )
-    after_ctx = await snapshot_lesson_context(conn, sheid)
-    extra = None
-    title = "Изменение занятия"
-    if before_ctx and after_ctx and before_ctx.get("rooms") != after_ctx.get("rooms"):
-        extra = f"Ауд. {before_ctx.get('rooms') or '—'} -> {after_ctx.get('rooms') or '—'}"
-        title = "Смена аудитории"
-    elif before_ctx and after_ctx and set(before_ctx.get("teacher_mids", [])) != set(after_ctx.get("teacher_mids", [])):
-        extra = f"Преподаватель: {before_ctx.get('teacher_names') or '—'} -> {after_ctx.get('teacher_names') or '—'}"
-        title = "Замена преподавателя"
-    summary = build_human_lesson_summary(after_ctx or before_ctx, extra=extra)
-    affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
-    if affected_tids:
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=affected_tids,
-            change_type="schedule_update",
-            title=title,
-            message=summary or "В вашем расписании изменены параметры занятия",
-            sheid=sheid,
-            details=after_ctx or before_ctx,
-        )
+    async with conn.transaction():
+        before_ctx = await snapshot_lesson_context(conn, sheid)
+        success = await repo.update(sheid, payload.model_dump(exclude_unset=True))
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Запись расписания #{sheid} не найдена или не обновлена"
+            )
+        after_ctx = await snapshot_lesson_context(conn, sheid)
+        extra = None
+        title = "Изменение занятия"
+        if before_ctx and after_ctx and before_ctx.get("rooms") != after_ctx.get("rooms"):
+            extra = f"Ауд. {before_ctx.get('rooms') or '—'} -> {after_ctx.get('rooms') or '—'}"
+            title = "Смена аудитории"
+        elif before_ctx and after_ctx and set(before_ctx.get("teacher_mids", [])) != set(after_ctx.get("teacher_mids", [])):
+            extra = f"Преподаватель: {before_ctx.get('teacher_names') or '—'} -> {after_ctx.get('teacher_names') or '—'}"
+            title = "Замена преподавателя"
+        summary = build_human_lesson_summary(after_ctx or before_ctx, extra=extra)
+        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
+        if affected_tids:
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=affected_tids,
+                change_type="schedule_update",
+                title=title,
+                message=summary or "В вашем расписании изменены параметры занятия",
+                sheid=sheid,
+                details=after_ctx or before_ctx,
+            )
+        item = await repo.get_by_id(sheid)
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -246,7 +249,7 @@ async def update_schedule_item(
         entity_id=sheid,
         details={**payload.model_dump(exclude_unset=True), "summary": summary, **(after_ctx or {})},
     )
-    return await repo.get_by_id(sheid)
+    return item
 
 
 @router.patch("/item/{sheid}/move", response_model=ScheduleItemResponse, summary="Переместить пару (Drag-and-Drop)")
@@ -258,26 +261,28 @@ async def move_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
-    before_ctx = await snapshot_lesson_context(conn, sheid)
-    success = await repo.move_slot(sheid, payload.day_of_week, payload.period)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Не удалось переместить запись #{sheid}"
-        )
-    after_ctx = await snapshot_lesson_context(conn, sheid)
-    summary = build_human_lesson_summary(after_ctx or before_ctx)
-    affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
-    if affected_tids:
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=affected_tids,
-            change_type="schedule_move",
-            title="Перенос занятия",
-            message=summary or "Занятие перенесено на другое время",
-            sheid=sheid,
-            details=after_ctx or before_ctx,
-        )
+    async with conn.transaction():
+        before_ctx = await snapshot_lesson_context(conn, sheid)
+        success = await repo.move_slot(sheid, payload.day_of_week, payload.period)
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Не удалось переместить запись #{sheid}"
+            )
+        after_ctx = await snapshot_lesson_context(conn, sheid)
+        summary = build_human_lesson_summary(after_ctx or before_ctx)
+        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
+        if affected_tids:
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=affected_tids,
+                change_type="schedule_move",
+                title="Перенос занятия",
+                message=summary or "Занятие перенесено на другое время",
+                sheid=sheid,
+                details=after_ctx or before_ctx,
+            )
+        item = await repo.get_by_id(sheid)
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -288,7 +293,7 @@ async def move_schedule_item(
         entity_id=sheid,
         details={"day_of_week": payload.day_of_week, "period": payload.period, "summary": summary, **(after_ctx or {})},
     )
-    return await repo.get_by_id(sheid)
+    return item
 
 
 @router.delete("/item/{sheid}", status_code=status.HTTP_204_NO_CONTENT, summary="Удалить пару")
@@ -299,24 +304,25 @@ async def delete_schedule_item(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
-    before_ctx = await snapshot_lesson_context(conn, sheid)
-    success = await repo.delete(sheid)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Запись расписания #{sheid} не найдена"
-        )
-    summary = build_human_lesson_summary(before_ctx)
-    if before_ctx and before_ctx.get("teacher_mids"):
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=before_ctx["teacher_mids"],
-            change_type="schedule_delete",
-            title="Удаление / отмена занятия",
-            message=summary or f"Занятие #{sheid} удалено из расписания",
-            sheid=sheid,
-            details=before_ctx,
-        )
+    async with conn.transaction():
+        before_ctx = await snapshot_lesson_context(conn, sheid)
+        success = await repo.delete(sheid)
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Запись расписания #{sheid} не найдена"
+            )
+        summary = build_human_lesson_summary(before_ctx)
+        if before_ctx and before_ctx.get("teacher_mids"):
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=before_ctx["teacher_mids"],
+                change_type="schedule_delete",
+                title="Удаление / отмена занятия",
+                message=summary or f"Занятие #{sheid} удалено из расписания",
+                sheid=sheid,
+                details=before_ctx,
+            )
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -431,36 +437,37 @@ async def swap_schedule(
         )
 
     try:
-        before_ctx = await snapshot_lesson_context(conn, payload.schedule_id)
-        result = await repo.swap_lesson(
-            sheid=payload.schedule_id,
-            target_teacher_id=target_mid,
-            target_date=target_date_obj,
-            target_period=payload.target_period,
-            source_teacher_id=payload.source_teacher_id,
-        )
-        after_ctx = await snapshot_lesson_context(conn, payload.schedule_id)
-        summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.target_date)
-        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", [])) | {target_mid}
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=affected_tids,
-            change_type="substitution",
-            title="Замена / перенос занятия",
-            message=summary or f"Занятие перенесено на {payload.target_date} ({payload.target_period} пара)",
-            sheid=payload.schedule_id,
-            event_date=target_date_obj,
-            details=after_ctx or before_ctx,
-        )
-        await record_operational_alert_if_today(
-            conn,
-            sheid=payload.schedule_id,
-            change_type="substitution",
-            title="Срочная замена / перенос занятия",
-            event_date=target_date_obj,
-            actor_username=actor.username,
-            details={"target_teacher_id": target_mid, "target_period": payload.target_period},
-        )
+        async with conn.transaction():
+            before_ctx = await snapshot_lesson_context(conn, payload.schedule_id)
+            result = await repo.swap_lesson(
+                sheid=payload.schedule_id,
+                target_teacher_id=target_mid,
+                target_date=target_date_obj,
+                target_period=payload.target_period,
+                source_teacher_id=payload.source_teacher_id,
+            )
+            after_ctx = await snapshot_lesson_context(conn, payload.schedule_id)
+            summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.target_date)
+            affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", [])) | {target_mid}
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=affected_tids,
+                change_type="substitution",
+                title="Замена / перенос занятия",
+                message=summary or f"Занятие перенесено на {payload.target_date} ({payload.target_period} пара)",
+                sheid=payload.schedule_id,
+                event_date=target_date_obj,
+                details=after_ctx or before_ctx,
+            )
+            await record_operational_alert_if_today(
+                conn,
+                sheid=payload.schedule_id,
+                change_type="substitution",
+                title="Срочная замена / перенос занятия",
+                event_date=target_date_obj,
+                actor_username=actor.username,
+                details={"target_teacher_id": target_mid, "target_period": payload.target_period},
+            )
         await _notify_schedule_change()
         await log_audit_event(
             conn,
@@ -501,35 +508,36 @@ async def move_event_compat(
         raise HTTPException(status_code=400, detail="Неверный формат даты, ожидается YYYY-MM-DD")
 
     try:
-        before_ctx = await snapshot_lesson_context(conn, payload.event_id)
-        result = await repo.swap_lesson(
-            sheid=payload.event_id,
-            target_teacher_id=payload.target_teacher_id,
-            target_date=target_date_obj,
-            target_period=payload.target_period_id,
-        )
-        after_ctx = await snapshot_lesson_context(conn, payload.event_id)
-        summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.target_date)
-        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", [])) | {payload.target_teacher_id}
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=affected_tids,
-            change_type="schedule_move",
-            title="Перенос / замена занятия",
-            message=summary or f"Занятие перенесено на {payload.target_date}",
-            sheid=payload.event_id,
-            event_date=target_date_obj,
-            details=after_ctx or before_ctx,
-        )
-        await record_operational_alert_if_today(
-            conn,
-            sheid=payload.event_id,
-            change_type="schedule_move",
-            title="Срочный перенос занятия на сегодня",
-            event_date=target_date_obj,
-            actor_username=actor.username,
-            details={"target_teacher_id": payload.target_teacher_id, "target_period_id": payload.target_period_id},
-        )
+        async with conn.transaction():
+            before_ctx = await snapshot_lesson_context(conn, payload.event_id)
+            result = await repo.swap_lesson(
+                sheid=payload.event_id,
+                target_teacher_id=payload.target_teacher_id,
+                target_date=target_date_obj,
+                target_period=payload.target_period_id,
+            )
+            after_ctx = await snapshot_lesson_context(conn, payload.event_id)
+            summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.target_date)
+            affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", [])) | {payload.target_teacher_id}
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=affected_tids,
+                change_type="schedule_move",
+                title="Перенос / замена занятия",
+                message=summary or f"Занятие перенесено на {payload.target_date}",
+                sheid=payload.event_id,
+                event_date=target_date_obj,
+                details=after_ctx or before_ctx,
+            )
+            await record_operational_alert_if_today(
+                conn,
+                sheid=payload.event_id,
+                change_type="schedule_move",
+                title="Срочный перенос занятия на сегодня",
+                event_date=target_date_obj,
+                actor_username=actor.username,
+                details={"target_teacher_id": payload.target_teacher_id, "target_period_id": payload.target_period_id},
+            )
         await _notify_schedule_change()
         await log_audit_event(
             conn,
@@ -556,36 +564,37 @@ async def delete_event_compat(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     repo = ScheduleRepository(conn)
-    existing = await repo.get_by_id(event_id)
-    before_ctx = await snapshot_lesson_context(conn, event_id)
-    success = await repo.delete(event_id)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Занятие #{event_id} не найдено"
-        )
-    summary = build_human_lesson_summary(before_ctx)
-    if before_ctx and before_ctx.get("teacher_mids"):
-        await notify_schedule_change_for_teachers(
-            conn,
-            teacher_ids=before_ctx["teacher_mids"],
-            change_type="schedule_delete",
-            title="Отмена занятия",
-            message=summary or f"Занятие #{event_id} удалено из расписания",
-            sheid=event_id,
-            details=before_ctx,
-        )
-    if existing and existing.get("sh_var_id") and existing.get("day_of_week"):
-        await record_operational_alert_if_today(
-            conn,
-            sheid=event_id,
-            change_type="schedule_delete",
-            title=f"Отмена занятия на сегодня: {existing.get('course_alias') or existing.get('course_title') or 'Занятие'}",
-            sh_var_id=existing.get("sh_var_id"),
-            day_of_week=existing.get("day_of_week"),
-            actor_username=actor.username,
-            details={"group_name": existing.get("group_name")},
-        )
+    async with conn.transaction():
+        before_ctx = await snapshot_lesson_context(conn, event_id)
+        existing = await repo.get_by_id(event_id)
+        success = await repo.delete(event_id)
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Занятие #{event_id} не найдено"
+            )
+        summary = build_human_lesson_summary(before_ctx)
+        if before_ctx and before_ctx.get("teacher_mids"):
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=before_ctx["teacher_mids"],
+                change_type="schedule_delete",
+                title="Отмена занятия",
+                message=summary or f"Занятие #{event_id} удалено из расписания",
+                sheid=event_id,
+                details=before_ctx,
+            )
+        if existing and existing.get("sh_var_id") and existing.get("day_of_week"):
+            await record_operational_alert_if_today(
+                conn,
+                sheid=event_id,
+                change_type="schedule_delete",
+                title=f"Отмена занятия на сегодня: {existing.get('course_alias') or existing.get('course_title') or 'Занятие'}",
+                sh_var_id=existing.get("sh_var_id"),
+                day_of_week=existing.get("day_of_week"),
+                actor_username=actor.username,
+                details={"group_name": existing.get("group_name")},
+            )
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -681,217 +690,218 @@ async def create_event_compat(
         raise HTTPException(status_code=400, detail="Неверный формат даты YYYY-MM-DD")
 
     repo = ScheduleRepository(conn)
-    day_of_week = event_date_obj.isoweekday()
-    study_year_id = await repo.get_study_year_id_by_date(event_date_obj)
-    if not study_year_id:
-        study_year_id = await conn.fetchval(
-            "SELECT school_year FROM public.studyyears ORDER BY school_year DESC LIMIT 1;"
-        ) or 35
+    async with conn.transaction():
+        day_of_week = event_date_obj.isoweekday()
+        study_year_id = await repo.get_study_year_id_by_date(event_date_obj)
+        if not study_year_id:
+            study_year_id = await conn.fetchval(
+                "SELECT school_year FROM public.studyyears ORDER BY school_year DESC LIMIT 1;"
+            ) or 35
 
-    sh_var_id = payload.sh_var_id
-    if not sh_var_id:
-        sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
-    if not sh_var_id:
-        sh_var_id = await repo.get_default_variant(study_year_id)
+        sh_var_id = payload.sh_var_id
+        if not sh_var_id:
+            sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
+        if not sh_var_id:
+            sh_var_id = await repo.get_default_variant(study_year_id)
 
-    period_lid = await get_period_lid(conn, study_year_id, payload.period_id)
+        period_lid = await get_period_lid(conn, study_year_id, payload.period_id)
 
-    # 1. Определение преподавателей (teacher_mid массив)
-    t_mids: List[int] = []
-    if payload.teacher_mids and len(payload.teacher_mids) > 0:
-        t_mids = [int(m) for m in payload.teacher_mids]
-    elif payload.teacher_id:
-        t_mids = [int(payload.teacher_id)]
-    elif payload.teachers and len(payload.teachers) > 0:
-        for t_name in payload.teachers:
-            row = await conn.fetchrow(
-                "SELECT mid FROM public.people WHERE TRIM(CONCAT_WS(' ', lastname, firstname, patronymic)) ILIKE $1 OR lastname ILIKE $1 LIMIT 1;",
-                t_name.strip()
+        # 1. Определение преподавателей (teacher_mid массив)
+        t_mids: List[int] = []
+        if payload.teacher_mids and len(payload.teacher_mids) > 0:
+            t_mids = [int(m) for m in payload.teacher_mids]
+        elif payload.teacher_id:
+            t_mids = [int(payload.teacher_id)]
+        elif payload.teachers and len(payload.teachers) > 0:
+            for t_name in payload.teachers:
+                row = await conn.fetchrow(
+                    "SELECT mid FROM public.people WHERE TRIM(CONCAT_WS(' ', lastname, firstname, patronymic)) ILIKE $1 OR lastname ILIKE $1 LIMIT 1;",
+                    t_name.strip()
+                )
+                if row:
+                    t_mids.append(row["mid"])
+        if not t_mids:
+            t_mids = [payload.teacher_id or 1]
+        primary_mid = t_mids[0]
+
+        # 2. Определение типа и номера занятия
+        pair_type_id = payload.pair_type_id or payload.typeid
+        lesson_num = payload.lesson_num
+
+        clean_subj = (payload.subject_name or "").strip()
+        if not pair_type_id:
+            type_match = re.search(r"\[(.*?)\]", clean_subj)
+            if type_match:
+                t_alias = type_match.group(1).strip()
+                type_row = await conn.fetchrow(
+                    "SELECT typeid FROM public.eventtools WHERE alias ILIKE $1 OR typename ILIKE $1 LIMIT 1;",
+                    f"%{t_alias}%"
+                )
+                if type_row:
+                    pair_type_id = type_row["typeid"]
+                clean_subj = clean_subj.replace(type_match.group(0), "").strip()
+
+        if not pair_type_id:
+            def_type = await conn.fetchval(
+                "SELECT typeid FROM public.eventtools WHERE alias = 'ГЗ' OR alias = 'Л' ORDER BY typeid DESC LIMIT 1;"
             )
-            if row:
-                t_mids.append(row["mid"])
-    if not t_mids:
-        t_mids = [payload.teacher_id or 1]
-    primary_mid = t_mids[0]
+            pair_type_id = def_type or 76
 
-    # 2. Определение типа и номера занятия
-    pair_type_id = payload.pair_type_id or payload.typeid
-    lesson_num = payload.lesson_num
+        if lesson_num is None:
+            num_match = re.search(r"(?:зан\.?\s*№?|№)\s*(\d+)", clean_subj, re.IGNORECASE)
+            if num_match:
+                try:
+                    lesson_num = int(num_match.group(1))
+                except ValueError:
+                    pass
+                clean_subj = re.sub(r"\(?зан\.?\s*№?\s*\d+\)?", "", clean_subj, flags=re.IGNORECASE).strip()
 
-    clean_subj = (payload.subject_name or "").strip()
-    if not pair_type_id:
-        type_match = re.search(r"\[(.*?)\]", clean_subj)
-        if type_match:
-            t_alias = type_match.group(1).strip()
-            type_row = await conn.fetchrow(
-                "SELECT typeid FROM public.eventtools WHERE alias ILIKE $1 OR typename ILIKE $1 LIMIT 1;",
-                f"%{t_alias}%"
-            )
-            if type_row:
-                pair_type_id = type_row["typeid"]
-            clean_subj = clean_subj.replace(type_match.group(0), "").strip()
-
-    if not pair_type_id:
-        def_type = await conn.fetchval(
-            "SELECT typeid FROM public.eventtools WHERE alias = 'ГЗ' OR alias = 'Л' ORDER BY typeid DESC LIMIT 1;"
-        )
-        pair_type_id = def_type or 76
-
-    if lesson_num is None:
-        num_match = re.search(r"(?:зан\.?\s*№?|№)\s*(\d+)", clean_subj, re.IGNORECASE)
-        if num_match:
-            try:
-                lesson_num = int(num_match.group(1))
-            except ValueError:
-                pass
-            clean_subj = re.sub(r"\(?зан\.?\s*№?\s*\d+\)?", "", clean_subj, flags=re.IGNORECASE).strip()
-
-    # 3. Поиск или создание курса (cid)
-    cid = payload.cid
-    if not cid:
-        if clean_subj:
-            course_row = await conn.fetchrow(
-                "SELECT cid FROM public.courses WHERE alias ILIKE $1 OR title ILIKE $1 LIMIT 1;",
-                clean_subj
-            )
-            if course_row:
-                cid = course_row["cid"]
-            else:
-                cid = await conn.fetchval(
-                    "INSERT INTO public.courses (alias, title) VALUES ($1, $1) RETURNING cid;",
+        # 3. Поиск или создание курса (cid)
+        cid = payload.cid
+        if not cid:
+            if clean_subj:
+                course_row = await conn.fetchrow(
+                    "SELECT cid FROM public.courses WHERE alias ILIKE $1 OR title ILIKE $1 LIMIT 1;",
                     clean_subj
                 )
-        else:
-            cid = await conn.fetchval("SELECT cid FROM public.courses ORDER BY cid LIMIT 1;") or 1
+                if course_row:
+                    cid = course_row["cid"]
+                else:
+                    cid = await conn.fetchval(
+                        "INSERT INTO public.courses (alias, title) VALUES ($1, $1) RETURNING cid;",
+                        clean_subj
+                    )
+            else:
+                cid = await conn.fetchval("SELECT cid FROM public.courses ORDER BY cid LIMIT 1;") or 1
 
-    # 4. Поиск или создание группы (gid)
-    g_clean = (payload.group_name or "").strip()
-    gid = None
+        # 4. Поиск или создание группы (gid)
+        g_clean = (payload.group_name or "").strip()
+        gid = None
 
-    if g_clean and "-поток" in g_clean:
-        group_row = await conn.fetchrow(
-            "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
-            g_clean
-        )
-        if group_row:
-            gid = group_row["gid"]
-        else:
-            fac_id = 37 if g_clean.startswith("1") else (41 if g_clean.startswith("2") else (payload.faculty_id or 1))
-            gid = await conn.fetchval(
-                "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
-                g_clean, fac_id
+        if g_clean and "-поток" in g_clean:
+            group_row = await conn.fetchrow(
+                "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
+                g_clean
             )
+            if group_row:
+                gid = group_row["gid"]
+            else:
+                fac_id = 37 if g_clean.startswith("1") else (41 if g_clean.startswith("2") else (payload.faculty_id or 1))
+                gid = await conn.fetchval(
+                    "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
+                    g_clean, fac_id
+                )
 
-    if not gid:
-        gid = payload.gid
-        if not gid and payload.groups and len(payload.groups) > 0:
-            gid = int(payload.groups[0])
+        if not gid:
+            gid = payload.gid
+            if not gid and payload.groups and len(payload.groups) > 0:
+                gid = int(payload.groups[0])
 
-    if not gid and g_clean:
-        group_row = await conn.fetchrow(
-            "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
-            g_clean
-        )
-        if group_row:
-            gid = group_row["gid"]
-        else:
-            gid = await conn.fetchval(
-                "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
-                g_clean, payload.faculty_id or 1
+        if not gid and g_clean:
+            group_row = await conn.fetchrow(
+                "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
+                g_clean
             )
-    if not gid:
-        gid = await conn.fetchval("SELECT gid FROM public.groupname ORDER BY gid LIMIT 1;") or 1
+            if group_row:
+                gid = group_row["gid"]
+            else:
+                gid = await conn.fetchval(
+                    "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
+                    g_clean, payload.faculty_id or 1
+                )
+        if not gid:
+            gid = await conn.fetchval("SELECT gid FROM public.groupname ORDER BY gid LIMIT 1;") or 1
 
-    # 5. Поиск или создание аудиторий (rid)
-    rid_list: List[int] = []
-    raw_rooms = payload.rooms or payload.room_ids or payload.rid
-    if raw_rooms and len(raw_rooms) > 0:
-        rid_list = [int(r) for r in raw_rooms]
-    elif payload.classroom and payload.classroom.strip() and payload.classroom.strip() != "--":
-        r_clean = payload.classroom.strip()
-        room_row = await conn.fetchrow(
-            "SELECT rid FROM public.rooms WHERE short_name ILIKE $1 OR name ILIKE $1 LIMIT 1;",
-            r_clean
-        )
-        if room_row:
-            rid_list.append(room_row["rid"])
-        else:
-            new_rid = await conn.fetchval(
-                "INSERT INTO public.rooms (short_name, name) VALUES ($1, $1) RETURNING rid;",
+        # 5. Поиск или создание аудиторий (rid)
+        rid_list: List[int] = []
+        raw_rooms = payload.rooms or payload.room_ids or payload.rid
+        if raw_rooms and len(raw_rooms) > 0:
+            rid_list = [int(r) for r in raw_rooms]
+        elif payload.classroom and payload.classroom.strip() and payload.classroom.strip() != "--":
+            r_clean = payload.classroom.strip()
+            room_row = await conn.fetchrow(
+                "SELECT rid FROM public.rooms WHERE short_name ILIKE $1 OR name ILIKE $1 LIMIT 1;",
                 r_clean
             )
-            rid_list.append(new_rid)
+            if room_row:
+                rid_list.append(room_row["rid"])
+            else:
+                new_rid = await conn.fetchval(
+                    "INSERT INTO public.rooms (short_name, name) VALUES ($1, $1) RETURNING rid;",
+                    r_clean
+                )
+                rid_list.append(new_rid)
 
-    # 6. Кафедра преподавателя
-    idcathedra = await conn.fetchval(
-        "SELECT cid FROM public.cathedra_personnel WHERE mid = $1 LIMIT 1;",
-        primary_mid
-    )
-    if not idcathedra:
+        # 6. Кафедра преподавателя
         idcathedra = await conn.fetchval(
-            "SELECT idcathedra FROM public.groupname WHERE gid = $1 LIMIT 1;",
-            gid
+            "SELECT cid FROM public.cathedra_personnel WHERE mid = $1 LIMIT 1;",
+            primary_mid
         )
-    if not idcathedra:
-        idcathedra = await conn.fetchval(
-            "SELECT cid FROM public.cathedra_personnel LIMIT 1;"
-        ) or 151
+        if not idcathedra:
+            idcathedra = await conn.fetchval(
+                "SELECT idcathedra FROM public.groupname WHERE gid = $1 LIMIT 1;",
+                gid
+            )
+        if not idcathedra:
+            idcathedra = await conn.fetchval(
+                "SELECT cid FROM public.cathedra_personnel LIMIT 1;"
+            ) or 151
 
-    # 7. Проверка конфликтов (аудитория, преподаватель, группа) перед вставкой
-    conflicts = await detect_slot_conflicts(
-        conn,
-        sh_var_id=sh_var_id,
-        day_of_week=day_of_week,
-        period_lid=period_lid,
-        gid=gid,
-        teacher_mids=t_mids,
-        room_ids=rid_list,
-    )
-
-    # 8. Вставка в nnz_schedule
-    insert_sql = """
-        INSERT INTO public.nnz_schedule (
-            cid, rid, gid, teacher_mid, sh_var_id, period,
-            day_of_week, pair_type_id, idcathedra, lesson_num
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        RETURNING sheid;
-    """
-    new_sheid = await conn.fetchval(
-        insert_sql,
-        cid,
-        rid_list,
-        gid,
-        t_mids,
-        sh_var_id,
-        period_lid,
-        day_of_week,
-        pair_type_id,
-        idcathedra,
-        lesson_num
-    )
-
-    ctx = await snapshot_lesson_context(conn, new_sheid)
-    summary = build_human_lesson_summary(ctx, event_date=payload.event_date)
-    if ctx and ctx.get("teacher_mids"):
-        await notify_schedule_change_for_teachers(
+        # 7. Проверка конфликтов (аудитория, преподаватель, группа) перед вставкой
+        conflicts = await detect_slot_conflicts(
             conn,
-            teacher_ids=ctx["teacher_mids"],
-            change_type="schedule_create",
-            title="Добавлено занятие",
-            message=summary or f"Добавлено занятие на {payload.event_date}",
-            sheid=new_sheid,
-            event_date=event_date_obj,
-            details=ctx,
+            sh_var_id=sh_var_id,
+            day_of_week=day_of_week,
+            period_lid=period_lid,
+            gid=gid,
+            teacher_mids=t_mids,
+            room_ids=rid_list,
         )
-    await record_operational_alert_if_today(
-        conn,
-        sheid=new_sheid,
-        change_type="schedule_create",
-        title="Оперативно добавлено занятие на сегодня",
-        event_date=event_date_obj,
-        actor_username=actor.username,
-        details={"gid": gid, "cid": cid, "rid": rid_list},
-    )
+
+        # 8. Вставка в nnz_schedule
+        insert_sql = """
+            INSERT INTO public.nnz_schedule (
+                cid, rid, gid, teacher_mid, sh_var_id, period,
+                day_of_week, pair_type_id, idcathedra, lesson_num
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            RETURNING sheid;
+        """
+        new_sheid = await conn.fetchval(
+            insert_sql,
+            cid,
+            rid_list,
+            gid,
+            t_mids,
+            sh_var_id,
+            period_lid,
+            day_of_week,
+            pair_type_id,
+            idcathedra,
+            lesson_num
+        )
+
+        ctx = await snapshot_lesson_context(conn, new_sheid)
+        summary = build_human_lesson_summary(ctx, event_date=payload.event_date)
+        if ctx and ctx.get("teacher_mids"):
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=ctx["teacher_mids"],
+                change_type="schedule_create",
+                title="Добавлено занятие",
+                message=summary or f"Добавлено занятие на {payload.event_date}",
+                sheid=new_sheid,
+                event_date=event_date_obj,
+                details=ctx,
+            )
+        await record_operational_alert_if_today(
+            conn,
+            sheid=new_sheid,
+            change_type="schedule_create",
+            title="Оперативно добавлено занятие на сегодня",
+            event_date=event_date_obj,
+            actor_username=actor.username,
+            details={"gid": gid, "cid": cid, "rid": rid_list},
+        )
     await _notify_schedule_change()
     await log_audit_event(
         conn,
@@ -919,238 +929,239 @@ async def update_event_compat(
         raise HTTPException(status_code=400, detail="Неверный формат даты YYYY-MM-DD")
 
     repo = ScheduleRepository(conn)
-    before_ctx = await snapshot_lesson_context(conn, event_id)
-    day_of_week = event_date_obj.isoweekday()
-    study_year_id = await repo.get_study_year_id_by_date(event_date_obj)
-    if not study_year_id:
-        study_year_id = await conn.fetchval(
-            "SELECT school_year FROM public.studyyears ORDER BY school_year DESC LIMIT 1;"
-        ) or 35
+    async with conn.transaction():
+        before_ctx = await snapshot_lesson_context(conn, event_id)
+        day_of_week = event_date_obj.isoweekday()
+        study_year_id = await repo.get_study_year_id_by_date(event_date_obj)
+        if not study_year_id:
+            study_year_id = await conn.fetchval(
+                "SELECT school_year FROM public.studyyears ORDER BY school_year DESC LIMIT 1;"
+            ) or 35
 
-    sh_var_id = payload.sh_var_id
-    if not sh_var_id:
-        sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
-    if not sh_var_id:
-        sh_var_id = await repo.get_default_variant(study_year_id)
+        sh_var_id = payload.sh_var_id
+        if not sh_var_id:
+            sh_var_id = await repo.get_sh_var_id_by_date(event_date_obj, study_year_id)
+        if not sh_var_id:
+            sh_var_id = await repo.get_default_variant(study_year_id)
 
-    period_lid = await get_period_lid(conn, study_year_id, payload.period_id)
+        period_lid = await get_period_lid(conn, study_year_id, payload.period_id)
 
-    # 1. Определение преподавателей (teacher_mid массив)
-    t_mids: List[int] = []
-    if payload.teacher_mids and len(payload.teacher_mids) > 0:
-        t_mids = [int(m) for m in payload.teacher_mids]
-    elif payload.teacher_id:
-        t_mids = [int(payload.teacher_id)]
-    elif payload.teachers and len(payload.teachers) > 0:
-        for t_name in payload.teachers:
-            row = await conn.fetchrow(
-                "SELECT mid FROM public.people WHERE TRIM(CONCAT_WS(' ', lastname, firstname, patronymic)) ILIKE $1 OR lastname ILIKE $1 LIMIT 1;",
-                t_name.strip()
+        # 1. Определение преподавателей (teacher_mid массив)
+        t_mids: List[int] = []
+        if payload.teacher_mids and len(payload.teacher_mids) > 0:
+            t_mids = [int(m) for m in payload.teacher_mids]
+        elif payload.teacher_id:
+            t_mids = [int(payload.teacher_id)]
+        elif payload.teachers and len(payload.teachers) > 0:
+            for t_name in payload.teachers:
+                row = await conn.fetchrow(
+                    "SELECT mid FROM public.people WHERE TRIM(CONCAT_WS(' ', lastname, firstname, patronymic)) ILIKE $1 OR lastname ILIKE $1 LIMIT 1;",
+                    t_name.strip()
+                )
+                if row:
+                    t_mids.append(row["mid"])
+        if not t_mids:
+            t_mids = [payload.teacher_id or 1]
+        primary_mid = t_mids[0]
+
+        # 2. Определение типа и номера занятия
+        pair_type_id = payload.pair_type_id or payload.typeid
+        lesson_num = payload.lesson_num
+
+        clean_subj = (payload.subject_name or "").strip()
+        if not pair_type_id:
+            type_match = re.search(r"\[(.*?)\]", clean_subj)
+            if type_match:
+                t_alias = type_match.group(1).strip()
+                type_row = await conn.fetchrow(
+                    "SELECT typeid FROM public.eventtools WHERE alias ILIKE $1 OR typename ILIKE $1 LIMIT 1;",
+                    f"%{t_alias}%"
+                )
+                if type_row:
+                    pair_type_id = type_row["typeid"]
+                clean_subj = clean_subj.replace(type_match.group(0), "").strip()
+
+        if not pair_type_id:
+            def_type = await conn.fetchval(
+                "SELECT typeid FROM public.eventtools WHERE alias = 'ГЗ' OR alias = 'Л' ORDER BY typeid DESC LIMIT 1;"
             )
-            if row:
-                t_mids.append(row["mid"])
-    if not t_mids:
-        t_mids = [payload.teacher_id or 1]
-    primary_mid = t_mids[0]
+            pair_type_id = def_type or 76
 
-    # 2. Определение типа и номера занятия
-    pair_type_id = payload.pair_type_id or payload.typeid
-    lesson_num = payload.lesson_num
+        if lesson_num is None:
+            num_match = re.search(r"(?:зан\.?\s*№?|№)\s*(\d+)", clean_subj, re.IGNORECASE)
+            if num_match:
+                try:
+                    lesson_num = int(num_match.group(1))
+                except ValueError:
+                    pass
+                clean_subj = re.sub(r"\(?зан\.?\s*№?\s*\d+\)?", "", clean_subj, flags=re.IGNORECASE).strip()
 
-    clean_subj = (payload.subject_name or "").strip()
-    if not pair_type_id:
-        type_match = re.search(r"\[(.*?)\]", clean_subj)
-        if type_match:
-            t_alias = type_match.group(1).strip()
-            type_row = await conn.fetchrow(
-                "SELECT typeid FROM public.eventtools WHERE alias ILIKE $1 OR typename ILIKE $1 LIMIT 1;",
-                f"%{t_alias}%"
-            )
-            if type_row:
-                pair_type_id = type_row["typeid"]
-            clean_subj = clean_subj.replace(type_match.group(0), "").strip()
-
-    if not pair_type_id:
-        def_type = await conn.fetchval(
-            "SELECT typeid FROM public.eventtools WHERE alias = 'ГЗ' OR alias = 'Л' ORDER BY typeid DESC LIMIT 1;"
-        )
-        pair_type_id = def_type or 76
-
-    if lesson_num is None:
-        num_match = re.search(r"(?:зан\.?\s*№?|№)\s*(\d+)", clean_subj, re.IGNORECASE)
-        if num_match:
-            try:
-                lesson_num = int(num_match.group(1))
-            except ValueError:
-                pass
-            clean_subj = re.sub(r"\(?зан\.?\s*№?\s*\d+\)?", "", clean_subj, flags=re.IGNORECASE).strip()
-
-    # 3. Поиск или создание курса (cid)
-    cid = payload.cid
-    if not cid:
-        if clean_subj:
-            course_row = await conn.fetchrow(
-                "SELECT cid FROM public.courses WHERE alias ILIKE $1 OR title ILIKE $1 LIMIT 1;",
-                clean_subj
-            )
-            if course_row:
-                cid = course_row["cid"]
-            else:
-                cid = await conn.fetchval(
-                    "INSERT INTO public.courses (alias, title) VALUES ($1, $1) RETURNING cid;",
+        # 3. Поиск или создание курса (cid)
+        cid = payload.cid
+        if not cid:
+            if clean_subj:
+                course_row = await conn.fetchrow(
+                    "SELECT cid FROM public.courses WHERE alias ILIKE $1 OR title ILIKE $1 LIMIT 1;",
                     clean_subj
                 )
-        else:
-            cid = await conn.fetchval("SELECT cid FROM public.courses ORDER BY cid LIMIT 1;") or 1
+                if course_row:
+                    cid = course_row["cid"]
+                else:
+                    cid = await conn.fetchval(
+                        "INSERT INTO public.courses (alias, title) VALUES ($1, $1) RETURNING cid;",
+                        clean_subj
+                    )
+            else:
+                cid = await conn.fetchval("SELECT cid FROM public.courses ORDER BY cid LIMIT 1;") or 1
 
-    # 4. Поиск или создание группы (gid)
-    g_clean = (payload.group_name or "").strip()
-    gid = None
+        # 4. Поиск или создание группы (gid)
+        g_clean = (payload.group_name or "").strip()
+        gid = None
 
-    if g_clean and "-поток" in g_clean:
-        group_row = await conn.fetchrow(
-            "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
-            g_clean
-        )
-        if group_row:
-            gid = group_row["gid"]
-        else:
-            fac_id = 37 if g_clean.startswith("1") else (41 if g_clean.startswith("2") else (payload.faculty_id or 1))
-            gid = await conn.fetchval(
-                "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
-                g_clean, fac_id
+        if g_clean and "-поток" in g_clean:
+            group_row = await conn.fetchrow(
+                "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
+                g_clean
             )
+            if group_row:
+                gid = group_row["gid"]
+            else:
+                fac_id = 37 if g_clean.startswith("1") else (41 if g_clean.startswith("2") else (payload.faculty_id or 1))
+                gid = await conn.fetchval(
+                    "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
+                    g_clean, fac_id
+                )
 
-    if not gid:
-        gid = payload.gid
-        if not gid and payload.groups and len(payload.groups) > 0:
-            gid = int(payload.groups[0])
+        if not gid:
+            gid = payload.gid
+            if not gid and payload.groups and len(payload.groups) > 0:
+                gid = int(payload.groups[0])
 
-    if not gid and g_clean:
-        group_row = await conn.fetchrow(
-            "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
-            g_clean
-        )
-        if group_row:
-            gid = group_row["gid"]
-        else:
-            gid = await conn.fetchval(
-                "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
-                g_clean, payload.faculty_id or 1
+        if not gid and g_clean:
+            group_row = await conn.fetchrow(
+                "SELECT gid FROM public.groupname WHERE name ILIKE $1 LIMIT 1;",
+                g_clean
             )
-    if not gid:
-        gid = await conn.fetchval("SELECT gid FROM public.groupname ORDER BY gid LIMIT 1;") or 1
+            if group_row:
+                gid = group_row["gid"]
+            else:
+                gid = await conn.fetchval(
+                    "INSERT INTO public.groupname (name, idfaculty) VALUES ($1, $2) RETURNING gid;",
+                    g_clean, payload.faculty_id or 1
+                )
+        if not gid:
+            gid = await conn.fetchval("SELECT gid FROM public.groupname ORDER BY gid LIMIT 1;") or 1
 
-    # 5. Поиск или создание аудиторий (rid)
-    rid_list: List[int] = []
-    raw_rooms = payload.rooms or payload.room_ids or payload.rid
-    if raw_rooms and len(raw_rooms) > 0:
-        rid_list = [int(r) for r in raw_rooms]
-    elif payload.classroom and payload.classroom.strip() and payload.classroom.strip() != "--":
-        r_clean = payload.classroom.strip()
-        room_row = await conn.fetchrow(
-            "SELECT rid FROM public.rooms WHERE short_name ILIKE $1 OR name ILIKE $1 LIMIT 1;",
-            r_clean
-        )
-        if room_row:
-            rid_list.append(room_row["rid"])
-        else:
-            new_rid = await conn.fetchval(
-                "INSERT INTO public.rooms (short_name, name) VALUES ($1, $1) RETURNING rid;",
+        # 5. Поиск или создание аудиторий (rid)
+        rid_list: List[int] = []
+        raw_rooms = payload.rooms or payload.room_ids or payload.rid
+        if raw_rooms and len(raw_rooms) > 0:
+            rid_list = [int(r) for r in raw_rooms]
+        elif payload.classroom and payload.classroom.strip() and payload.classroom.strip() != "--":
+            r_clean = payload.classroom.strip()
+            room_row = await conn.fetchrow(
+                "SELECT rid FROM public.rooms WHERE short_name ILIKE $1 OR name ILIKE $1 LIMIT 1;",
                 r_clean
             )
-            rid_list.append(new_rid)
+            if room_row:
+                rid_list.append(room_row["rid"])
+            else:
+                new_rid = await conn.fetchval(
+                    "INSERT INTO public.rooms (short_name, name) VALUES ($1, $1) RETURNING rid;",
+                    r_clean
+                )
+                rid_list.append(new_rid)
 
-    # 6. Кафедра преподавателя
-    idcathedra = await conn.fetchval(
-        "SELECT cid FROM public.cathedra_personnel WHERE mid = $1 LIMIT 1;",
-        primary_mid
-    )
-    if not idcathedra:
+        # 6. Кафедра преподавателя
         idcathedra = await conn.fetchval(
-            "SELECT idcathedra FROM public.groupname WHERE gid = $1 LIMIT 1;",
-            gid
+            "SELECT cid FROM public.cathedra_personnel WHERE mid = $1 LIMIT 1;",
+            primary_mid
         )
-    if not idcathedra:
-        idcathedra = await conn.fetchval(
-            "SELECT cid FROM public.cathedra_personnel LIMIT 1;"
-        ) or 151
+        if not idcathedra:
+            idcathedra = await conn.fetchval(
+                "SELECT idcathedra FROM public.groupname WHERE gid = $1 LIMIT 1;",
+                gid
+            )
+        if not idcathedra:
+            idcathedra = await conn.fetchval(
+                "SELECT cid FROM public.cathedra_personnel LIMIT 1;"
+            ) or 151
 
-    # 7. Проверка конфликтов (аудитория, преподаватель, группа) при обновлении
-    conflicts = await detect_slot_conflicts(
-        conn,
-        sh_var_id=sh_var_id,
-        day_of_week=day_of_week,
-        period_lid=period_lid,
-        gid=gid,
-        teacher_mids=t_mids,
-        room_ids=rid_list,
-        exclude_sheid=event_id,
-    )
-
-    # 8. Обновление в nnz_schedule
-    update_sql = """
-        UPDATE public.nnz_schedule
-        SET cid = $1,
-            rid = $2,
-            gid = $3,
-            teacher_mid = $4,
-            sh_var_id = $5,
-            period = $6,
-            day_of_week = $7,
-            pair_type_id = $8,
-            idcathedra = COALESCE($9, idcathedra),
-            lesson_num = $10
-        WHERE sheid = $11;
-    """
-    res = await conn.execute(
-        update_sql,
-        cid,
-        rid_list,
-        gid,
-        t_mids,
-        sh_var_id,
-        period_lid,
-        day_of_week,
-        pair_type_id,
-        idcathedra,
-        lesson_num,
-        event_id
-    )
-    if res != "UPDATE 1":
-        raise HTTPException(status_code=404, detail=f"Занятие #{event_id} не найдено")
-
-    after_ctx = await snapshot_lesson_context(conn, event_id)
-    extra = None
-    title = "Обновление занятия"
-    if before_ctx and after_ctx and before_ctx.get("rooms") != after_ctx.get("rooms"):
-        extra = f"Ауд. {before_ctx.get('rooms') or '—'} -> {after_ctx.get('rooms') or '—'}"
-        title = "Смена аудитории"
-    elif before_ctx and after_ctx and set(before_ctx.get("teacher_mids", [])) != set(after_ctx.get("teacher_mids", [])):
-        extra = f"Преподаватель: {before_ctx.get('teacher_names') or '—'} -> {after_ctx.get('teacher_names') or '—'}"
-        title = "Замена преподавателя"
-    summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.event_date, extra=extra)
-    affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
-    if affected_tids:
-        await notify_schedule_change_for_teachers(
+        # 7. Проверка конфликтов (аудитория, преподаватель, группа) при обновлении
+        conflicts = await detect_slot_conflicts(
             conn,
-            teacher_ids=affected_tids,
-            change_type="schedule_update",
-            title=title,
-            message=summary or f"Изменено занятие на {payload.event_date}",
-            sheid=event_id,
-            event_date=event_date_obj,
-            details=after_ctx or before_ctx,
+            sh_var_id=sh_var_id,
+            day_of_week=day_of_week,
+            period_lid=period_lid,
+            gid=gid,
+            teacher_mids=t_mids,
+            room_ids=rid_list,
+            exclude_sheid=event_id,
         )
-    await record_operational_alert_if_today(
-        conn,
-        sheid=event_id,
-        change_type="room_change",
-        title="Срочная замена / перенос аудитории",
-        event_date=event_date_obj,
-        actor_username=actor.username,
-        details={"gid": gid, "cid": cid, "rid": rid_list},
-    )
+
+        # 8. Обновление в nnz_schedule
+        update_sql = """
+            UPDATE public.nnz_schedule
+            SET cid = $1,
+                rid = $2,
+                gid = $3,
+                teacher_mid = $4,
+                sh_var_id = $5,
+                period = $6,
+                day_of_week = $7,
+                pair_type_id = $8,
+                idcathedra = COALESCE($9, idcathedra),
+                lesson_num = $10
+            WHERE sheid = $11;
+        """
+        res = await conn.execute(
+            update_sql,
+            cid,
+            rid_list,
+            gid,
+            t_mids,
+            sh_var_id,
+            period_lid,
+            day_of_week,
+            pair_type_id,
+            idcathedra,
+            lesson_num,
+            event_id
+        )
+        if res != "UPDATE 1":
+            raise HTTPException(status_code=404, detail=f"Занятие #{event_id} не найдено")
+
+        after_ctx = await snapshot_lesson_context(conn, event_id)
+        extra = None
+        title = "Обновление занятия"
+        if before_ctx and after_ctx and before_ctx.get("rooms") != after_ctx.get("rooms"):
+            extra = f"Ауд. {before_ctx.get('rooms') or '—'} -> {after_ctx.get('rooms') or '—'}"
+            title = "Смена аудитории"
+        elif before_ctx and after_ctx and set(before_ctx.get("teacher_mids", [])) != set(after_ctx.get("teacher_mids", [])):
+            extra = f"Преподаватель: {before_ctx.get('teacher_names') or '—'} -> {after_ctx.get('teacher_names') or '—'}"
+            title = "Замена преподавателя"
+        summary = build_human_lesson_summary(after_ctx or before_ctx, event_date=payload.event_date, extra=extra)
+        affected_tids = set((before_ctx or {}).get("teacher_mids", [])) | set((after_ctx or {}).get("teacher_mids", []))
+        if affected_tids:
+            await notify_schedule_change_for_teachers(
+                conn,
+                teacher_ids=affected_tids,
+                change_type="schedule_update",
+                title=title,
+                message=summary or f"Изменено занятие на {payload.event_date}",
+                sheid=event_id,
+                event_date=event_date_obj,
+                details=after_ctx or before_ctx,
+            )
+        await record_operational_alert_if_today(
+            conn,
+            sheid=event_id,
+            change_type="room_change",
+            title="Срочная замена / перенос аудитории",
+            event_date=event_date_obj,
+            actor_username=actor.username,
+            details={"gid": gid, "cid": cid, "rid": rid_list},
+        )
     await _notify_schedule_change()
     await log_audit_event(
         conn,
