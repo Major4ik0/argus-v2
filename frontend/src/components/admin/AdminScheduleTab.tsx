@@ -250,7 +250,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
           )}
         </div>
 
-        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <div className="admin-records border border-slate-200 rounded-xl">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
               <tr>
@@ -272,16 +272,16 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
               ) : (
                 importBatches.map((b) => (
                   <tr key={b.import_batch_id} className="hover:bg-slate-50/70">
-                    <td className="py-2 px-3 whitespace-nowrap font-mono text-[11px] text-slate-600">{b.created_at}</td>
-                    <td className="py-2 px-3 font-medium text-slate-900">
+                    <td data-label="Дата" className="py-2 px-3 font-mono text-[11px] text-slate-600">{b.created_at}</td>
+                    <td data-label="Файл" className="py-2 px-3 font-medium text-slate-900">
                       <div>{b.filename}</div>
                       {b.target_variant_name && <div className="text-[10px] text-slate-500">{b.target_variant_name}</div>}
                     </td>
-                    <td className="py-2 px-3 text-slate-600">{b.actor_username}</td>
-                    <td className="py-2 px-3 whitespace-nowrap text-[11px]">
+                    <td data-label="Автор" className="py-2 px-3 text-slate-600">{b.actor_username}</td>
+                    <td data-label="Изменения" className="py-2 px-3 text-[11px]">
                       +{b.imported_count} / ~{b.updated_count}
                     </td>
-                    <td className="py-2 px-3 whitespace-nowrap">
+                    <td data-label="Статус" className="py-2 px-3 whitespace-nowrap">
                       {b.status === 'applied' ? (
                         <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                           Применён
@@ -292,7 +292,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-right">
+                    <td data-label="Действие" className="py-2 px-3 text-right">
                       {b.status === 'applied' && (
                         <button
                           type="button"
@@ -320,7 +320,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
           </p>
         </div>
 
-        <div className="overflow-x-auto max-h-80 border border-slate-200 rounded-xl">
+        <div className="admin-records max-h-80 overflow-y-auto border border-slate-200 rounded-xl">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 sticky top-0">
               <tr>
@@ -339,12 +339,12 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                 }
                 return (
                   <tr key={v.sh_var_id} className="hover:bg-slate-50/70">
-                    <td className="py-2 px-3">
+                    <td data-label="ID / Вариант" className="py-2 px-3">
                       <span className="font-mono text-slate-400 mr-1.5">#{v.sh_var_id}</span>
                       <span className="font-semibold text-slate-900">{v.sh_var_name}</span>
                     </td>
-                    <td className="py-2 px-3 font-mono text-slate-600">{v.lessons_count}</td>
-                    <td className="py-2 px-3">
+                    <td data-label="Пар" className="py-2 px-3 font-mono text-slate-600">{v.lessons_count}</td>
+                    <td data-label="Начало недели" className="py-2 px-3">
                       <input
                         type="date"
                         value={draft.week_start}
@@ -357,7 +357,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                         className="px-2 py-1 border border-slate-200 rounded text-xs font-mono"
                       />
                     </td>
-                    <td className="py-2 px-3">
+                    <td data-label="Конец недели" className="py-2 px-3">
                       <input
                         type="date"
                         value={draft.week_end}
@@ -370,7 +370,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                         className="px-2 py-1 border border-slate-200 rounded text-xs font-mono"
                       />
                     </td>
-                    <td className="py-2 px-3 text-right">
+                    <td data-label="Действие" className="py-2 px-3 text-right">
                       <button
                         type="button"
                         disabled={savingVariantId === v.sh_var_id}
@@ -396,7 +396,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
           </p>
         </div>
 
-        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <div className="admin-records border border-slate-200 rounded-xl">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
               <tr>
@@ -409,7 +409,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
             <tbody className="divide-y divide-slate-100">
               {faculties.map((f) => (
                 <tr key={f.idfaculty} className="hover:bg-slate-50/80 transition">
-                  <td className="py-2 px-4">
+                  <td data-label="Цвет" className="py-2 px-4">
                     <input
                       type="color"
                       value={f.color_hex || '#94a3b8'}
@@ -422,11 +422,11 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                       className="w-7 h-7 rounded border border-slate-300 cursor-pointer"
                     />
                   </td>
-                  <td className="py-2 px-4">
+                  <td data-label="Факультет" className="py-2 px-4">
                     <div className="font-bold text-slate-900">{f.name}</div>
                     {f.shortname && <div className="text-[11px] text-slate-400">{f.shortname}</div>}
                   </td>
-                  <td className="py-2 px-4">
+                  <td data-label="Код HEX" className="py-2 px-4">
                     <input
                       type="text"
                       value={f.color_hex || ''}
@@ -439,7 +439,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                       className="w-24 px-2 py-1 bg-slate-50 border border-slate-200 rounded font-mono text-xs uppercase"
                     />
                   </td>
-                  <td className="py-2 px-4 text-right">
+                  <td data-label="Действие" className="py-2 px-4 text-right">
                     <button
                       type="button"
                       onClick={() => handleSaveFacultyColor(f.idfaculty, f.color_hex || '#94a3b8')}

@@ -218,7 +218,7 @@ export const AdminAuditTab: React.FC<AdminAuditTabProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <div className="admin-records border border-slate-200 rounded-xl">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
               <tr>
@@ -248,13 +248,13 @@ export const AdminAuditTab: React.FC<AdminAuditTabProps> = ({
 
                   return (
                     <tr key={entry.id} className="hover:bg-slate-50/70 transition align-top">
-                      <td className="py-2.5 px-3 whitespace-nowrap font-mono text-[11px] text-slate-500">
+                      <td data-label="Время" className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
                         <div>{entry.created_at}</div>
                         {entry.ip_address ? (
                           <div className="text-[10px] text-slate-400 mt-0.5">IP: {entry.ip_address}</div>
                         ) : null}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td data-label="Кто" className="py-2.5 px-3">
                         <div className="font-bold text-slate-900">
                           {entry.actor_full_name && entry.actor_full_name !== entry.actor_username
                             ? entry.actor_full_name
@@ -267,7 +267,7 @@ export const AdminAuditTab: React.FC<AdminAuditTabProps> = ({
                           </span>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td data-label="Событие" className="py-2.5 px-3">
                         <div className="font-semibold text-slate-800">{actionTitle}</div>
                         <div className="mt-1 flex items-center gap-1.5">
                           <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${lvl.cls}`}>
@@ -276,7 +276,7 @@ export const AdminAuditTab: React.FC<AdminAuditTabProps> = ({
                           <span className="font-mono text-[10px] text-slate-400">{entry.action_type}</span>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 max-w-xl">
+                      <td data-label="Подробности" className="py-2.5 px-3 max-w-xl">
                         <div className="text-slate-700 leading-relaxed">{formatHumanDetails(entry)}</div>
                         {hasTechData && (
                           <div className="mt-1.5">
@@ -294,7 +294,7 @@ export const AdminAuditTab: React.FC<AdminAuditTabProps> = ({
                               <span>Технические данные</span>
                             </button>
                             {isOpen && (
-                              <pre className="mt-1.5 p-2.5 bg-slate-900 text-slate-200 rounded-lg text-[10px] font-mono overflow-x-auto max-h-48">
+                              <pre className="mt-1.5 p-2.5 bg-slate-900 text-slate-200 rounded-lg text-[10px] font-mono whitespace-pre-wrap overflow-y-auto max-h-48">
                                 {JSON.stringify(
                                   {
                                     entity_type: entry.entity_type,

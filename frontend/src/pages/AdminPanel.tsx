@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react'
 import axios from 'axios'
+import '../components/admin/adminLayout.css'
 import {
   Monitor,
   Camera,
@@ -259,12 +260,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedTableName, setSelectedTableName] = useState<string>('groupname')
   const [tableData, setTableData] = useState<TableDataResponse | null>(null)
   const [loadingTable, setLoadingTable] = useState(false)
+  const [tableError, setTableError] = useState('')
   const [tableSearch, setTableSearch] = useState('')
+  const [appliedTableSearch, setAppliedTableSearch] = useState('')
   const [tablePage, setTablePage] = useState(1)
   const [tableLimit, setTableLimit] = useState(25)
   const [tableSortBy, setTableSortBy] = useState<string | undefined>(undefined)
   const [tableSortOrder, setTableSortOrder] = useState<'asc' | 'desc'>('asc')
   const [selectedRowIds, setSelectedRowIds] = useState<Set<number | string>>(new Set())
+  const tableRequest = useRef<AbortController | null>(null)
 
   // Модалка добавления / редактирования записи
   const [editModalOpen, setEditModalOpen] = useState(false)
@@ -451,9 +455,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Загрузка данных таблицы при изменении выбранной таблицы или параметров пагинации
   useEffect(() => {
     if (activeTab === 'tables' && selectedTableName) {
-      loadCurrentTableData()
+      void loadCurrentTableData()
     }
-  }, [activeTab, selectedTableName, tablePage, tableLimit, tableSortBy, tableSortOrder])
+    return () => tableRequest.current?.abort()
+  }, [activeTab, selectedTableName, tablePage, tableLimit, tableSortBy, tableSortOrder, appliedTableSearch])
 
   // Подключение к WebSocket логов при переходе на вкладку логов
   useEffect(() => {
@@ -719,22 +724,53 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadCurrentTableData = async () => {
     if (!selectedTableName) return
+    tableRequest.current?.abort()
+    const request = new AbortController()
+    tableRequest.current = request
     setLoadingTable(true)
+    setTableError('')
     setSelectedRowIds(new Set())
     try {
       const data = await fetchTableData(selectedTableName, {
         page: tablePage,
         limit: tableLimit,
-        search: tableSearch.trim() || undefined,
+        search: appliedTableSearch || undefined,
         sort_by: tableSortBy,
         sort_order: tableSortOrder,
-      })
+      }, request.signal)
+      if (request.signal.aborted) return
       setTableData(data)
-    } catch (err: any) {
-      console.error('Ошибка загрузки данных таблицы:', err)
+      const lastPage = Math.max(1, data.total_pages)
+      if (tablePage > lastPage) setTablePage(lastPage)
+    } catch (err) {
+      if (request.signal.aborted) return
+      const detail = axios.isAxiosError(err) ? err.response?.data?.detail : undefined
+      setTableError(typeof detail === 'string' ? detail : 'Не удалось загрузить записи')
     } finally {
-      setLoadingTable(false)
+      if (!request.signal.aborted) setLoadingTable(false)
     }
+  }
+
+  const changeDbTable = (tableName: string) => {
+    setSelectedTableName(tableName)
+    setTableData(null)
+    setTableError('')
+    setTablePage(1)
+    setTableSearch('')
+    setAppliedTableSearch('')
+    setTableSortBy(undefined)
+    setTableSortOrder('asc')
+    setSelectedRowIds(new Set())
+  }
+
+  const applyTableSearch = (search: string) => {
+    const query = search.trim()
+    if (query === appliedTableSearch && tablePage === 1) {
+      void loadCurrentTableData()
+      return
+    }
+    setAppliedTableSearch(query)
+    setTablePage(1)
   }
 
   const handleOpenCreateModal = () => {
@@ -1447,18 +1483,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       >
         {/* ================= ВЕРХНЯЯ ПАНЕЛЬ (HEADER) ================= */}
-        <header className="h-16 px-6 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-4">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white font-black shadow-md shadow-blue-500/20">
+        <header className="px-3 py-3 sm:px-6 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0 flex items-center gap-3">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl bg-blue-600 flex items-center justify-center text-white font-black shadow-md shadow-blue-500/20">
               A
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900 leading-tight">АРГУС — Панель управления</h1>
-              <p className="text-xs text-slate-500 font-medium">Централизованная настройка системы, табло и видеоаналитики</p>
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">АРГУС — Панель управления</h1>
+              <p className="hidden sm:block text-xs text-slate-500 font-medium">Централизованная настройка системы, табло и видеоаналитики</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="min-w-0 flex flex-wrap items-center gap-2 sm:gap-3">
             {/* Индикатор состояния киоска */}
             <div
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
@@ -1542,8 +1578,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {/* ================= ЛЕВАЯ БОКОВАЯ ПАНЕЛЬ И РАБОЧАЯ ОБЛАСТЬ ================= */}
-        <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-          <aside className="w-full md:w-56 lg:w-64 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 overflow-x-auto md:overflow-y-auto p-3 flex md:flex-col gap-3 md:gap-4">
+        <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden">
+          {sidebarGroups.length > 0 && (
+            <label className="flex flex-col gap-1 px-3 py-2 shrink-0 border-b border-slate-200 bg-white md:hidden">
+              <span className="text-xs font-semibold text-slate-600">Раздел админки</span>
+              <select
+                value={activeTab}
+                onChange={(event) => setActiveTab(event.target.value as AdminTabKey)}
+                className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm text-slate-900"
+              >
+                {sidebarGroups.map((group) => (
+                  <optgroup key={group.title} label={group.title}>
+                    {group.items.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+          )}
+          <aside className="hidden md:flex md:flex-col md:w-56 lg:w-64 shrink-0 bg-white border-r border-slate-200 overflow-y-auto p-3 gap-4">
             {sidebarGroups.map((group) => (
               <div key={group.title} className="shrink-0 md:shrink space-y-1">
                 <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -1558,14 +1610,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         key={item.key}
                         type="button"
                         onClick={() => setActiveTab(item.key)}
-                        className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap w-auto md:w-full text-left ${
+                        aria-current={isActive ? 'page' : undefined}
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition w-full text-left ${
                           isActive
                             ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-sm'
                             : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
                         }`}
                       >
                         <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
-                        <span className="truncate">{item.label}</span>
+                        <span>{item.label}</span>
                       </button>
                     )
                   })}
@@ -1575,7 +1628,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </aside>
 
           {/* ================= СОДЕРЖИМОЕ ВКЛАДОК ================= */}
-          <main className="flex-1 overflow-y-auto p-6 bg-slate-100">
+          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto p-3 sm:p-5 lg:p-6 bg-slate-100 admin-workspace">
             <Suspense
               fallback={
                 <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
@@ -1668,14 +1721,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <AdminTablesTab
                 dbTables={dbTables}
                 selectedTableName={selectedTableName}
-                setSelectedTableName={setSelectedTableName}
+                onChangeTable={changeDbTable}
                 setTablePage={setTablePage}
                 setTableSearch={setTableSearch}
-                setTableSortBy={setTableSortBy}
-                loadCurrentTableData={loadCurrentTableData}
+                onResetSort={() => {
+                  setTableSortBy(undefined)
+                  setTableSortOrder('asc')
+                  setTablePage(1)
+                }}
+                loadCurrentTableData={() => {
+                  void loadDbTablesList()
+                  return loadCurrentTableData()
+                }}
                 loadingTable={loadingTable}
                 tableSearch={tableSearch}
-                tableData={tableData}
+                appliedSearch={appliedTableSearch}
+                onApplySearch={applyTableSearch}
+                tableError={tableError}
+                tableData={tableData?.table_name === selectedTableName ? tableData : null}
                 selectedRowIds={selectedRowIds}
                 setIsBatchDeleting={setIsBatchDeleting}
                 setDeletingId={setDeletingId}

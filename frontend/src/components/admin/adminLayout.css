@@ -1,0 +1,75 @@
+.admin-workspace {
+  overflow-wrap: anywhere;
+}
+
+.admin-records {
+  container: admin-records / inline-size;
+}
+
+.admin-records table {
+  table-layout: fixed;
+}
+
+.admin-records :is(input, select, button) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.admin-records .flex {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+@container admin-records (max-width: 730px) {
+  .admin-records :is(table, tbody, tr, td) {
+    display: block;
+    width: 100%;
+  }
+
+  .admin-records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Keep the page-level selection control available in the import table. */
+  .admin-records thead:has(input) {
+    position: static;
+    display: block;
+    width: 100%;
+    height: auto;
+    clip-path: none;
+  }
+
+  .admin-records thead:has(input) th:not(:has(input)) {
+    display: none;
+  }
+
+  .admin-records thead:has(input) th:has(input) {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    width: auto;
+  }
+
+  .admin-records thead:has(input) th:has(input)::after {
+    content: 'Выбрать все';
+    white-space: normal;
+  }
+
+  .admin-records tbody td[data-label] {
+    padding-block: .4rem;
+    text-align: left;
+  }
+
+  .admin-records tbody td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: .15rem;
+    font-weight: 600;
+    color: #475569;
+  }
+}

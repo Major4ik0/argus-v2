@@ -164,7 +164,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
               const isInfo = l.level === 'INFO'
 
               return (
-                <div key={idx} className="flex items-start gap-2 leading-relaxed">
+                <div key={idx} className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-0 leading-relaxed">
                   <span className="text-slate-500 shrink-0 select-none">[{l.timestamp}]</span>
                   <span
                     className={`font-bold shrink-0 ${
@@ -173,7 +173,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
                   >
                     [{l.level}]
                   </span>
-                  <span className={isError ? 'text-rose-300 font-semibold' : isWarn ? 'text-amber-200' : 'text-slate-300'}>
+                  <span className={`min-w-0 flex-1 basis-36 ${isError ? 'text-rose-300 font-semibold' : isWarn ? 'text-amber-200' : 'text-slate-300'}`}>
                     {l.message}
                   </span>
                 </div>
