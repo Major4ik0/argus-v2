@@ -151,6 +151,7 @@ async def init_auth_tables() -> None:
     if not pool:
         return
     try:
+        from ..game_hub import ensure_game_hub_tables
         from ..services.admin_service import AdminService
         from ..services.notification_service import ensure_notification_tables
         from ..services.schedule_meta_service import ensure_stage2_tables, sync_variant_calendar
@@ -159,6 +160,7 @@ async def init_auth_tables() -> None:
             await service.init_tables_and_seed()
             await ensure_notification_tables(conn)
             await ensure_stage2_tables(conn)
+            await ensure_game_hub_tables(conn)
             await sync_variant_calendar(conn)
     except Exception as e:
         print(f"Ошибка инициализации служебных таблиц: {e}")

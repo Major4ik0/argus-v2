@@ -83,14 +83,14 @@ class Activation(BaseModel):
     phrase: str = Field(max_length=64)
 
 
-async def _tavern_session(request: Request) -> str:
+async def _tavern_session(request: Request) -> tuple[str, str]:
     token = request.cookies.get(ARGUS_SESSION_COOKIE)
     if not token or database.pool is None:
-        raise HTTPException(404)
+        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
     async with database.pool.acquire() as conn:
-        allowed = await conn.fetchval(
+        role = await conn.fetchval(
             """
-            SELECT TRUE
+            SELECT account.role
             FROM public.argus_sessions AS session
             JOIN public.argus_users AS account ON LOWER(account.username) = LOWER(session.username)
             WHERE session.token_hash = $1 AND session.expires_at > NOW()
@@ -98,24 +98,25 @@ async def _tavern_session(request: Request) -> str:
             """,
             token_digest(token),
         )
-    if not allowed:
-        raise HTTPException(404)
-    return token
+    if role is None:
+        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
+    return token, role
 
 
 def _signature(token: str, expires: str) -> str:
     return hmac.new(GRANT_KEY, f"{expires}:{token}".encode(), hashlib.sha256).hexdigest()
 
 
-async def _access(request: Request) -> None:
-    token = await _tavern_session(request)
+async def require_tavern_access(request: Request) -> str:
+    token, role = await _tavern_session(request)
     expires, _, signature = request.cookies.get(GRANT_COOKIE, "").partition(".")
     if not (
         expires.isascii() and expires.isdecimal() and len(expires) <= 12
         and int(expires) > time.time()
         and hmac.compare_digest(_signature(token, expires).encode(), signature.encode())
     ):
-        raise HTTPException(404)
+        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
+    return role
 
 
 def _check_post(request: Request) -> None:
@@ -127,12 +128,10 @@ def _check_post(request: Request) -> None:
 
 @router.post("/activate", status_code=204)
 async def activate(body: Activation, request: Request):
-    token = await _tavern_session(request)
+    token, _ = await _tavern_session(request)
     _check_post(request)
     if not hmac.compare_digest(body.phrase.encode(), ENTRY_PHRASE):
         raise HTTPException(404)
-    if not getattr(request.app.state, "tavern", None):
-        raise HTTPException(503)
     expires = str(int(time.time()) + GRANT_SECONDS)
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
     response.set_cookie(
@@ -145,13 +144,13 @@ async def activate(body: Activation, request: Request):
 
 @router.get("")
 async def redirect_to_game(request: Request):
-    await _access(request)
+    await require_tavern_access(request)
     return RedirectResponse("/tavern/", headers={"Cache-Control": "no-store"})
 
 
 @router.api_route("/{resource:path}", methods=["GET", "POST"])
 async def game(request: Request, resource: str):
-    await _access(request)
+    await require_tavern_access(request)
     if any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
         raise HTTPException(404)
     if resource.startswith("api/folder/"):
@@ -191,7 +190,7 @@ async def game(request: Request, resource: str):
             async for chunk in result.aiter_bytes():
                 if resource == "api/events" and time.monotonic() >= next_check:
                     try:
-                        await _access(request)
+                        await require_tavern_access(request)
                     except HTTPException:
                         return
                     next_check = time.monotonic() + 10
