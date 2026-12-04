@@ -1,0 +1,78 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color-scheme: light dark;
+  --bg: #f1f5f9;
+  --ink: #0f172a;
+  --muted: #475569;
+  --card: #fff;
+  --line: #cbd5e1;
+  --accent: #4338ca;
+  --primary-ink: #fff;
+  --danger: #b91c1c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a;
+    --ink: #f8fafc;
+    --muted: #cbd5e1;
+    --card: #1e293b;
+    --line: #475569;
+    --accent: #a5b4fc;
+    --primary-ink: #1e1b4b;
+    --danger: #fca5a5;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+main { width: min(1120px, 100%); margin: auto; padding: 1.25rem clamp(1rem, 3vw, 2rem) 2rem; }
+nav { margin-bottom: 1.5rem; }
+a { color: var(--accent); }
+h1 { margin: 0 0 .75rem; font-size: clamp(1.7rem, 4vw, 2.5rem); line-height: 1.15; overflow-wrap: anywhere; }
+h2 { margin: 0 0 .85rem; font-size: 1.125rem; overflow-wrap: anywhere; }
+p { color: var(--muted); }
+p:empty { display: none; }
+
+.games {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.card, form {
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--card);
+}
+
+.card { display: flex; flex-direction: column; justify-content: space-between; min-height: 8rem; }
+.actions, .player-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.player-bar { margin-bottom: 1rem; }
+.player-bar h1 { margin: 0; font-size: 1.35rem; }
+form { margin-top: 1.5rem; max-width: 40rem; }
+label { display: block; margin-bottom: .35rem; font-weight: 600; }
+input { max-width: 100%; }
+button, .button {
+  display: inline-block;
+  padding: .5rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--card);
+  color: var(--ink);
+  text-decoration: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary { color: var(--primary-ink); background: var(--accent); border-color: var(--accent); }
+button:disabled { opacity: .6; cursor: wait; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.danger { color: var(--danger); }
+#upload-errors { overflow-wrap: anywhere; }
+iframe { display: block; width: 100%; height: max(360px, calc(100dvh - 9rem)); background: #fff; border: 1px solid var(--line); border-radius: .75rem; }

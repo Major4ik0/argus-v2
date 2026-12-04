@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Игры · АРГУС</title>
+  <link rel="stylesheet" href="/tavern/hub/assets/hub.css">
+  <script defer src="/tavern/hub/assets/hub.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="Навигация">
+      <a href="/">← Расписание</a>
+    </nav>
+
+    <section id="library" aria-labelledby="library-title">
+      <h1 id="library-title">Игры</h1>
+      <p id="catalog-status" role="status">Загружаем игры…</p>
+      <ul class="games" id="games">
+        <li class="card">
+          <h2>Янтарная таверна</h2>
+          <a class="button primary" href="/tavern/">Играть</a>
+        </li>
+      </ul>
+      <form id="upload" hidden>
+        <h2>Добавить игры</h2>
+        <label for="file">HTML-файлы</label>
+        <input id="file" type="file" accept=".html,text/html" multiple required aria-describedby="file-help">
+        <p id="file-help">Каждый файл — отдельная игра в UTF-8 до 10 МБ со встроенными скриптами, стилями и изображениями.</p>
+        <button class="primary" type="submit">Загрузить</button>
+        <p id="upload-status" role="status"></p>
+        <ul id="upload-errors" class="danger" hidden></ul>
+      </form>
+    </section>
+
+    <section id="player" aria-labelledby="game-title" hidden>
+      <div class="player-bar">
+        <button id="back" type="button">← К играм</button>
+        <h1 id="game-title" tabindex="-1"></h1>
+      </div>
+      <iframe id="game-frame" title="Игра" sandbox="allow-scripts" referrerpolicy="no-referrer" allowfullscreen></iframe>
+    </section>
+  </main>
+</body>
+</html>

@@ -26,6 +26,7 @@ from .api.v1.admin import (
 )
 from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
+from .game_hub import router as game_hub_router
 from .tavern import router as tavern_router, tavern_lifespan
 
 logger = logging.getLogger("argus.main")
@@ -242,6 +243,7 @@ app.add_middleware(
 
 # Подключение роутера API v1
 app.include_router(api_router, prefix=settings.API_V1_STR)
+app.include_router(game_hub_router)
 app.include_router(tavern_router)
 
 class KafedraAccessMiddleware:

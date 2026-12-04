@@ -157,7 +157,7 @@ export function App() {
 
   // Модальные окна
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false)
-  const [tavernUnlocked, setTavernUnlocked] = useState(false)
+  const [gameHubUnlocked, setGameHubUnlocked] = useState(false)
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false)
   const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false)
@@ -946,7 +946,7 @@ export function App() {
   }
 
   useEffect(() => {
-    setTavernUnlocked(false)
+    setGameHubUnlocked(false)
     if (currentPage !== 'schedule' || !currentUsername) return
 
     const phrase = 'Hearstone top 123'
@@ -984,7 +984,7 @@ export function App() {
         signal: controller.signal,
       }).then(response => {
         if (response.status === 204 && !controller.signal.aborted) {
-          setTavernUnlocked(true)
+          setGameHubUnlocked(true)
           setIsProfileMenuOpen(true)
         }
       }).catch(() => {}).finally(() => { activating = false })
@@ -1408,12 +1408,12 @@ export function App() {
                     </button>
                   )}
 
-                  {tavernUnlocked && (
+                  {gameHubUnlocked && (
                     <a
-                      href="/tavern/"
+                      href="/tavern/hub/"
                       className="block w-full px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-xl transition"
                     >
-                      Янтарная таверна
+                      Игры
                     </a>
                   )}
 
