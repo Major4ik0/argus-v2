@@ -1,25 +1,33 @@
+import hashlib
+import hmac
+import json
 import logging
-import os
+import mimetypes
+import re
+import secrets
+import time
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from uuid import UUID, uuid4
+from urllib.parse import quote
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
+from zipfile import BadZipFile
 
-from .tavern import require_tavern_access
+from . import game_library as library
+from .core.security import ARGUS_SESSION_COOKIE
+from .services.admin_service import token_digest
+from .tavern import GRANT_COOKIE, require_active_game_session, require_tavern_access
 
-router = APIRouter(
-    prefix="/tavern/hub",
-    dependencies=[Depends(require_tavern_access)],
-    include_in_schema=False,
-)
+PREFIX = "/tavern/hub"
+router = APIRouter(include_in_schema=False)
+protected = APIRouter(dependencies=[Depends(require_tavern_access)])
 PUBLIC_DIR = Path(__file__).with_name("game_hub_assets")
-DATA_DIR = Path(os.environ.get(
-    "ARGUS_HTML_GAMES_DIR", Path(__file__).resolve().parents[1] / "data" / "html-games",
-))
-MAX_GAME_BYTES = 10 * 1024 * 1024
+TAVERN_PACKAGE = Path(__file__).resolve().parents[2] / "tavern" / "package.json"
+TICKET_KEY = secrets.token_bytes(32)
+TICKET_PATTERN = re.compile(r"(\d{1,12})\.([0-9a-f]{64})\.([0-9a-f]{64})")
 logger = logging.getLogger(__name__)
 
 PRIVATE_HEADERS = {
@@ -40,41 +48,6 @@ GAME_CSP = (
 )
 
 
-def _read_catalog() -> list[dict[str, str]]:
-    entries = []
-    for metadata in DATA_DIR.glob("*/title.txt"):
-        try:
-            game_id = UUID(metadata.parent.name)
-        except ValueError:
-            continue
-        if str(game_id) != metadata.parent.name:
-            continue
-        try:
-            title = metadata.read_text(encoding="utf-8")
-            modified = metadata.stat().st_mtime_ns
-        except FileNotFoundError:
-            continue
-        entries.append((modified, str(game_id), title))
-    entries.sort(reverse=True)
-    return [{"id": game_id, "title": title} for _, game_id, title in entries]
-
-
-def _store_game(game_id: UUID, title: str, html: str) -> None:
-    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=DATA_DIR, prefix=".upload-") as directory:
-        staged = Path(directory) / "game"
-        staged.mkdir(mode=0o700)
-        (staged / "title.txt").write_text(title, encoding="utf-8")
-        (staged / "index.html").write_text(html, encoding="utf-8")
-        staged.rename(DATA_DIR / str(game_id))
-
-
-def _remove_game(game_id: UUID) -> None:
-    # Remove it from the catalog as a unit before cleaning up its files.
-    with TemporaryDirectory(dir=DATA_DIR, prefix=".delete-") as directory:
-        (DATA_DIR / str(game_id)).rename(Path(directory) / "game")
-
-
 def require_game_manager(
     request: Request,
     role: str = Depends(require_tavern_access),
@@ -89,8 +62,41 @@ def require_game_manager(
         raise HTTPException(403, "Запрос должен исходить из АРГУСа")
 
 
-@router.get("")
-@router.get("/")
+def _manager_call(function, *args):
+    try:
+        return function(*args)
+    except FileNotFoundError as error:
+        raise HTTPException(404) from error
+    except library.GameFormatError as error:
+        raise HTTPException(400, str(error)) from error
+    except OSError as error:
+        logger.exception("Ошибка хранилища игровых файлов")
+        raise HTTPException(503, "Файл не удалось обработать на сервере") from error
+
+
+def _clean(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if value and not value.isprintable():
+        raise HTTPException(400, f"{label} содержит недопустимые символы")
+    return value or None
+
+
+def _builtin_version() -> str | None:
+    try:
+        return json.loads(TAVERN_PACKAGE.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+class GameDetails(BaseModel):
+    title: str = Field(max_length=120)
+    version: str | None = Field(default=None, max_length=64)
+
+
+@protected.get("")
+@protected.get("/")
 async def hub_page():
     return FileResponse(
         PUBLIC_DIR / "index.html",
@@ -98,7 +104,7 @@ async def hub_page():
     )
 
 
-@router.get("/assets/{name}")
+@protected.get("/assets/{name}")
 async def hub_asset(name: str):
     if name not in ("hub.css", "hub.js"):
         raise HTTPException(404)
@@ -106,73 +112,126 @@ async def hub_asset(name: str):
     return FileResponse(PUBLIC_DIR / name, media_type=media_type, headers=PRIVATE_HEADERS)
 
 
-@router.get("/catalog")
-async def catalog(
-    response: Response,
-    role: str = Depends(require_tavern_access),
-):
-    games = await run_in_threadpool(_read_catalog)
+@protected.get("/catalog")
+async def catalog(response: Response, role: str = Depends(require_tavern_access)):
+    games = await run_in_threadpool(_manager_call, library.list_games)
+    builtin_version = await run_in_threadpool(_builtin_version)
     response.headers.update(PRIVATE_HEADERS)
-    return {"can_manage": role == "root", "games": games}
+    return {"can_manage": role == "root", "games": games, "builtin_version": builtin_version}
 
 
-@router.post("/catalog", status_code=201, dependencies=[Depends(require_game_manager)])
-async def upload_game(
-    request: Request,
-    response: Response,
-    filename: str = Query(max_length=125),
-):
-    title = filename[:-5].strip()
-    if (
-        not filename.lower().endswith(".html") or not title
-        or any(c in "/\\" or not c.isprintable() for c in title)
-    ):
-        raise HTTPException(400, "Выберите файл с расширением .html")
+async def _upload(request: Request, filename: str, game_id: UUID | None, title, version):
     if request.headers.get("content-type") != "application/octet-stream":
-        raise HTTPException(415, "Ожидается HTML-файл")
-
+        raise HTTPException(415, "Ожидается HTML-файл или ZIP-архив")
+    is_zip = filename.lower().endswith(".zip")
+    max_size = library.ZIP_LIMIT if is_zip else library.HTML_LIMIT
     payload = bytearray()
     async for chunk in request.stream():
-        if len(payload) + len(chunk) > MAX_GAME_BYTES:
-            raise HTTPException(413, "Максимальный размер файла — 10 МБ")
+        if len(payload) + len(chunk) > max_size:
+            raise HTTPException(413, f"Максимальный размер файла — {max_size // 1024**2} МБ")
         payload.extend(chunk)
-    try:
-        html = payload.decode("utf-8-sig")
-    except UnicodeDecodeError as error:
-        raise HTTPException(400, "Сохраните HTML-файл в кодировке UTF-8") from error
-    if not html.strip() or "\0" in html:
-        raise HTTPException(400, "HTML-файл пуст или повреждён")
+    info, content = await run_in_threadpool(_manager_call, library.prepare_game, filename, bytes(payload))
+    return await run_in_threadpool(
+        _manager_call, library.save_game, game_id, info, content,
+        _clean(title, "Название"), _clean(version, "Версия"),
+    )
 
-    game_id = uuid4()
-    try:
-        await run_in_threadpool(_store_game, game_id, title, html)
-    except OSError as error:
-        logger.exception("Не удалось сохранить HTML-игру %s", game_id)
-        raise HTTPException(503, "Файл не удалось сохранить на сервере") from error
+
+@protected.post("/catalog", status_code=201, dependencies=[Depends(require_game_manager)])
+async def upload_game(
+    request: Request, response: Response, filename: str = Query(max_length=125),
+    title: str | None = Query(default=None, max_length=120),
+    version: str | None = Query(default=None, max_length=64),
+):
+    game = await _upload(request, filename, None, title, version)
     response.headers.update(PRIVATE_HEADERS)
-    return {"id": game_id, "title": title}
+    return game
 
 
-@router.delete("/catalog/{game_id}", status_code=204, dependencies=[Depends(require_game_manager)])
+@protected.put("/catalog/{game_id}", dependencies=[Depends(require_game_manager)])
+async def replace_game(
+    game_id: UUID, request: Request, response: Response, filename: str = Query(max_length=125),
+    title: str | None = Query(default=None, max_length=120),
+    version: str | None = Query(default=None, max_length=64),
+):
+    game = await _upload(request, filename, game_id, title, version)
+    response.headers.update(PRIVATE_HEADERS)
+    return game
+
+
+@protected.patch("/catalog/{game_id}", dependencies=[Depends(require_game_manager)])
+async def edit_game(game_id: UUID, details: GameDetails, response: Response):
+    title = _clean(details.title, "Название")
+    if title is None:
+        raise HTTPException(400, "Введите название игры")
+    game = await run_in_threadpool(
+        _manager_call, library.edit_game, game_id, title, _clean(details.version, "Версия"),
+    )
+    response.headers.update(PRIVATE_HEADERS)
+    return game
+
+
+@protected.delete("/catalog/{game_id}", status_code=204, dependencies=[Depends(require_game_manager)])
 async def delete_game(game_id: UUID):
-    try:
-        await run_in_threadpool(_remove_game, game_id)
-    except FileNotFoundError as error:
-        raise HTTPException(404) from error
-    except OSError as error:
-        logger.exception("Не удалось удалить HTML-игру %s", game_id)
-        raise HTTPException(503, "Файл не удалось удалить с сервера") from error
+    await run_in_threadpool(_manager_call, library.remove_game, game_id)
     return Response(status_code=204, headers=PRIVATE_HEADERS)
 
 
-@router.get("/play/{game_id}")
-async def play_game(game_id: UUID):
-    try:
-        html = await run_in_threadpool((DATA_DIR / str(game_id) / "index.html").read_bytes)
-    except FileNotFoundError as error:
-        raise HTTPException(404, headers=PRIVATE_HEADERS) from error
-    return Response(
-        html,
-        media_type="text/html",
-        headers={**PRIVATE_HEADERS, "Content-Security-Policy": GAME_CSP},
+def _ticket_signature(game_id: UUID, revision: str, expiry: str, session_hash: str) -> str:
+    value = f"{game_id}:{revision}:{expiry}:{session_hash}".encode()
+    return hmac.new(TICKET_KEY, value, hashlib.sha256).hexdigest()
+
+
+@protected.get("/play/{game_id}")
+async def play_game(game_id: UUID, request: Request):
+    info = await run_in_threadpool(_manager_call, library.get_game, game_id)
+    if info["kind"] == "zip":
+        # The sandbox has an opaque origin, so its module and fetch requests cannot use app cookies.
+        # Authorize only this immutable revision and recheck the account on every asset request.
+        expiry = request.cookies[GRANT_COOKIE].split(".", 1)[0]
+        session_hash = token_digest(request.cookies[ARGUS_SESSION_COOKIE])
+        revision = info["revision"]
+        signature = _ticket_signature(game_id, revision, expiry, session_hash)
+        return RedirectResponse(
+            f"{PREFIX}/files/{game_id}/{revision}/{expiry}.{session_hash}.{signature}/{quote(info['entry'])}",
+            status_code=302, headers=PRIVATE_HEADERS,
+        )
+    html = await run_in_threadpool(_manager_call, library.payload_path(game_id, info).read_bytes)
+    return Response(html, media_type="text/html", headers={**PRIVATE_HEADERS, "Content-Security-Policy": GAME_CSP})
+
+
+def _archive_csp(source: str) -> str:
+    return (
+        "sandbox allow-scripts; default-src 'none'; "
+        f"script-src 'unsafe-inline' 'wasm-unsafe-eval' {source}; "
+        f"style-src 'unsafe-inline' {source}; connect-src {source}; "
+        f"img-src data: blob: {source}; media-src data: blob: {source}; font-src data: blob: {source}; "
+        "worker-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
     )
+
+
+@router.get(PREFIX + "/files/{game_id}/{revision}/{ticket}/{resource:path}")
+async def archive_asset(game_id: UUID, revision: str, ticket: str, resource: str, request: Request):
+    match = TICKET_PATTERN.fullmatch(ticket)
+    if not match or not re.fullmatch(r"[a-f0-9]{32}", revision):
+        raise HTTPException(404, headers=PRIVATE_HEADERS)
+    expiry, session_hash, signature = match.groups()
+    if int(expiry) <= time.time() or not hmac.compare_digest(
+        signature, _ticket_signature(game_id, revision, expiry, session_hash),
+    ):
+        raise HTTPException(404, headers=PRIVATE_HEADERS)
+    await require_active_game_session(session_hash)
+    try:
+        payload = await run_in_threadpool(library.read_zip_asset, game_id, revision, resource)
+    except (FileNotFoundError, KeyError, BadZipFile, library.GameFormatError) as error:
+        raise HTTPException(404, headers=PRIVATE_HEADERS) from error
+    media_type = mimetypes.guess_type(resource)[0] or "application/octet-stream"
+    source = f"{request.url.scheme}://{request.url.netloc}{PREFIX}/files/{game_id}/{revision}/{ticket}/"
+    headers = {
+        **PRIVATE_HEADERS, "Content-Security-Policy": _archive_csp(source),
+        "Access-Control-Allow-Origin": "null", "Cross-Origin-Resource-Policy": "cross-origin",
+    }
+    return Response(payload, media_type=media_type, headers=headers)
+
+
+router.include_router(protected, prefix=PREFIX)
