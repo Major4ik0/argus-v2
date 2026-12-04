@@ -153,7 +153,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-between pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <button
             type="button"
             onClick={handleTestSourceConnection}
@@ -310,13 +310,14 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[420px]">
+          <div className="admin-records border border-slate-200 rounded-xl max-h-[420px] overflow-y-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 sticky top-0 z-10">
                 <tr>
                   <th className="py-2.5 px-3 w-10 text-center">
                     <input
                       type="checkbox"
+                      aria-label="Выбрать все записи для импорта"
                       checked={syncPreviewData.items.length > 0 && selectedSyncIds.size === syncPreviewData.items.length}
                       onChange={() => {
                         if (selectedSyncIds.size === syncPreviewData.items.length) {
@@ -338,7 +339,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                   const isSelected = selectedSyncIds.has(item.id)
                   return (
                     <tr key={item.id} className={`transition ${isSelected ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}`}>
-                      <td className="py-2 px-3 text-center">
+                      <td data-label="Выбор" className="py-2 px-3 text-center">
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -353,11 +354,11 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                           className="rounded text-blue-600 focus:ring-blue-500"
                         />
                       </td>
-                      <td className="py-2 px-3">
+                      <td data-label="Сущность / Наименование" className="py-2 px-3">
                         <div className="font-bold text-slate-900">{item.label}</div>
                         <div className="text-[10px] text-slate-400 font-mono">ID #{item.id}</div>
                       </td>
-                      <td className="py-2 px-3">
+                      <td data-label="Статус расхождения" className="py-2 px-3">
                         {item.status === 'to_insert' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             Новая запись
@@ -372,7 +373,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-2 px-3 text-slate-600 text-[11px]">
+                      <td data-label="Детали сравнения" className="py-2 px-3 text-slate-600 text-[11px]">
                         {item.differences.length > 0 ? (
                           <div className="space-y-0.5">
                             {item.differences.map((d, dIdx) => (

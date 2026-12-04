@@ -389,7 +389,8 @@ export const fetchTableData = async (
     search?: string
     sort_by?: string
     sort_order?: 'asc' | 'desc'
-  }
+  },
+  signal?: AbortSignal,
 ): Promise<TableDataResponse> => {
   const query = new URLSearchParams()
   if (params.page) query.append('page', String(params.page))
@@ -398,7 +399,7 @@ export const fetchTableData = async (
   if (params.sort_by) query.append('sort_by', params.sort_by)
   if (params.sort_order) query.append('sort_order', params.sort_order)
 
-  const { data } = await api.get<TableDataResponse>(`/db/tables/${tableName}?${query.toString()}`)
+  const { data } = await api.get<TableDataResponse>(`/db/tables/${tableName}?${query.toString()}`, { signal })
   return data
 }
 

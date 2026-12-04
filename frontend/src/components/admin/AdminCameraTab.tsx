@@ -303,15 +303,15 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="relative min-w-0 flex-1 sm:flex-none">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
                 placeholder="Поиск по ФИО..."
                 value={teacherSearch}
                 onChange={(e) => setTeacherSearch(e.target.value)}
-                className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none w-56"
+                className="w-full min-w-0 sm:w-56 pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
               />
             </div>
             <button
@@ -351,7 +351,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
           }}
         />
 
-        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <div className="admin-records border border-slate-200 rounded-xl">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
               <tr>
@@ -367,7 +367,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
               {filteredTeachers.map((t) => (
                 <React.Fragment key={t.teacher_id}>
                   <tr className="hover:bg-slate-50/80 transition">
-                    <td className="py-2 px-4">
+                    <td data-label="Фото" className="py-2 px-4">
                       <div className="w-10 h-10 rounded-full bg-slate-200 border border-slate-300 overflow-hidden shrink-0 flex items-center justify-center font-bold text-slate-500">
                         {t.photo_url || t.has_photo ? (
                           <img
@@ -391,19 +391,19 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                       </div>
                     </td>
 
-                    <td className="py-2 px-4">
+                    <td data-label="Преподаватель" className="py-2 px-4">
                       <div className="font-bold text-slate-900">{t.full_name}</div>
                       <div className="text-[11px] text-slate-400">ID #{t.teacher_id}</div>
                     </td>
 
-                    <td className="py-2 px-4 text-slate-600">
+                    <td data-label="Кафедра / Звание" className="py-2 px-4 text-slate-600">
                       <div>{t.cathedra_name || 'Кафедра АСУ'}</div>
                       <div className="text-[11px] text-slate-400">
                         {t.military_rank || t.degree_short || 'Преподаватель'}
                       </div>
                     </td>
 
-                    <td className="py-2 px-4">
+                    <td data-label="Статус профиля" className="py-2 px-4">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {t.has_photo ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -421,12 +421,12 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                       </div>
                     </td>
 
-                    <td className="py-2 px-4 text-slate-700 font-medium">
+                    <td data-label="Визиты" className="py-2 px-4 text-slate-700 font-medium">
                       <span className="font-bold text-blue-600">{t.visits_today}</span> /{' '}
                       <span>{t.visits_week}</span>
                     </td>
 
-                    <td className="py-2 px-4 text-right">
+                    <td data-label="Действия" className="py-2 px-4 text-right">
                       <button
                         type="button"
                         onClick={() => toggleTeacherAccordion(t.teacher_id)}

@@ -1,9 +1,9 @@
-import React from 'react'
+import React, { useState } from 'react'
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -20,13 +20,16 @@ import type { DbTableInfo, TableDataResponse } from '../../api'
 interface AdminTablesTabProps {
   dbTables: DbTableInfo[]
   selectedTableName: string
-  setSelectedTableName: React.Dispatch<React.SetStateAction<string>>
+  onChangeTable: (tableName: string) => void
   setTablePage: React.Dispatch<React.SetStateAction<number>>
   setTableSearch: React.Dispatch<React.SetStateAction<string>>
-  setTableSortBy: React.Dispatch<React.SetStateAction<string | undefined>>
+  onResetSort: () => void
   loadCurrentTableData: () => Promise<void> | void
   loadingTable: boolean
   tableSearch: string
+  appliedSearch: string
+  onApplySearch: (search: string) => void
+  tableError: string
   tableData: TableDataResponse | null
   selectedRowIds: Set<number | string>
   setIsBatchDeleting: React.Dispatch<React.SetStateAction<boolean>>
@@ -61,16 +64,29 @@ interface AdminTablesTabProps {
   handleConfirmDelete: () => Promise<void> | void
 }
 
+const summaryFields = new Set(['name', 'title', 'alias', 'full_name', 'short_name', 'lastname', 'firstname'])
+const noBatchDelete = new Set(['people', 'groupname', 'courses', 'nnz_schedule_variants', 'eventtools', 'cathedra_personnel'])
+const formatCount = new Intl.NumberFormat('ru-RU')
+
+function displayValue(value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
 export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
   dbTables,
   selectedTableName,
-  setSelectedTableName,
+  onChangeTable,
   setTablePage,
   setTableSearch,
-  setTableSortBy,
+  onResetSort,
   loadCurrentTableData,
   loadingTable,
   tableSearch,
+  appliedSearch,
+  onApplySearch,
+  tableError,
   tableData,
   selectedRowIds,
   setIsBatchDeleting,
@@ -104,294 +120,303 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
   deleteLoading,
   handleConfirmDelete,
 }) => {
-  return (
-    <div className="space-y-5">
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex items-center justify-between flex-wrap gap-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-2 shrink-0">Таблица:</span>
-          {dbTables.map((tbl) => (
-            <button
-              key={tbl.table_name}
-              onClick={() => {
-                setSelectedTableName(tbl.table_name)
-                setTablePage(1)
-                setTableSearch('')
-                setTableSortBy(undefined)
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shrink-0 border ${
-                selectedTableName === tbl.table_name
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-              }`}
-            >
-              <span>{tbl.display_name}</span>
-              <span
-                className={`ml-1.5 text-[10px] px-1.5 py-0.2 rounded-full ${
-                  selectedTableName === tbl.table_name ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-600'
-                }`}
-              >
-                {tbl.count}
-              </span>
-            </button>
-          ))}
-        </div>
+  const [expandedRow, setExpandedRow] = useState<string | null>(null)
+  const selectedTable = dbTables.find((table) => table.table_name === selectedTableName)
+  const columns = tableData?.columns || []
+  const fields = columns.filter((column) => !column.is_pk && column.raw_type !== 'bytea')
+  const previewColumns = [
+    ...fields.filter((column) => summaryFields.has(column.name)),
+    ...fields.filter((column) => !summaryFields.has(column.name)),
+  ].slice(0, 3)
+  const totalPages = Math.max(1, tableData?.total_pages || 1)
+  const rows = tableData?.rows || []
+  const canEdit = Boolean(tableData && !tableError && !loadingTable)
+  const canBatchDelete = !noBatchDelete.has(selectedTableName)
+  const selectClass = 'w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500'
+  const buttonClass = 'inline-flex min-w-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50'
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={loadCurrentTableData}
-            disabled={loadingTable}
-            className="p-2 border border-slate-200 rounded-lg bg-white hover:bg-slate-50 text-slate-600 transition"
-            title="Обновить таблицу"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingTable ? 'animate-spin text-blue-600' : ''}`} />
+  const requestDeletion = (id: number | string | null) => {
+    setIsBatchDeleting(id === null)
+    setDeletingId(id)
+    setDeleteError(null)
+    setDeleteConfirmed(false)
+    setDeleteModalOpen(true)
+  }
+
+  return (
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-5" aria-labelledby="data-tables-heading">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 id="data-tables-heading" className="text-xl font-bold text-slate-900">Таблицы данных</h2>
+          <button type="button" onClick={loadCurrentTableData} disabled={loadingTable} className={buttonClass}>
+            <RefreshCw className={`h-4 w-4 shrink-0 ${loadingTable ? 'animate-spin' : ''}`} />
+            Обновить
           </button>
         </div>
-      </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-          <input
-            type="text"
-            placeholder={`Поиск в ${tableData?.display_name || 'таблице'}...`}
-            value={tableSearch}
-            onChange={(e) => {
-              setTableSearch(e.target.value)
-              setTablePage(1)
+        <div className="grid gap-3 xl:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor="db-table" className="text-xs font-semibold text-slate-600">Таблица</label>
+            <select
+              id="db-table"
+              value={selectedTableName}
+              onChange={(event) => {
+                setExpandedRow(null)
+                onChangeTable(event.target.value)
+              }}
+              className={selectClass}
+            >
+              {!selectedTable && <option value={selectedTableName}>{selectedTableName}</option>}
+              {dbTables.map((table) => (
+                <option key={table.table_name} value={table.table_name}>
+                  {table.display_name} ({formatCount.format(table.count)})
+                </option>
+              ))}
+            </select>
+          </div>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
+              onApplySearch(tableSearch)
             }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') loadCurrentTableData()
-            }}
-            className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-          />
+            className="min-w-0 space-y-1"
+          >
+            <label htmlFor="db-table-search" className="block text-xs font-semibold text-slate-600">Поиск по записям</label>
+            <div className="flex flex-wrap gap-2">
+              <input
+                id="db-table-search"
+                type="search"
+                value={tableSearch}
+                onChange={(event) => setTableSearch(event.target.value)}
+                placeholder="Название или ID"
+                className={`${selectClass} flex-1 basis-36`}
+              />
+              <button type="submit" className={buttonClass}>
+                <Search className="h-4 w-4 shrink-0" />
+                Найти
+              </button>
+              {(tableSearch || appliedSearch) && (
+                <button type="button" className={buttonClass} onClick={() => {
+                  setTableSearch('')
+                  onApplySearch('')
+                }}>
+                  Сбросить
+                </button>
+              )}
+            </div>
+          </form>
         </div>
 
-        <div className="flex items-center gap-2 justify-end">
-          {selectedRowIds.size > 0 &&
-            !['people', 'groupname', 'courses', 'nnz_schedule_variants', 'eventtools', 'cathedra_personnel'].includes(
-              selectedTableName
-            ) && (
+        <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-4">
+          <div className="flex min-w-0 flex-wrap items-end gap-2">
+            <div className="flex min-w-0 max-w-full flex-col gap-1">
+              <label htmlFor="db-table-sort" className="text-xs font-semibold text-slate-600">Сортировка</label>
+              <select
+                id="db-table-sort"
+                className={selectClass}
+                value={tableSortBy ?? ''}
+                disabled={!columns.length}
+                onChange={(event) => event.target.value ? handleSortColumn(event.target.value) : onResetSort()}
+              >
+                <option value="">По умолчанию</option>
+                {columns.map((column) => <option key={column.name} value={column.name}>{column.name}</option>)}
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={!tableSortBy}
+              onClick={() => tableSortBy && handleSortColumn(tableSortBy)}
+              className={buttonClass}
+              aria-label={tableSortOrder === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'}
+            >
+              {tableSortOrder === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />}
+              {tableSortOrder === 'asc' ? 'По возрастанию' : 'По убыванию'}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {canEdit && canBatchDelete && selectedRowIds.size > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setIsBatchDeleting(true)
-                  setDeletingId(null)
-                  setDeleteError(null)
-                  setDeleteConfirmed(false)
-                  setDeleteModalOpen(true)
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold text-xs rounded-lg transition active:scale-95"
+                onClick={() => requestDeletion(null)}
+                className={`${buttonClass} border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100`}
               >
-                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                <span>Удалить выбранные ({selectedRowIds.size})</span>
+                <Trash2 className="h-4 w-4 shrink-0" />
+                Удалить выбранные ({selectedRowIds.size})
               </button>
             )}
-
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-lg shadow-sm transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Добавить запись</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              disabled={!canEdit}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4 shrink-0" />
+              Добавить запись
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
 
-      <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto max-h-[580px]">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 sticky top-0 z-10">
-              <tr>
-                <th className="py-2.5 px-3 w-10 text-center">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(tableData?.rows.length && selectedRowIds.size === tableData.rows.length)}
-                    onChange={handleSelectAllRows}
-                    className="rounded text-blue-600 focus:ring-blue-500"
-                  />
-                </th>
-                {tableData?.columns.map((c) => (
-                  <th
-                    key={c.name}
-                    onClick={() => handleSortColumn(c.name)}
-                    className="py-2.5 px-3 cursor-pointer hover:bg-slate-100/80 transition select-none"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span>{c.name}</span>
-                      {c.is_pk && (
-                        <span className="px-1 py-0.2 rounded text-[9px] bg-blue-50 text-blue-700 border border-blue-200 font-extrabold">
-                          PK
-                        </span>
-                      )}
-                      {tableSortBy === c.name ? (
-                        tableSortOrder === 'asc' ? (
-                          <ArrowUp className="w-3 h-3 text-blue-600" />
-                        ) : (
-                          <ArrowDown className="w-3 h-3 text-blue-600" />
-                        )
-                      ) : (
-                        <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100" />
-                      )}
-                    </div>
-                  </th>
-                ))}
-                <th className="py-2.5 px-3 text-right">Действия</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loadingTable ? (
-                <tr>
-                  <td colSpan={(tableData?.columns.length || 1) + 2} className="py-12 text-center text-slate-400">
-                    <div className="flex flex-col items-center gap-2">
-                      <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-                      <span className="text-xs">Загрузка данных таблицы...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : !tableData?.rows.length ? (
-                <tr>
-                  <td
-                    colSpan={(tableData?.columns.length || 1) + 2}
-                    className="py-10 text-center text-slate-400 text-xs italic"
-                  >
-                    Записи не найдены
-                  </td>
-                </tr>
-              ) : (
-                tableData.rows.map((row, idx) => {
-                  const pk = tableData.primary_key
-                  const rowPkVal = row[pk]
-                  const isSelected = selectedRowIds.has(rowPkVal)
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Записи таблицы" aria-busy={loadingTable}>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl border-b border-slate-200 bg-slate-50 p-3 sm:px-5">
+          <div>
+            <h3 className="font-bold text-slate-900">{tableData?.display_name || selectedTable?.display_name || selectedTableName}</h3>
+            <p className="text-xs text-slate-500">
+              <code>public.{selectedTableName}</code>
+              {canEdit && ` · Всего ${formatCount.format(tableData?.total || 0)}`}
+            </p>
+          </div>
+          {canEdit && canBatchDelete && rows.length > 0 && (
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={selectedRowIds.size === rows.length}
+                onChange={handleSelectAllRows}
+                className="h-4 w-4 rounded text-blue-600"
+              />
+              Выбрать все на странице
+            </label>
+          )}
+        </div>
 
-                  return (
-                    <tr
-                      key={rowPkVal ?? idx}
-                      className={`transition ${isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'}`}
-                    >
-                      <td className="py-2 px-3 text-center">
+        {loadingTable ? (
+          <p role="status" className="flex items-center gap-2 p-5 text-sm text-slate-600">
+            <Loader2 className="h-4 w-4 animate-spin text-blue-600" /> Загрузка записей…
+          </p>
+        ) : tableError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 p-5 text-sm text-rose-700">
+            <p>{tableError}</p>
+            <button type="button" className={buttonClass} onClick={loadCurrentTableData}>Повторить</button>
+          </div>
+        ) : rows.length === 0 ? (
+          <p role="status" className="p-5 text-sm text-slate-600">
+            {appliedSearch ? 'По запросу ничего не найдено.' : 'Записей пока нет.'}
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {rows.map((row) => {
+              const pk = tableData!.primary_key
+              const id = row[pk]
+              const key = `${selectedTableName}:${id}`
+              const isSelected = selectedRowIds.has(id)
+              const isExpanded = expandedRow === key
+
+              return (
+                <li key={key} className={`min-w-0 space-y-3 p-3 sm:px-5 ${isSelected ? 'bg-blue-50/60' : ''}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {canBatchDelete && (
                         <input
                           type="checkbox"
                           checked={isSelected}
-                          onChange={() => handleToggleRowSelection(rowPkVal)}
-                          className="rounded text-blue-600 focus:ring-blue-500"
+                          onChange={() => handleToggleRowSelection(id)}
+                          aria-label={`Выбрать запись ${id}`}
+                          className="h-4 w-4 shrink-0 rounded text-blue-600"
                         />
-                      </td>
-                      {tableData.columns.map((c) => {
-                        const val = row[c.name]
-                        let displayVal = ''
-                        if (val === null || val === undefined) {
-                          displayVal = '—'
-                        } else if (typeof val === 'boolean') {
-                          displayVal = val ? 'true' : 'false'
-                        } else if (Array.isArray(val)) {
-                          displayVal = val.length ? `[${val.join(', ')}]` : '[]'
-                        } else {
-                          displayVal = String(val)
-                        }
-
-                        return (
-                          <td
-                            key={c.name}
-                            className={`py-2 px-3 font-mono text-xs ${
-                              c.is_pk ? 'font-bold text-blue-900' : val === null ? 'text-slate-300' : 'text-slate-700'
-                            }`}
-                          >
-                            <div className="max-w-xs truncate" title={displayVal}>
-                              {displayVal}
-                            </div>
-                          </td>
-                        )
-                      })}
-                      <td className="py-2 px-3 text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditModal(row)}
-                            className="p-1 text-slate-400 hover:text-blue-600 rounded transition"
-                            title="Редактировать запись"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsBatchDeleting(false)
-                              setDeletingId(rowPkVal)
-                              setDeleteError(null)
-                              setDeleteConfirmed(false)
-                              setDeleteModalOpen(true)
-                            }}
-                            className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
-                            title="Удалить запись"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                      )}
+                      <span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-bold text-blue-800">{pk}: {displayValue(id)}</span>
+                    </div>
+                    <div className="flex max-w-full flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedRow(isExpanded ? null : key)}
+                        className={buttonClass}
+                      >
+                        <ChevronDown className={`h-4 w-4 shrink-0 ${isExpanded ? 'rotate-180' : ''}`} />
+                        {isExpanded ? 'Скрыть поля' : 'Все поля'}
+                      </button>
+                      <button type="button" onClick={() => handleOpenEditModal(row)} className={buttonClass}>
+                        <Pencil className="h-4 w-4 shrink-0" /> Изменить
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Удалить запись ${id}`}
+                        title="Удалить запись"
+                        onClick={() => requestDeletion(id)}
+                        className={`${buttonClass} text-rose-700`}
+                      >
+                        <Trash2 className="h-4 w-4 shrink-0" />
+                      </button>
+                    </div>
+                  </div>
+                  {!isExpanded && (
+                    <dl className="grid min-w-0 gap-x-4 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
+                      {previewColumns.map((column) => (
+                        <div key={column.name} className="min-w-0">
+                          <dt className="text-xs text-slate-500">{column.name}</dt>
+                          <dd className="line-clamp-2 text-sm font-medium text-slate-800">{displayValue(row[column.name])}</dd>
                         </div>
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                      ))}
+                    </dl>
+                  )}
+                  {isExpanded && (
+                    <dl className="divide-y divide-slate-200 rounded-xl bg-slate-50 px-3">
+                      {columns.map((column) => (
+                        <div key={column.name} className="grid min-w-0 gap-1 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+                          <dt className="text-xs font-semibold text-slate-600">{column.name}</dt>
+                          <dd className="min-w-0 select-text whitespace-pre-wrap text-xs text-slate-800">{displayValue(row[column.name])}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
 
-        <div className="h-12 px-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
-          <div className="flex items-center gap-3">
-            <span>
-              Показано {tableData?.rows.length || 0} из {tableData?.total || 0} записей
-            </span>
-            <div className="flex items-center gap-1.5 ml-2">
-              <span>Строк:</span>
-              <select
-                value={tableLimit}
-                onChange={(e) => {
-                  setTableLimit(Number(e.target.value))
-                  setTablePage(1)
-                }}
-                className="px-2 py-0.5 bg-white border border-slate-200 rounded text-xs font-semibold focus:outline-none"
-              >
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setTablePage((p) => Math.max(1, p - 1))}
-              disabled={tablePage <= 1}
-              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40"
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 sm:px-5">
+          <label className="flex items-center gap-2">
+            Строк на странице
+            <select
+              value={tableLimit}
+              onChange={(event) => {
+                setTableLimit(Number(event.target.value))
+                setTablePage(1)
+              }}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+              <option value={100}>100</option>
+            </select>
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-label="Предыдущая страница"
+              onClick={() => setTablePage((page) => Math.max(1, page - 1))}
+              disabled={loadingTable || tablePage <= 1}
+              className={buttonClass}
+            >
+              <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="font-bold text-slate-700 px-2">
-              Страница {tablePage} из {tableData?.total_pages || 1}
-            </span>
+            <span>Страница {tablePage} из {totalPages}</span>
             <button
-              onClick={() => setTablePage((p) => Math.min(tableData?.total_pages || 1, p + 1))}
-              disabled={Boolean(tableData && tablePage >= tableData.total_pages)}
-              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40"
+              type="button"
+              aria-label="Следующая страница"
+              onClick={() => setTablePage((page) => Math.min(totalPages, page + 1))}
+              disabled={loadingTable || tablePage >= totalPages}
+              className={buttonClass}
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="h-4 w-4" />
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
       {editModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] flex flex-col">
+          <div role="dialog" aria-modal="true" aria-labelledby="db-edit-title" className="bg-white rounded-2xl max-w-xl w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
               <div>
-                <h3 className="font-bold text-slate-900 text-sm">
+                <h3 id="db-edit-title" className="font-bold text-slate-900 text-sm">
                   {editingRecord ? 'Редактирование записи' : 'Новая запись'}: {tableData?.display_name}
                 </h3>
                 <p className="text-xs text-slate-500">Таблица public.{selectedTableName}</p>
               </div>
-              <button onClick={() => setEditModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 rounded-lg">
+              <button type="button" aria-label="Закрыть редактирование" onClick={() => setEditModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 rounded-lg">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -403,15 +428,15 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSaveRecord} className="flex-1 overflow-y-auto space-y-3 pr-1">
+            <form onSubmit={handleSaveRecord} className="flex-1 min-w-0 overflow-y-auto space-y-3 pr-1">
               {tableData?.columns.map((col) => {
                 const isPk = col.is_pk
                 const isEdit = Boolean(editingRecord)
 
                 return (
                   <div key={col.name} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <label className="font-semibold text-slate-700 flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                      <label htmlFor={`db-field-${col.name}`} className="font-semibold text-slate-700 flex items-center gap-1.5">
                         <span>{col.name}</span>
                         {isPk && (
                           <span className="px-1.5 py-0.2 rounded text-[9px] bg-blue-50 text-blue-700 border border-blue-200 font-bold">
@@ -427,6 +452,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                     {col.type === 'boolean' ? (
                       <label className="relative inline-flex items-center cursor-pointer pt-1">
                         <input
+                          id={`db-field-${col.name}`}
                           type="checkbox"
                           checked={Boolean(editFormData[col.name])}
                           onChange={(e) => setEditFormData({ ...editFormData, [col.name]: e.target.checked })}
@@ -436,6 +462,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                       </label>
                     ) : (
                       <input
+                        id={`db-field-${col.name}`}
                         type={col.type === 'integer' || col.type === 'float' ? 'number' : 'text'}
                         step={col.type === 'float' ? '0.01' : undefined}
                         disabled={isPk && isEdit}
@@ -457,7 +484,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                 )
               })}
 
-              <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-slate-100 shrink-0">
                 <button
                   type="button"
                   onClick={() => setEditModalOpen(false)}
@@ -481,7 +508,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
 
       {deleteModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center gap-3 text-rose-600 font-bold text-sm">
               <AlertCircle className="w-5 h-5 shrink-0" />
               <span>Подтверждение удаления</span>
@@ -511,7 +538,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl">{deleteError}</div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setDeleteModalOpen(false)}

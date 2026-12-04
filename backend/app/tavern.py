@@ -83,9 +83,8 @@ class Activation(BaseModel):
     phrase: str = Field(max_length=64)
 
 
-async def _tavern_session(request: Request) -> tuple[str, str]:
-    token = request.cookies.get(ARGUS_SESSION_COOKIE)
-    if not token or database.pool is None:
+async def require_active_game_session(session_hash: str) -> str:
+    if database.pool is None:
         raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
     async with database.pool.acquire() as conn:
         role = await conn.fetchval(
@@ -96,11 +95,18 @@ async def _tavern_session(request: Request) -> tuple[str, str]:
             WHERE session.token_hash = $1 AND session.expires_at > NOW()
               AND account.is_active AND account.tavern_access;
             """,
-            token_digest(token),
+            session_hash,
         )
     if role is None:
         raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
-    return token, role
+    return role
+
+
+async def _tavern_session(request: Request) -> tuple[str, str]:
+    token = request.cookies.get(ARGUS_SESSION_COOKIE)
+    if not token:
+        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
+    return token, await require_active_game_session(token_digest(token))
 
 
 def _signature(token: str, expires: str) -> str:

@@ -321,7 +321,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
           </div>
         </form>
 
-        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <div className="admin-records border border-slate-200 rounded-xl">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
               <tr>
@@ -340,7 +340,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
 
                 return (
                   <tr key={a.username} className={`hover:bg-slate-50/80 transition ${a.is_active === false ? 'opacity-60' : ''}`}>
-                    <td className="py-2.5 px-4 whitespace-nowrap align-top">
+                    <td data-label="Пользователь" className="py-2.5 px-4 align-top">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-900">{a.username}</span>
                         <span className={`px-1.5 py-0.5 rounded text-[10px] border font-bold uppercase ${badge.cls}`}>
@@ -352,7 +352,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
                         добавлен: {a.added_by || 'LDAP'}
                       </div>
                     </td>
-                    <td className="py-2.5 px-4 whitespace-nowrap align-top">
+                    <td data-label="Роль и статус" className="py-2.5 px-4 align-top">
                       <div className="flex items-center gap-2">
                         <select
                           disabled={!canEditTarget}
@@ -380,7 +380,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
                         )}
                       </div>
                     </td>
-                    <td className="py-2.5 px-4 align-top">
+                    <td data-label="Права и вкладки" className="py-2.5 px-4 align-top">
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
                           {ACTION_PERMS.map(([permKey, label]) => (
@@ -434,7 +434,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap align-top">
+                    <td data-label="Действие" className="py-2.5 px-4 text-right align-top">
                       {canEditTarget ? (
                         <button
                           type="button"

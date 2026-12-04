@@ -3,44 +3,96 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark">
   <title>Игры · АРГУС</title>
   <link rel="stylesheet" href="/tavern/hub/assets/hub.css">
   <script defer src="/tavern/hub/assets/hub.js"></script>
 </head>
 <body>
-  <main>
-    <nav aria-label="Навигация">
-      <a href="/">← Расписание</a>
+  <header class="top">
+    <nav class="wrap navigation" aria-label="Навигация">
+      <a class="brand" href="/">АРГУС <span>·</span> Игры</a>
+      <div class="actions">
+        <a class="quiet" href="/">К расписанию</a>
+        <button id="manage" class="secondary" type="button" aria-controls="manager" hidden>Управление играми</button>
+      </div>
     </nav>
+  </header>
 
+  <main class="wrap">
     <section id="library" aria-labelledby="library-title">
       <h1 id="library-title">Игры</h1>
-      <p id="catalog-status" role="status">Загружаем игры…</p>
-      <ul class="games" id="games">
-        <li class="card">
+      <div class="tavern">
+        <div class="tavern-copy">
+          <span class="tag">Встроенная игра</span>
           <h2>Янтарная таверна</h2>
-          <a class="button primary" href="/tavern/">Играть</a>
-        </li>
-      </ul>
-      <form id="upload" hidden>
-        <h2>Добавить игры</h2>
-        <label for="file">HTML-файлы</label>
-        <input id="file" type="file" accept=".html,text/html" multiple required aria-describedby="file-help">
-        <p id="file-help">Каждый файл — отдельная игра в UTF-8 до 10 МБ со встроенными скриптами, стилями и изображениями.</p>
-        <button class="primary" type="submit">Загрузить</button>
-        <p id="upload-status" role="status"></p>
-        <ul id="upload-errors" class="danger" hidden></ul>
-      </form>
+          <p>Карточные сражения с героями и существами.</p>
+          <div class="actions">
+            <a class="button amber" href="/tavern/">Играть <span aria-hidden="true">→</span></a>
+            <span id="tavern-version" class="version" hidden></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-title">
+        <h2>Библиотека игр</h2>
+      </div>
+      <p id="catalog-status" role="status">Загружаем игры…</p>
+      <ul class="games" id="games"></ul>
+    </section>
+
+    <section id="manager" aria-labelledby="manager-title" hidden>
+      <button id="library-link" class="secondary" type="button">← К играм</button>
+      <h1 id="manager-title" tabindex="-1">Управление играми</h1>
+
+      <div class="manager-grid">
+        <form id="upload" class="panel">
+          <h2>Добавить игры</h2>
+          <label for="file">HTML-файлы или ZIP-архивы</label>
+          <input id="file" type="file" accept=".html,.zip" multiple required aria-describedby="file-help">
+          <p id="file-help" class="help">HTML до 10 МБ, ZIP до 50 МБ. Для ZIP положите <code>index.html</code> в корень архива или в одну папку верхнего уровня.</p>
+          <label for="upload-version">Версия</label>
+          <input id="upload-version" type="text" maxlength="64" placeholder="Определить автоматически" aria-describedby="version-help">
+          <p id="version-help" class="help">Заполните, чтобы присвоить эту версию всем файлам при загрузке.</p>
+          <button class="primary" type="submit">Загрузить</button>
+          <p id="upload-status" role="status"></p>
+          <ul id="upload-errors" class="danger" hidden></ul>
+        </form>
+
+        <div class="panel">
+          <h2>Загруженные игры</h2>
+          <p id="manage-status" role="status"></p>
+          <ul id="manage-games" class="manage-games"></ul>
+        </div>
+      </div>
     </section>
 
     <section id="player" aria-labelledby="game-title" hidden>
-      <div class="player-bar">
-        <button id="back" type="button">← К играм</button>
+      <div class="player-bar actions">
+        <button id="back" class="secondary" type="button">← К играм</button>
         <h1 id="game-title" tabindex="-1"></h1>
       </div>
       <iframe id="game-frame" title="Игра" sandbox="allow-scripts" referrerpolicy="no-referrer" allowfullscreen></iframe>
     </section>
   </main>
+
+  <dialog id="edit-dialog" aria-labelledby="edit-heading">
+    <form id="edit-form">
+      <div class="dialog-header">
+        <h2 id="edit-heading">Настройки игры</h2>
+        <button id="edit-close" class="secondary" type="button">Закрыть</button>
+      </div>
+      <label for="edit-title">Название</label>
+      <input id="edit-title" type="text" maxlength="120" required>
+      <label for="edit-version">Версия</label>
+      <input id="edit-version" type="text" maxlength="64" placeholder="Определить автоматически" aria-describedby="edit-version-help">
+      <p id="edit-version-help" class="help"></p>
+      <label for="edit-file">Заменить файл игры</label>
+      <input id="edit-file" type="file" accept=".html,.zip" aria-describedby="edit-file-help">
+      <p id="edit-file-help" class="help">Выберите новый HTML или ZIP, если нужно обновить саму игру.</p>
+      <button class="primary" type="submit">Сохранить</button>
+      <p id="edit-status" role="status"></p>
+    </form>
+  </dialog>
 </body>
 </html>
