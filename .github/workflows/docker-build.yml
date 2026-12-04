@@ -1,75 +1,109 @@
-name: Build Docker Image and Publish to Release
+name: Release Docker image
 
 on:
   push:
-    branches: [ "main", "master" ]
-  workflow_dispatch:
+    tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-and-release:
+  build:
+    if: ${{ !github.event.deleted }}
+    name: Build and verify release archive
     runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Checkout repository with LFS
-        uses: actions/checkout@v4
+      - name: Checkout tagged commit and main history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          lfs: true
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Checkout LFS objects
-        run: git lfs pull
-
-      - name: Extract version from commit message
-        id: get_version
+      - name: Validate release tag
+        id: version
+        shell: bash
         run: |
-          # Получаем первую строку сообщения коммита
-          MSG="${{ github.event.head_commit.message }}"
-          FIRST_LINE=$(echo "$MSG" | head -n 1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-          
-          # Ищем шаблон версии вида v1, v2, v3, v3.1 или берем текст коммита
-          if [[ "$FIRST_LINE" =~ (v[0-9]+(\.[0-9]+)*) ]]; then
-            VER="${BASH_REMATCH[1]}"
-          elif [ -n "$FIRST_LINE" ] && [ ${#FIRST_LINE} -le 12 ]; then
-            VER="$FIRST_LINE"
-          else
-            VER="v3"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use a stable release tag in the form vMAJOR.MINOR.PATCH."
+            exit 1
           fi
-          
-          echo "RELEASE_TAG=$VER" >> $GITHUB_ENV
-          echo "Используется версия: $VER"
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::The release commit must already be in main."
+            exit 1
+          fi
+          printf 'version=%s\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Build Docker image
-        uses: docker/build-push-action@v5
+      - name: Build versioned image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          platforms: linux/amd64
           load: true
-          tags: argus-v2:${{ env.RELEASE_TAG }}
+          tags: argus-v2:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
 
-      - name: Save Docker image to compressed tar
-        run: |
-          docker save argus-v2:${{ env.RELEASE_TAG }} | gzip > argus_${{ env.RELEASE_TAG }}.tar.gz
-
-      - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: "Argus ${{ env.RELEASE_TAG }} — Готовый контейнер для сервера"
-          body: |
-            Автономный образ Docker (версия ${{ env.RELEASE_TAG }}) для развертывания на закрытом сервере академии.
-
-            ### Инструкция по запуску:
-            1. Загрузить образ в Docker:
-               ```bash
-               gunzip -c argus_${{ env.RELEASE_TAG }}.tar.gz | docker load
-               ```
-            2. Запустить контейнер:
-               ```bash
-               docker run -d -p 8000:8000 --name argus-app --restart always argus-v2:${{ env.RELEASE_TAG }}
-               ```
-          files: argus_${{ env.RELEASE_TAG }}.tar.gz
+      - name: Check the archive can be loaded and started offline
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          mkdir -p release
+          (
+            cd release
+            docker image save "argus-v2:$VERSION" | gzip > "argus_$VERSION.tar.gz"
+            sha256sum "argus_$VERSION.tar.gz" > "argus_$VERSION.tar.gz.sha256"
+            sha256sum -c "argus_$VERSION.tar.gz.sha256"
+          )
+
+          docker image rm "argus-v2:$VERSION"
+          docker image load -i "release/argus_$VERSION.tar.gz"
+          bash .github/scripts/smoke-docker.sh "argus-v2:$VERSION"
+
+      - name: Transfer the verified release files
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release files
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-files
+          path: release
+
+      - name: Publish release and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          cd release
+          archive="argus_$VERSION.tar.gz"
+          sha256sum -c "$archive.sha256"
+          gh release create "$VERSION" "$archive" "$archive.sha256" \
+            --verify-tag --title "АРГУС $VERSION" --generate-notes
