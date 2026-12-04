@@ -1,11 +1,13 @@
+import logging
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 
-from .core.database import get_db_connection
 from .tavern import require_tavern_access
 
 router = APIRouter(
@@ -14,7 +16,11 @@ router = APIRouter(
     include_in_schema=False,
 )
 PUBLIC_DIR = Path(__file__).with_name("game_hub_assets")
+DATA_DIR = Path(os.environ.get(
+    "ARGUS_HTML_GAMES_DIR", Path(__file__).resolve().parents[1] / "data" / "html-games",
+))
 MAX_GAME_BYTES = 10 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 PRIVATE_HEADERS = {
     "Cache-Control": "private, no-store",
@@ -34,15 +40,39 @@ GAME_CSP = (
 )
 
 
-async def ensure_game_hub_tables(conn: asyncpg.Connection) -> None:
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS public.argus_html_games (
-            id UUID PRIMARY KEY,
-            title VARCHAR(120) NOT NULL,
-            html TEXT NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-    """)
+def _read_catalog() -> list[dict[str, str]]:
+    entries = []
+    for metadata in DATA_DIR.glob("*/title.txt"):
+        try:
+            game_id = UUID(metadata.parent.name)
+        except ValueError:
+            continue
+        if str(game_id) != metadata.parent.name:
+            continue
+        try:
+            title = metadata.read_text(encoding="utf-8")
+            modified = metadata.stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+        entries.append((modified, str(game_id), title))
+    entries.sort(reverse=True)
+    return [{"id": game_id, "title": title} for _, game_id, title in entries]
+
+
+def _store_game(game_id: UUID, title: str, html: str) -> None:
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=DATA_DIR, prefix=".upload-") as directory:
+        staged = Path(directory) / "game"
+        staged.mkdir(mode=0o700)
+        (staged / "title.txt").write_text(title, encoding="utf-8")
+        (staged / "index.html").write_text(html, encoding="utf-8")
+        staged.rename(DATA_DIR / str(game_id))
+
+
+def _remove_game(game_id: UUID) -> None:
+    # Remove it from the catalog as a unit before cleaning up its files.
+    with TemporaryDirectory(dir=DATA_DIR, prefix=".delete-") as directory:
+        (DATA_DIR / str(game_id)).rename(Path(directory) / "game")
 
 
 def require_game_manager(
@@ -80,14 +110,10 @@ async def hub_asset(name: str):
 async def catalog(
     response: Response,
     role: str = Depends(require_tavern_access),
-    conn: asyncpg.Connection = Depends(get_db_connection),
 ):
-    games = await conn.fetch("""
-        SELECT id, title FROM public.argus_html_games
-        ORDER BY created_at DESC, id;
-    """)
+    games = await run_in_threadpool(_read_catalog)
     response.headers.update(PRIVATE_HEADERS)
-    return {"can_manage": role == "root", "games": [dict(row) for row in games]}
+    return {"can_manage": role == "root", "games": games}
 
 
 @router.post("/catalog", status_code=201, dependencies=[Depends(require_game_manager)])
@@ -95,7 +121,6 @@ async def upload_game(
     request: Request,
     response: Response,
     filename: str = Query(max_length=125),
-    conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     title = filename[:-5].strip()
     if (
@@ -119,31 +144,33 @@ async def upload_game(
         raise HTTPException(400, "HTML-файл пуст или повреждён")
 
     game_id = uuid4()
-    await conn.execute(
-        "INSERT INTO public.argus_html_games (id, title, html) VALUES ($1, $2, $3);",
-        game_id, title, html,
-    )
+    try:
+        await run_in_threadpool(_store_game, game_id, title, html)
+    except OSError as error:
+        logger.exception("Не удалось сохранить HTML-игру %s", game_id)
+        raise HTTPException(503, "Файл не удалось сохранить на сервере") from error
     response.headers.update(PRIVATE_HEADERS)
     return {"id": game_id, "title": title}
 
 
 @router.delete("/catalog/{game_id}", status_code=204, dependencies=[Depends(require_game_manager)])
-async def delete_game(game_id: UUID, conn: asyncpg.Connection = Depends(get_db_connection)):
-    deleted = await conn.fetchval(
-        "DELETE FROM public.argus_html_games WHERE id = $1 RETURNING id;", game_id,
-    )
-    if deleted is None:
-        raise HTTPException(404)
+async def delete_game(game_id: UUID):
+    try:
+        await run_in_threadpool(_remove_game, game_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404) from error
+    except OSError as error:
+        logger.exception("Не удалось удалить HTML-игру %s", game_id)
+        raise HTTPException(503, "Файл не удалось удалить с сервера") from error
     return Response(status_code=204, headers=PRIVATE_HEADERS)
 
 
 @router.get("/play/{game_id}")
-async def play_game(game_id: UUID, conn: asyncpg.Connection = Depends(get_db_connection)):
-    html = await conn.fetchval(
-        "SELECT html FROM public.argus_html_games WHERE id = $1;", game_id,
-    )
-    if html is None:
-        raise HTTPException(404)
+async def play_game(game_id: UUID):
+    try:
+        html = await run_in_threadpool((DATA_DIR / str(game_id) / "index.html").read_bytes)
+    except FileNotFoundError as error:
+        raise HTTPException(404, headers=PRIVATE_HEADERS) from error
     return Response(
         html,
         media_type="text/html",

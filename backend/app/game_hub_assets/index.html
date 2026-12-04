@@ -24,12 +24,13 @@
         </li>
       </ul>
       <form id="upload" hidden>
-        <h2>Добавить игру</h2>
-        <label for="file">HTML-файл</label>
-        <input id="file" type="file" accept=".html,text/html" required aria-describedby="file-help">
-        <p id="file-help">Один файл в UTF-8 до 10 МБ. Включите в него скрипты, стили и изображения.</p>
+        <h2>Добавить игры</h2>
+        <label for="file">HTML-файлы</label>
+        <input id="file" type="file" accept=".html,text/html" multiple required aria-describedby="file-help">
+        <p id="file-help">Каждый файл — отдельная игра в UTF-8 до 10 МБ со встроенными скриптами, стилями и изображениями.</p>
         <button class="primary" type="submit">Загрузить</button>
         <p id="upload-status" role="status"></p>
+        <ul id="upload-errors" class="danger" hidden></ul>
       </form>
     </section>
 

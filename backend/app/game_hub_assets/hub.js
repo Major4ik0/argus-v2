@@ -1,6 +1,7 @@
 const root = "/tavern/hub"
 const catalogStatus = document.getElementById("catalog-status")
 const uploadStatus = document.getElementById("upload-status")
+const uploadErrors = document.getElementById("upload-errors")
 const library = document.getElementById("library")
 const games = document.getElementById("games")
 const upload = document.getElementById("upload")
@@ -91,24 +92,44 @@ async function loadCatalog() {
 
 upload.addEventListener("submit", async event => {
   event.preventDefault()
-  const file = fileInput.files[0]
-  if (!file) return
+  const files = Array.from(fileInput.files)
   const button = upload.querySelector("button")
+  if (!files.length || button.disabled) return
+
   button.disabled = true
-  uploadStatus.textContent = "Загружаем игру…"
+  fileInput.disabled = true
+  uploadErrors.replaceChildren()
+  uploadErrors.hidden = true
+  let uploaded = 0
+
   try {
-    await request("/catalog?" + new URLSearchParams({ filename: file.name }), {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: file,
-    })
+    for (const [index, file] of files.entries()) {
+      uploadStatus.textContent = `Загрузка ${index + 1} из ${files.length}…`
+      try {
+        await request("/catalog?" + new URLSearchParams({ filename: file.name }), {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file,
+        })
+        uploaded += 1
+      } catch (error) {
+        const item = document.createElement("li")
+        item.textContent = `${file.name} — ${error.message}`
+        uploadErrors.append(item)
+        uploadErrors.hidden = false
+      }
+    }
+
     upload.reset()
-    await loadCatalog()
-    uploadStatus.textContent = "Игра добавлена."
-  } catch (error) {
-    uploadStatus.textContent = error.message
+    uploadStatus.textContent = uploaded === 1 && files.length === 1
+      ? "Игра добавлена."
+      : `Загружено игр: ${uploaded} из ${files.length}.`
+    if (uploaded) {
+      await loadCatalog().catch(error => { catalogStatus.textContent = error.message })
+    }
   } finally {
     button.disabled = false
+    fileInput.disabled = false
   }
 })
 

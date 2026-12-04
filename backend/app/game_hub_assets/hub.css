@@ -74,4 +74,5 @@ button, .button {
 button:disabled { opacity: .6; cursor: wait; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .danger { color: var(--danger); }
+#upload-errors { overflow-wrap: anywhere; }
 iframe { display: block; width: 100%; height: max(360px, calc(100dvh - 9rem)); background: #fff; border: 1px solid var(--line); border-radius: .75rem; }
