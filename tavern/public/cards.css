@@ -42,6 +42,15 @@
 .hs-tier{position:absolute;left:8%;top:8.1%;width:18%;height:15%;border:2px ridge #c1a972;border-radius:3px 3px 40% 40%;background:linear-gradient(90deg,#632070,#b13eae,#51215d);box-shadow:0 2px 3px #0008;color:#ffdf62;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:13px;line-height:1;text-shadow:1px 1px #000}
 .hs-tier b{font:700 16px Georgia,serif;color:#fff1a5;margin-top:1px}
 .card-description{position:absolute;left:17%;top:61.5%;width:65%;height:19%;padding:2% 1%;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 40% 40%,#dfd1b4,#c5b294);box-shadow:inset 0 0 6px #68452355;color:#211b14;font:600 12px/1.13 Georgia,'Times New Roman',serif;overflow-wrap:break-word;overflow:hidden;pointer-events:none}
+.hs-card .card-type{
+  position:absolute;bottom:2%;left:50%;transform:translateX(-50%);width:max-content;max-width:85%;
+  padding:2px 6px;border:1px solid #a47746;border-radius:4px;
+  background:#38271c;color:#fff0c9;font:600 10px/1.1 'Segoe UI',sans-serif;
+  text-align:center;pointer-events:none;z-index:4
+}
+.hs-card.golden .card-type{border-color:#e7bb55}
+.battlefield .hs-card .card-type{font-size:9px;padding-inline:3px}
+.inspect-card .hs-card .card-type,#card-preview .hs-card .card-type{font-size:13px}
 .spell-card .card-description{left:17.4%;top:61.8%;width:65%;height:19%}
 .live-stat{position:absolute;top:78.5%;width:16.6%;height:11.5%;border:2px ridge #e7d69b;color:#fff;display:grid;place-content:center;font:bold 25px/1 Georgia,serif;text-shadow:-1px -1px #211a0c,1px -1px #211a0c,-1px 1px #211a0c,2px 2px #211a0c;border-radius:50%;box-shadow:0 1px 4px #0009;letter-spacing:-1px}
 .live-attack{left:8.8%;background:radial-gradient(circle at 35% 25%,#f8e382,#e7ae1c 55%,#795519)}

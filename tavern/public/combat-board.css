@@ -17,6 +17,7 @@
 .combat-zone .golden .combat-portrait-window{border-color:#ffe298;box-shadow:0 0 12px #efb843aa}
 .combat-zone .hs-card.card>.full-card-image,.combat-zone .hs-card.card>.card-description,
 .combat-zone .hs-card.card>.token-name,.combat-zone .hs-card.card>.hs-tier{display:none}
+.combat-zone .hs-card.card .card-type{bottom:25%;max-width:100%;font-size:8px;padding:1px 3px}
 .combat-zone .hs-card.card .live-stat{top:auto;bottom:-2%;width:31%;height:26%;font-size:clamp(15px,2vw,24px);border-width:2px;z-index:6}
 .combat-zone .hs-card.card .live-attack{left:-3%}
 .combat-zone .hs-card.card .live-health{right:-3%}
