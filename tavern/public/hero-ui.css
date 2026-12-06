@@ -119,3 +119,15 @@
 
 .hero-art-symbol{display:grid;place-items:center;min-height:1em;aspect-ratio:4/5;background:radial-gradient(ellipse at 50% 30%,#71502a,#281d17 75%);color:#f5d894;font-size:1.75em;border-radius:8px}
 .hero-art-symbol.full-card{font-size:4em}
+.topbar-start { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.hub-back:not([hidden]) {
+  display: inline-flex; gap: 5px; align-items: center; flex-shrink: 0;
+  padding: 6px 9px; border: 1px solid #ba8f58; border-radius: 6px;
+  color: #ffe4b2; background: #39291f; text-decoration: none; font-size: 13px;
+}
+.hub-back:hover, .hub-back:focus-visible { background: #583b29; }
+@media (max-width: 730px) {
+  .topbar:has(.hub-back:not([hidden])) { flex-wrap: wrap; height: auto; min-height: 80px; padding-block: 10px; }
+  .topbar:has(.hub-back:not([hidden])) nav { flex-wrap: wrap; }
+  .hub-back:not([hidden]) { font-size: 11px; }
+}
