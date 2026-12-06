@@ -531,6 +531,10 @@ document.addEventListener('keydown',event=>{
   if(event.key==='Tab'&&modalKind){const items=[...$('#modal-root').querySelectorAll('button:not(:disabled),input,select,a[href]')];const first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}
 });
 $('#effects-button').addEventListener('click',showCombatStyles);$('#leaderboard-button').addEventListener('click',showLeaderboard);$('#collection-button').addEventListener('click',renderCollection);$('#help-button').addEventListener('click',showHelp);$('#network-button').addEventListener('click',showNetwork);
+if (window.location.pathname === '/tavern/') {
+  $('#hub-back').hidden = false;
+  $('.topbar .brand').href = './?play=1';
+}
 setInterval(updateTimer,250);
 setInterval(animateCombat,40);
 setInterval(async()=>{if(session&&$('#connection-dot').classList.contains('offline')){try{const result=await api('state',session);acceptState(result.state);}catch(error){toast(error.message+' Можно выйти из комнаты и войти заново.');}}},15000);

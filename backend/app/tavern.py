@@ -149,14 +149,16 @@ async def activate(body: Activation, request: Request):
 
 
 @router.get("")
-async def redirect_to_game(request: Request):
+async def redirect_to_hub(request: Request):
     await require_tavern_access(request)
-    return RedirectResponse("/tavern/", headers={"Cache-Control": "no-store"})
+    return RedirectResponse("/tavern/hub/", headers={"Cache-Control": "no-store"})
 
 
 @router.api_route("/{resource:path}", methods=["GET", "POST"])
 async def game(request: Request, resource: str):
     await require_tavern_access(request)
+    if request.method == "GET" and not resource and request.query_params.get("play") != "1":
+        return RedirectResponse("/tavern/hub/", headers={"Cache-Control": "no-store"})
     if any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
         raise HTTPException(404)
     if resource.startswith("api/folder/"):
