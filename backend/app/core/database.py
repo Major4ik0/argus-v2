@@ -98,49 +98,44 @@ async def sync_teacher_photos_storage(conn: asyncpg.Connection) -> None:
     )
     os.makedirs(teachers_dir, exist_ok=True)
     try:
-        rows = await conn.fetch(
-            "SELECT id, file_path, photo_data FROM public.teacher_photos ORDER BY id ASC;"
-        )
-        for r in rows:
-            fname = os.path.basename(r["file_path"] or "")
-            if not fname:
-                continue
-            fpath = os.path.join(teachers_dir, fname)
-            if r["photo_data"]:
-                if not os.path.exists(fpath):
-                    with open(fpath, "wb") as f:
-                        f.write(bytes(r["photo_data"]))
-            elif os.path.isfile(fpath):
-                with open(fpath, "rb") as f:
-                    raw = f.read()
-                if raw:
-                    await conn.execute(
-                        "UPDATE public.teacher_photos SET photo_data = $2 WHERE id = $1;",
-                        r["id"],
-                        raw,
+        # Read metadata for the catalog. Fetch the bytes of a single missing file at a time.
+        for table, key_column, path_column in (
+            ("teacher_photos", "id", "file_path"),
+            ("teacher_biometrics", "teacher_id", "photo_path"),
+        ):
+            rows = await conn.fetch(
+                f"SELECT {key_column} AS id, {path_column} AS file_path, "
+                f"COALESCE(octet_length(photo_data) > 0, FALSE) AS has_photo "
+                f"FROM public.{table} ORDER BY {key_column};"
+            )
+            for row in rows:
+                filename = os.path.basename(row["file_path"] or "")
+                if not filename:
+                    continue
+                path = os.path.join(teachers_dir, filename)
+                if row["has_photo"]:
+                    if os.path.exists(path):
+                        continue
+                    photo = await conn.fetchval(
+                        f"SELECT photo_data FROM public.{table} WHERE {key_column} = $1;",
+                        row["id"],
                     )
-
-        tb_rows = await conn.fetch(
-            "SELECT teacher_id, photo_path, photo_data FROM public.teacher_biometrics;"
-        )
-        for tr in tb_rows:
-            fname = os.path.basename(tr["photo_path"] or "")
-            if not fname:
-                continue
-            fpath = os.path.join(teachers_dir, fname)
-            if tr["photo_data"]:
-                if not os.path.exists(fpath):
-                    with open(fpath, "wb") as f:
-                        f.write(bytes(tr["photo_data"]))
-            elif os.path.isfile(fpath):
-                with open(fpath, "rb") as f:
-                    raw = f.read()
-                if raw:
-                    await conn.execute(
-                        "UPDATE public.teacher_biometrics SET photo_data = $2 WHERE teacher_id = $1;",
-                        tr["teacher_id"],
-                        raw,
-                    )
+                    if photo:
+                        with open(path, "wb") as file:
+                            file.write(photo)
+                elif os.path.isfile(path):
+                    with open(path, "rb") as file:
+                        photo = file.read()
+                    if photo:
+                        await conn.execute(
+                            f"UPDATE public.{table} SET photo_data = $2 "
+                            f"WHERE {key_column} = $1 AND COALESCE(octet_length(photo_data), 0) = 0;",
+                            row["id"],
+                            photo,
+                        )
+                else:
+                    continue
+                del photo
     except Exception as exc:
         print(f"Предупреждение синхронизации фото преподавателей: {exc}")
 

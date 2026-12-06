@@ -32,6 +32,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-dev} # Для боевого сервера задайте APP_ENV=prod, ненулевой DB_PASSWORD и ADMIN_INITIAL_PASSWORD
       VISION_MODE: worker
+      VISION_LOW_MEMORY: ${VISION_LOW_MEMORY:-false}
       DB_HOST: ${DB_HOST:-db}
       DB_PORT: ${DB_PORT:-5432}
       DB_USER: ${DB_USER:-postgres}
@@ -58,6 +59,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-dev}
       VISION_JOURNAL_ENABLED: "true"
+      VISION_LOW_MEMORY: ${VISION_LOW_MEMORY:-false}
       DB_HOST: ${DB_HOST:-db}
       DB_PORT: ${DB_PORT:-5432}
       DB_USER: ${DB_USER:-postgres}

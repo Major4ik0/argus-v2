@@ -17,6 +17,7 @@ from .constants import (
     logger,
     _resolve_model_paths,
 )
+from .capture import open_ffmpeg_capture
 from .insightface_engine import InsightFaceVision
 from .ws_manager import KioskWebSocketManager
 from .shared_frames import (
@@ -518,7 +519,7 @@ class FaceRecognitionCamera:
                     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
                         "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|rw_timeout;5000000"
                     )
-                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+                cap = open_ffmpeg_capture(source)
                 if not cap or not cap.isOpened():
                     if cap is not None:
                         cap.release()

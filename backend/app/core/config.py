@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "АРГУС API"
     API_V1_STR: str = "/api/v1"
     APP_ENV: str = "dev"
+    VISION_LOW_MEMORY: bool = False
 
     # Параметры БД
     DB_HOST: str = DEFAULT_DB_HOST

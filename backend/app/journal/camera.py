@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from ..services.camera import camera_service
+from ..services.vision.capture import open_ffmpeg_capture
 from .database import mark_attendance
 
 warnings.filterwarnings("ignore", category=FutureWarning)
@@ -176,7 +177,7 @@ class JournalFaceRecognitionCamera:
                     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
                         f"rtsp_transport;{transport}|fflags;nobuffer|max_delay;500000|flags;low_delay"
                     )
-                    cap = cv2.VideoCapture(self.video_source, cv2.CAP_FFMPEG)
+                    cap = open_ffmpeg_capture(self.video_source)
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                     if cap.isOpened():
                         ret, frame = cap.read()
