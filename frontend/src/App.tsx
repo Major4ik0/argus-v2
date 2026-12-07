@@ -977,10 +977,7 @@ export function App() {
 
       typed = ''
       activating = true
-      fetch('/tavern/activate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phrase }),
+      axios.post('/tavern/activate', { phrase }, {
         signal: controller.signal,
       }).then(response => {
         if (response.status === 204 && !controller.signal.aborted) {

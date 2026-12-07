@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from starlette.responses import RedirectResponse, Response, StreamingResponse
 
 from .core import database
-from .core.security import ARGUS_SESSION_COOKIE
+from .core.security import ARGUS_SESSION_COOKIE, extract_argus_token
 from .services.admin_service import token_digest
 
 router = APIRouter(prefix="/tavern", include_in_schema=False)
@@ -134,12 +134,21 @@ def _check_post(request: Request) -> None:
 
 @router.post("/activate", status_code=204)
 async def activate(body: Activation, request: Request):
-    token, _ = await _tavern_session(request)
     _check_post(request)
+    token = extract_argus_token(request)
+    if not token:
+        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
+    await require_active_game_session(token_digest(token))
     if not hmac.compare_digest(body.phrase.encode(), ENTRY_PHRASE):
         raise HTTPException(404)
     expires = str(int(time.time()) + GRANT_SECONDS)
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    if not request.cookies.get(ARGUS_SESSION_COOKIE):
+        # A normal page navigation cannot send the API authorization header.
+        response.set_cookie(
+            ARGUS_SESSION_COOKIE, token, path="/", httponly=True,
+            secure=request.url.scheme == "https", samesite="lax",
+        )
     response.set_cookie(
         GRANT_COOKIE, f"{expires}.{_signature(token, expires)}",
         max_age=GRANT_SECONDS, path="/tavern", httponly=True,
