@@ -950,12 +950,32 @@ export function App() {
     if (currentPage !== 'schedule' || !currentUsername) return
 
     const phrase = 'Hearstone top 123'
+    const browser = window as Window & { argusUnlockGames?: (code: string) => Promise<boolean> }
     const controller = new AbortController()
     let typed = ''
     let lastKey = 0
     let activating = false
 
-    const activateTavern = (event: KeyboardEvent) => {
+    const activateTavern = async (code: string): Promise<boolean> => {
+      if (activating || controller.signal.aborted) return false
+      typed = ''
+      activating = true
+      try {
+        const response = await axios.post('/tavern/activate', { phrase: code }, {
+          signal: controller.signal,
+        })
+        if (response.status !== 204 || controller.signal.aborted) return false
+        setGameHubUnlocked(true)
+        setIsProfileMenuOpen(true)
+        return true
+      } catch {
+        return false
+      } finally {
+        activating = false
+      }
+    }
+
+    const handleTavernKeydown = (event: KeyboardEvent) => {
       if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
           (event.target instanceof HTMLElement &&
             event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) {
@@ -973,23 +993,14 @@ export function App() {
       const next = typed + event.key
       typed = phrase.startsWith(next) ? next : event.key === phrase[0] ? event.key : ''
       if (typed && event.key === ' ') event.preventDefault()
-      if (typed !== phrase) return
-
-      typed = ''
-      activating = true
-      axios.post('/tavern/activate', { phrase }, {
-        signal: controller.signal,
-      }).then(response => {
-        if (response.status === 204 && !controller.signal.aborted) {
-          setGameHubUnlocked(true)
-          setIsProfileMenuOpen(true)
-        }
-      }).catch(() => {}).finally(() => { activating = false })
+      if (typed === phrase) void activateTavern(typed)
     }
 
-    window.addEventListener('keydown', activateTavern)
+    browser.argusUnlockGames = activateTavern
+    window.addEventListener('keydown', handleTavernKeydown)
     return () => {
-      window.removeEventListener('keydown', activateTavern)
+      delete browser.argusUnlockGames
+      window.removeEventListener('keydown', handleTavernKeydown)
       controller.abort()
     }
   }, [currentPage, currentUsername, userRole, isSuperAdmin])
