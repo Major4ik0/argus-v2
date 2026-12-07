@@ -11,6 +11,7 @@ const manageGames = byId("manage-games")
 const player = byId("player")
 const gameTitle = byId("game-title")
 const frame = byId("game-frame")
+const fullscreenButton = byId("fullscreen")
 const dialog = byId("edit-dialog")
 const editForm = byId("edit-form")
 const editTitle = byId("edit-title")
@@ -47,6 +48,7 @@ function action(text, handler, className = "secondary") {
 }
 
 function show(view) {
+  document.body.classList.toggle("is-playing", view === "player")
   for (const id of ["library", "manager", "player"]) byId(id).hidden = id !== view
 }
 
@@ -59,11 +61,25 @@ function play(game, button) {
   gameTitle.focus()
 }
 
-byId("back").addEventListener("click", () => {
+byId("back").addEventListener("click", async () => {
+  if (document.fullscreenElement === player) await document.exitFullscreen().catch(() => {})
   frame.removeAttribute("src")
   show("library")
   lastPlayButton?.focus()
 })
+
+if (document.fullscreenEnabled && player.requestFullscreen) {
+  fullscreenButton.hidden = false
+  fullscreenButton.addEventListener("click", () => {
+    const change = document.fullscreenElement === player
+      ? document.exitFullscreen()
+      : player.requestFullscreen()
+    change.catch(() => {})
+  })
+  document.addEventListener("fullscreenchange", () => {
+    fullscreenButton.textContent = document.fullscreenElement === player ? "Выйти из режима" : "Во весь экран"
+  })
+}
 
 manageButton.addEventListener("click", () => {
   show("manager")
