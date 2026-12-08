@@ -1,5 +1,6 @@
 import { makeWorld, settle, size } from '../../src/sandbox/world.ts'
 import { newBuilding } from '../../src/sandbox/industry.ts'
+import { identify } from '../../src/sandbox/entities.ts'
 
 export const tile = (x, y) => y * size + x
 
@@ -20,7 +21,7 @@ export function seaWorld() {
 export function portWorld() {
   const world = seaWorld()
   const home = settle(world, tile(120, 250), 8)
-  const port = newBuilding(tile(127, 250), home.id, 'port', 0)
+  const port = identify(world, newBuilding(tile(127, 250), home.id, 'port', 0))
   world.houses.push(port)
   home.food = 80
   home.wood = 40

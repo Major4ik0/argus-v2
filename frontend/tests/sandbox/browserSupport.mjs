@@ -1,4 +1,4 @@
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
 export async function browserHarness(run, { root = process.cwd(), port = Number(process.env.SANDBOX_PORT || 4174) } = {}) {
@@ -7,10 +7,10 @@ export async function browserHarness(run, { root = process.cwd(), port = Number(
   })
   let browser
   try {
-    browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH || undefined,
-      args: ['--no-sandbox'],
-    })
+    const engine = process.env.SANDBOX_BROWSER === 'webkit' ? webkit : chromium
+    browser = await engine.launch(engine === chromium ? {
+      executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'],
+    } : {})
     await run(browser, `http://127.0.0.1:${port}`)
   } finally {
     await browser?.close()
@@ -19,7 +19,7 @@ export async function browserHarness(run, { root = process.cwd(), port = Number(
 }
 
 export const worldsInDB = page => page.evaluate(() => new Promise((resolve, reject) => {
-  const open = indexedDB.open('argus-living-islands', 2)
+  const open = indexedDB.open('argus-living-islands', 3)
   open.onerror = () => reject(open.error)
   open.onsuccess = () => {
     const db = open.result

@@ -14,7 +14,11 @@ export function historical(version) {
   save.version = version
   save.tick = 144
   save.terrain = Array.from(save.terrain)
-  delete save.voyages
+  if (version <= 7) delete save.voyages
+  for (const key of ['history', 'nextEventId', 'nextObjectId']) delete save[key]
+  for (const collection of [save.houses, save.animals, save.deposits, save.ships, save.campaigns]) {
+    for (const object of collection) delete object.objectId
+  }
   for (const person of save.people) {
     if (version <= 6) for (const key of ['startingAge', 'parents', 'partner', 'lastChild']) delete person[key]
     if (version <= 2) for (const key of ['born', 'health', 'profession', 'trait', 'skills', 'tool', 'work', 'assigned']) delete person[key]

@@ -45,7 +45,26 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await page.goto(origin + '/sandbox/')
     await selectWorld(page, 'Мир из прежнего автосохранения').waitFor()
     assert.equal((await worldsInDB(page)).length, 1)
+    const workerUrl = page.waitForEvent('worker')
     await createWorld(page, 'Альфа', 12)
+    const worker = await workerUrl
+    const workerRoundtrip = await page.evaluate(async url => {
+      const probe = new Worker(url, { type: 'module' })
+      const call = request => new Promise((resolve, reject) => {
+        probe.onerror = reject
+        probe.onmessage = event => resolve(event.data)
+        probe.postMessage(request)
+      })
+      try {
+        const created = await call({ type: 'create', requestId: 1, seed: 42, kind: 'island' })
+        const delta = await call({ type: 'batch', requestId: 2, expectedRevision: 0, steps: 2, commands: [
+          { type: 'terrain', points: [5], surface: 3, radius: 0 },
+        ] })
+        return { seed: created.world?.seed, terrainBytes: created.world?.terrain.byteLength,
+          tick: delta.tick, positions: [...delta.positions] }
+      } finally { probe.terminate() }
+    }, worker.url())
+    assert.deepEqual(workerRoundtrip, { seed: 42, terrainBytes: 512 * 512, tick: 2, positions: [5] })
     await page.getByRole('button', { name: 'В меню' }).tap()
     await createWorld(page, 'Бета', 45)
     // Wait for the first canvas resize and status layout to settle.
@@ -122,9 +141,47 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await page.getByRole('button', { name: 'Сохранить', exact: true }).tap()
     await page.getByText('Мир сохранён на устройстве', { exact: true }).waitFor()
 
+    // A matching checksum must not make an invalid current save eligible as the backup.
+    await page.evaluate(id => new Promise((resolve, reject) => {
+      const open = indexedDB.open('argus-living-islands', 3)
+      open.onsuccess = () => {
+        const db = open.result
+        const tx = db.transaction('snapshots', 'readwrite')
+        const store = tx.objectStore('snapshots')
+        const read = store.get(id)
+        read.onsuccess = () => {
+          const saved = read.result
+          saved.current.payload.version = 999
+          const { terrain, ...rest } = saved.current.payload
+          let sum = 2166136261
+          for (const tile of terrain) sum = Math.imul(sum ^ tile, 16777619)
+          const json = JSON.stringify(rest)
+          for (let i = 0; i < json.length; i++) sum = Math.imul(sum ^ json.charCodeAt(i), 16777619)
+          saved.current.integrity = sum >>> 0
+          store.put(saved, id)
+        }
+        tx.oncomplete = () => { db.close(); resolve() }
+        tx.onabort = () => { db.close(); reject(tx.error) }
+      }
+      open.onerror = () => reject(open.error)
+    }), original.id)
+    await page.getByLabel('Погода').check()
+    await page.waitForFunction(id => new Promise(resolve => {
+      const open = indexedDB.open('argus-living-islands', 3)
+      open.onsuccess = () => {
+        const db = open.result
+        const request = db.transaction('snapshots').objectStore('snapshots').get(id)
+        request.onsuccess = () => {
+          const saved = request.result
+          resolve(saved.current.payload.version === 9 && saved.backup.payload.version === 9)
+          db.close()
+        }
+      }
+    }), original.id)
+
     // Corrupt current without changing the last committed backup.
     await other.evaluate(id => new Promise((resolve, reject) => {
-      const open = indexedDB.open('argus-living-islands', 2)
+      const open = indexedDB.open('argus-living-islands', 3)
       open.onsuccess = () => {
         const db = open.result
         const tx = db.transaction('snapshots', 'readwrite')
@@ -147,7 +204,31 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await other.getByText('Восстановлена резервная копия.', { exact: true }).waitFor()
     await other.getByText('Законы мира', { exact: true }).tap()
     assert.equal(await other.getByLabel('Рост лесов').isChecked(), true)
+    await other.evaluate(() => {
+      const input = document.querySelector('[data-law=weather]')
+      for (let i = 0; i < 36; i++) {
+        input.checked = !input.checked
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    })
+    await other.getByText('История мира', { exact: true }).tap()
+    await other.locator('[data-history-category]').selectOption('player')
+    await other.waitForFunction(() => document.querySelectorAll('[data-history-items] li').length === 30)
+    await other.getByRole('button', { name: 'Раньше' }).tap()
+    await other.waitForFunction(() => document.querySelectorAll('[data-history-items] li').length > 30)
+    const historyDownload = other.waitForEvent('download')
+    await other.getByRole('button', { name: 'Экспорт истории' }).tap()
+    assert.match((await historyDownload).suggestedFilename(), /history-45\.json$/)
     assert.deepEqual(errors, [])
     await context.close()
+
+    const fallback = await browser.newContext()
+    await fallback.addInitScript(() => Object.defineProperty(globalThis, 'Worker', { value: undefined }))
+    const localPage = await fallback.newPage()
+    await localPage.goto(origin + '/sandbox')
+    await createWorld(localPage, 'Локальная генерация', '42')
+    await localPage.locator('canvas').waitFor()
+    assert.equal((await worldsInDB(localPage))[0].seed, 42)
+    await fallback.close()
   })
 })
