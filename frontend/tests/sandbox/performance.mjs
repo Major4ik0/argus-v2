@@ -9,7 +9,7 @@ const root = resolve(process.env.SANDBOX_BENCH_ROOT || '.')
 const src = name => pathToFileURL(resolve(root, 'src/sandbox', name)).href
 const { makeWorld, reach, settle, stepWorld, populationLimit } = await import(src('world.ts'))
 const { newBuilding } = await import(src('industry.ts'))
-const { readWorld, snapshot } = await import(src('storage.ts'))
+const { readWorld, snapshot, portableWorld } = await import(src('storage.ts'))
 const mib = x => Math.round(x / 1048576 * 100) / 100
 const p = (values, percentile) => values.length ? +values[Math.ceil(values.length * percentile) - 1].toFixed(3) : null
 const elapsed = start => +(performance.now() - start).toFixed(3)
@@ -86,7 +86,7 @@ for (const row of rows.filter(r => r.supported)) {
   const data = snapshot(world)
   const after = process.memoryUsage()
   let startedSave = performance.now()
-  const json = JSON.stringify({ ...data, terrain: Array.from(data.terrain) })
+  const json = JSON.stringify(portableWorld ? portableWorld(data) : { ...data, terrain: Array.from(data.terrain) })
   const encodeMs = elapsed(startedSave)
   startedSave = performance.now()
   readWorld(JSON.parse(json))
@@ -156,7 +156,7 @@ if (process.env.SANDBOX_BENCH_NO_BROWSER !== '1' && !long) {
       const start = performance.now()
       await page.locator('input[type=file]').setInputFiles({
         name: 'performance.json', mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify({ ...data, terrain: Array.from(data.terrain) })),
+        buffer: Buffer.from(JSON.stringify(portableWorld ? portableWorld(data) : { ...data, terrain: Array.from(data.terrain) })),
       })
       await page.locator('canvas').waitFor().catch(async error => {
         throw new Error(`${error.message}; ${await page.locator('.li-front-note').textContent()}`)

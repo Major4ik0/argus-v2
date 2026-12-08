@@ -16,8 +16,9 @@ import { tile } from './fixtures.mjs'
 
 test('registries use stable IDs and simulation modules have no runtime import cycles', () => {
   assert.deepEqual(Object.keys(buildingDefinitions), Object.keys(buildingNames))
-  assert.equal(new Set(Object.values(surfaces).map(surface => surface.id)).size, 6)
-  assert.ok(Object.values(biomes).flatMap(biome => biome.surfaces).every(id => Object.hasOwn(surfaces, id)))
+  assert.equal(new Set(Object.values(surfaces).map(surface => surface.id)).size, 13)
+  assert.equal(Object.keys(biomes).length, 16)
+  assert.ok(Object.values(biomes).flatMap(biome => biome.neighbors).every(id => Object.hasOwn(biomes, id)))
   assert.equal(resources.ore.deposit, 52)
   assert.ok(species.human.settlement && !species.fox.settlement)
   assert.ok(Object.hasOwn(professions, 'mine'))
@@ -113,7 +114,7 @@ test('Worker protocol validates revisions and transfers only a patch after batch
   const run = createWorkerEngine()
   const initial = run({ type: 'create', requestId: 1, seed: 42, kind: 'island' })
   assert.equal(initial.type, 'snapshot')
-  assert.equal(transferable(initial).length, 1)
+  assert.equal(transferable(initial).length, 9)
   const patch = run({ type: 'batch', requestId: 2, expectedRevision: 0, steps: 4, commands: [
     { type: 'terrain', points: [tile(4,4)], surface: 3, radius: 0 },
     { type: 'spawn', species: 'human', at: tile(4,4), count: 4 },
@@ -123,7 +124,7 @@ test('Worker protocol validates revisions and transfers only a patch after batch
   assert.deepEqual([...patch.terrain], [3])
   assert.equal(patch.population, 4)
   assert.equal(patch.tick, 4)
-  assert.equal(transferable(patch).length, 2)
+  assert.equal(transferable(patch).length, 3)
   assert.equal(run({ type: 'batch', requestId: 3, expectedRevision: 0, steps: 1, commands: [] }).type, 'error')
   assert.equal(run({ type: 'snapshot', requestId: 4 }).world.people.length, 4)
 })

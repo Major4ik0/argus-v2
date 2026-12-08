@@ -175,10 +175,13 @@ test('production routes, local migration, manager, recovery, tab conflict and of
         const read = store.get(id)
         read.onsuccess = () => {
           const saved = read.result
-          saved.current.payload.version = 999
-          const { terrain, ...rest } = saved.current.payload
+          saved.current.payload.nextId = 0
+          const { terrain, layers, ...rest } = saved.current.payload
           let sum = 2166136261
           for (const tile of terrain) sum = Math.imul(sum ^ tile, 16777619)
+          for (const key of ['height', 'biome', 'temperature', 'moisture', 'fertility', 'vegetation', 'water', 'flow']) {
+            for (const byte of layers[key]) sum = Math.imul(sum ^ byte, 16777619)
+          }
           const json = JSON.stringify(rest)
           for (let i = 0; i < json.length; i++) sum = Math.imul(sum ^ json.charCodeAt(i), 16777619)
           saved.current.integrity = sum >>> 0
@@ -197,7 +200,7 @@ test('production routes, local migration, manager, recovery, tab conflict and of
         const request = db.transaction('snapshots').objectStore('snapshots').get(id)
         request.onsuccess = () => {
           const saved = request.result
-          resolve(saved.current.payload.version === 10 && saved.backup.payload.version === 10)
+          resolve(saved.current.payload.nextId > 0 && saved.backup.payload.nextId > 0)
           db.close()
         }
       }
@@ -293,6 +296,7 @@ test('IndexedDB v3 event rows become pages and survive export from a v9 world', 
     const world = readWorld(historical(8))
     for (let i = 0; i < 333; i++) record(world, 'Локальное событие', 'player', 'test', [], 0, { i })
     const payload = { ...snapshot(world), version: 9, history: world.history.slice(-256) }
+    for (const key of ['size', 'layers', 'generation']) delete payload[key]
     const checksum = integrity(payload)
     await page.evaluate(({ payload, checksum, history }) => new Promise((resolve, reject) => {
       const open = indexedDB.open('argus-living-islands', 3)
@@ -322,6 +326,59 @@ test('IndexedDB v3 event rows become pages and survive export from a v9 world', 
     await restored.getByRole('button', { name: 'Экспорт', exact: true }).click()
     const exported = JSON.parse(await readFile(await (await file).path(), 'utf8'))
     assert.deepEqual(exported.history, world.history)
+    await context.close()
+  })
+})
+
+test('generation, cancellation, layer selector and paused editor on a 128-cell map', { timeout: 45000 }, async () => {
+  await browserHarness(async (browser, origin) => {
+    const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, acceptDownloads: true })
+    await windowsProfile(context)
+    const page = await context.newPage()
+    const requests = []
+    page.on('request', request => requests.push(request.url()))
+    await page.goto(origin + '/sandbox')
+    await page.getByRole('button', { name: 'Новый мир', exact: true }).click()
+    await page.locator('[name=worldSize]').selectOption('1024')
+    await page.evaluate(() => {
+      const progress = document.querySelector('[data-generation]')
+      const cancel = document.querySelector('[data-action=cancel-generation]')
+      const pending = new MutationObserver(() => {
+        if (!progress.hidden) { pending.disconnect(); cancel.click() }
+      })
+      pending.observe(progress, { attributes: true })
+      document.querySelector('.li-settings button[type=submit]').click()
+    })
+    await page.locator('.li-front-note').filter({ hasText: 'Генерация отменена.' }).waitFor()
+    assert.equal((await worldsInDB(page)).length, 0)
+    await page.locator('[name=worldSize]').selectOption('128')
+    await page.locator('[name=kind]').selectOption('blank')
+    await page.locator('[name=seed]').fill('123')
+    await page.locator('[name=name]').fill('Тест ландшафта')
+    await page.getByRole('button', { name: 'Создать мир', exact: true }).click()
+    await page.locator('[data-runtime=worker]').waitFor()
+    await page.getByText('128 × 128 · сид 123', { exact: true }).waitFor()
+    await context.setOffline(true)
+    requests.length = 0
+
+    await page.getByText('Слои и ресурсы', { exact: true }).click()
+    const canvas = page.locator('canvas')
+    await page.locator('[data-tool="edit:land"]').click()
+    await canvas.click()
+    await page.locator('[data-tool=look]').click()
+    await canvas.click()
+    await page.locator('.li-cell-inspect').getByText(/Трава.*Луга/).waitFor()
+    await page.locator('[data-map-view]').selectOption('height')
+    await page.getByRole('button', { name: 'Отменить правку' }).click()
+    await page.locator('.li-cell-inspect').getByText(/Океан/).first().waitFor()
+    await page.getByRole('button', { name: 'Повторить правку' }).click()
+    await page.locator('.li-cell-inspect').getByText(/Трава.*Луга/).waitFor()
+    const exportRequest = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Экспорт', exact: true }).click()
+    const payload = JSON.parse(await readFile(await (await exportRequest).path(), 'utf8'))
+    assert.equal(payload.size, 128)
+    assert.equal(Buffer.from(payload.layers.height, 'base64').length, 128 ** 2)
+    assert.deepEqual(requests, [])
     await context.close()
   })
 })
