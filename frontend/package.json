@@ -7,7 +7,17 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "sandbox:test": "npm run sandbox:unit && npm run sandbox:headless && npm run sandbox:browser",
+    "sandbox:unit": "node --test --test-reporter=tap tests/sandbox/navigation.test.mjs tests/sandbox/sailing.test.mjs tests/sandbox/save.test.mjs tests/sandbox/architecture.test.mjs tests/sandbox/world.test.mjs",
+    "sandbox:headless": "node --test --test-reporter=tap tests/sandbox/simulation.test.mjs",
+    "sandbox:navigation": "node --test --test-reporter=tap tests/sandbox/navigation.test.mjs tests/sandbox/sailing.test.mjs",
+    "sandbox:saves": "node --test --test-reporter=tap tests/sandbox/save.test.mjs",
+    "sandbox:browser": "npm run build && node --test --test-reporter=tap tests/sandbox/browser.test.mjs",
+    "sandbox:integration": "npm run sandbox:browser",
+    "sandbox:performance": "node --expose-gc tests/sandbox/performance.mjs",
+    "sandbox:firefox-esr": "node tests/sandbox/firefox-esr.mjs",
+    "sandbox:world-performance": "node --expose-gc tests/sandbox/world-performance.mjs"
   },
   "dependencies": {
     "axios": "^1.20.0",
@@ -25,6 +35,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.6.1",
     "oxlint": "^1.81.0",
+    "playwright": "^1.62.1",
     "postcss": "^8.5.29",
     "tailwindcss": "^3.4.19",
     "typescript": "~6.0.2",

@@ -1,0 +1,33 @@
+name: Sandbox checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - frontend/src/sandbox/**
+      - frontend/src/AppEntry.tsx
+      - frontend/src/main.tsx
+      - frontend/tests/sandbox/**
+      - frontend/package*.json
+      - .github/workflows/sandbox-checks.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: ./node_modules/.bin/oxlint src/sandbox src/AppEntry.tsx src/main.tsx
+      - run: npm run sandbox:test
