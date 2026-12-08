@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { browserHarness, createWorld, selectWorld, worldsInDB } from './browserSupport.mjs'
+import { readFile } from 'node:fs/promises'
+import { browserHarness, createWorld, selectWorld, windowsProfile, worldsInDB } from './browserSupport.mjs'
+import { record } from '../../src/sandbox/events.ts'
+import { readWorld, snapshot } from '../../src/sandbox/storage.ts'
+import { integrity } from '../../src/sandbox/worldStore.ts'
 import { historical } from './historical.mjs'
 
 test('production routes, local migration, manager, recovery, tab conflict and offline simulation', { timeout: 90000 }, async () => {
   await browserHarness(async (browser, origin) => {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true })
+    const denied = await browser.newPage()
+    const blockedAssets = []
+    denied.on('request', request => blockedAssets.push(request.url()))
+    await denied.goto(origin + '/sandbox')
+    await denied.getByRole('heading', { name: /недоступны/ }).waitFor()
+    assert.ok(!blockedAssets.some(url => /SandboxPage-|simulation\.worker/.test(url)))
+    await denied.getByRole('link', { name: 'Вернуться в АРГУС' }).click()
+    await denied.waitForURL(origin + '/')
+    await denied.close()
+
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, acceptDownloads: true })
+    await windowsProfile(context)
     const page = await context.newPage()
     const requests = []
     const sockets = []
@@ -65,8 +80,17 @@ test('production routes, local migration, manager, recovery, tab conflict and of
       } finally { probe.terminate() }
     }, worker.url())
     assert.deepEqual(workerRoundtrip, { seed: 42, terrainBytes: 512 * 512, tick: 2, positions: [5] })
-    await page.getByRole('button', { name: 'В меню' }).tap()
+    await page.getByRole('button', { name: 'В меню' }).click()
     await createWorld(page, 'Бета', 45)
+    await page.locator('[data-runtime=worker]').waitFor()
+    await page.getByText('Графика', { exact: true }).click()
+    await page.locator('[data-graphics-profile]').selectOption('minimal')
+    assert.equal(await page.locator('[data-graphics=fps]').inputValue(), '30')
+    assert.equal(await page.locator('[data-graphics=detail]').inputValue(), '0')
+    await page.locator('[data-graphics=fps]').selectOption('60')
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('argus-sandbox-graphics')).values.fps), 60)
+    await page.getByText('Графика', { exact: true }).click()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     // Wait for the first canvas resize and status layout to settle.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const draws = await page.evaluate(() => window.sandboxDraws)
@@ -74,7 +98,7 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     assert.equal(await page.evaluate(() => window.sandboxDraws), draws, 'an unchanged paused map is not redrawn')
     requests.length = 0
     await context.setOffline(true)
-    await page.getByRole('button', { name: '16×', exact: true }).tap()
+    await page.getByRole('button', { name: '16×', exact: true }).click()
     await page.waitForFunction(() => document.querySelector('[data-value=time]').textContent !== 'Год 0 · День 0')
     const frozen = await page.evaluate(() => {
       Object.defineProperty(document, 'hidden', { value: true, configurable: true })
@@ -88,8 +112,8 @@ test('production routes, local migration, manager, recovery, tab conflict and of
       delete document.hidden
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await page.getByRole('button', { name: 'Пауза' }).tap()
-    await page.getByRole('button', { name: 'Сохранить', exact: true }).tap()
+    await page.getByRole('button', { name: 'Пауза' }).click()
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
     await page.waitForTimeout(400)
     assert.deepEqual(requests, [], 'playing and saving trigger no HTTP requests')
     assert.deepEqual(sockets, [])
@@ -98,10 +122,10 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     const other = await context.newPage()
     await other.goto(origin + '/sandbox')
     await selectWorld(other, 'Бета').getByRole('button', { name: 'Загрузить' }).click()
-    await page.getByText('Законы мира', { exact: true }).tap()
+    await page.getByText('Законы мира', { exact: true }).click()
     await page.getByLabel('Погода').uncheck()
     await page.waitForTimeout(300)
-    await other.getByText('Законы мира', { exact: true }).tap()
+    await other.getByText('Законы мира', { exact: true }).click()
     await other.getByLabel('Рост лесов').uncheck()
     await other.getByText('Мир изменён или удалён в другой вкладке.', { exact: false }).waitFor()
     await other.getByRole('button', { name: 'Сохранить как копию' }).click()
@@ -124,7 +148,7 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await selectWorld(other, 'Проверочный мир').waitFor({ state: 'detached' })
 
     // Fail after the snapshots put, before metadata put. The transaction must roll both back.
-    await page.evaluate(() => {
+    await page.workers().at(-1).evaluate(() => {
       const put = IDBObjectStore.prototype.put
       IDBObjectStore.prototype.put = function (...args) {
         if (this.name === 'catalog') {
@@ -138,12 +162,12 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await page.getByLabel('Рост лесов').uncheck()
     await page.getByText('Хранилище браузера заполнено.', { exact: false }).waitFor()
     assert.equal((await worldsInDB(page)).find(item => item.id === original.id).revision, original.revision)
-    await page.getByRole('button', { name: 'Сохранить', exact: true }).tap()
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
     await page.getByText('Мир сохранён на устройстве', { exact: true }).waitFor()
 
     // A matching checksum must not make an invalid current save eligible as the backup.
     await page.evaluate(id => new Promise((resolve, reject) => {
-      const open = indexedDB.open('argus-living-islands', 3)
+      const open = indexedDB.open('argus-living-islands', 4)
       open.onsuccess = () => {
         const db = open.result
         const tx = db.transaction('snapshots', 'readwrite')
@@ -167,21 +191,22 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     }), original.id)
     await page.getByLabel('Погода').check()
     await page.waitForFunction(id => new Promise(resolve => {
-      const open = indexedDB.open('argus-living-islands', 3)
+      const open = indexedDB.open('argus-living-islands', 4)
       open.onsuccess = () => {
         const db = open.result
         const request = db.transaction('snapshots').objectStore('snapshots').get(id)
         request.onsuccess = () => {
           const saved = request.result
-          resolve(saved.current.payload.version === 9 && saved.backup.payload.version === 9)
+          resolve(saved.current.payload.version === 10 && saved.backup.payload.version === 10)
           db.close()
         }
       }
     }), original.id)
 
-    // Corrupt current without changing the last committed backup.
+    // Close the active writer before corrupting its current copy.
+    await page.close()
     await other.evaluate(id => new Promise((resolve, reject) => {
-      const open = indexedDB.open('argus-living-islands', 3)
+      const open = indexedDB.open('argus-living-islands', 4)
       open.onsuccess = () => {
         const db = open.result
         const tx = db.transaction('snapshots', 'readwrite')
@@ -201,28 +226,54 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     }), original.id)
     await other.reload()
     await selectWorld(other, 'Бета').getByRole('button', { name: 'Загрузить' }).click()
-    await other.getByText('Восстановлена резервная копия.', { exact: true }).waitFor()
-    await other.getByText('Законы мира', { exact: true }).tap()
+    await other.getByText('Восстановлена резервная копия.', { exact: true }).waitFor({ timeout: 8000 }).catch(async error => {
+      throw new Error(`${error.message}; ${await other.locator('.li-save').textContent()}; ${await other.locator('.li-front-note').textContent()}`)
+    })
+    await other.getByText('Законы мира', { exact: true }).click()
     assert.equal(await other.getByLabel('Рост лесов').isChecked(), true)
     await other.evaluate(() => {
       const input = document.querySelector('[data-law=weather]')
-      for (let i = 0; i < 36; i++) {
+      for (let i = 0; i < 700; i++) {
         input.checked = !input.checked
         input.dispatchEvent(new Event('change', { bubbles: true }))
       }
     })
-    await other.getByText('История мира', { exact: true }).tap()
+    await other.getByText('История мира', { exact: true }).click()
     await other.locator('[data-history-category]').selectOption('player')
     await other.waitForFunction(() => document.querySelectorAll('[data-history-items] li').length === 30)
-    await other.getByRole('button', { name: 'Раньше' }).tap()
+    await other.getByRole('button', { name: 'Раньше' }).click()
     await other.waitForFunction(() => document.querySelectorAll('[data-history-items] li').length > 30)
     const historyDownload = other.waitForEvent('download')
-    await other.getByRole('button', { name: 'Экспорт истории' }).tap()
-    assert.match((await historyDownload).suggestedFilename(), /history-45\.json$/)
+    await other.getByRole('button', { name: 'Экспорт истории' }).click()
+    const historyFile = await historyDownload
+    assert.match(historyFile.suggestedFilename(), /history-45\.json$/)
+    const retained = JSON.parse(await readFile(await historyFile.path(), 'utf8'))
+    assert.ok(retained.length >= 700)
+    assert.equal(new Set(retained.map(event => event.id)).size, retained.length)
+    const exported = other.waitForEvent('download')
+    await other.getByRole('button', { name: 'Экспорт', exact: true }).click()
+    const worldFile = await exported
+    const saved = JSON.parse(await readFile(await worldFile.path(), 'utf8'))
+    assert.equal(saved.history.length, retained.length)
+    await other.locator('input[type=file]').setInputFiles({
+      name: 'Повторный импорт.json', mimeType: 'application/json', buffer: await readFile(await worldFile.path()),
+    })
+    await other.waitForFunction(() => new Promise(resolve => {
+      const open = indexedDB.open('argus-living-islands', 4)
+      open.onsuccess = () => {
+        const db = open.result
+        const catalog = db.transaction('catalog').objectStore('catalog').getAll()
+        catalog.onsuccess = () => { resolve(catalog.result.some(world => world.name === 'Повторный импорт')); db.close() }
+      }
+    }))
+    await other.getByRole('button', { name: 'В меню' }).click()
+    await selectWorld(other, 'Повторный импорт').waitFor()
+    await other.waitForFunction(() => document.querySelectorAll('.li-worlds article').length === 5)
     assert.deepEqual(errors, [])
     await context.close()
 
     const fallback = await browser.newContext()
+    await windowsProfile(fallback, '6.1', '0.1.0')
     await fallback.addInitScript(() => Object.defineProperty(globalThis, 'Worker', { value: undefined }))
     const localPage = await fallback.newPage()
     await localPage.goto(origin + '/sandbox')
@@ -230,5 +281,47 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await localPage.locator('canvas').waitFor()
     assert.equal((await worldsInDB(localPage))[0].seed, 42)
     await fallback.close()
+  })
+})
+
+test('IndexedDB v3 event rows become pages and survive export from a v9 world', { timeout: 35000 }, async () => {
+  await browserHarness(async (browser, origin) => {
+    const context = await browser.newContext({ acceptDownloads: true })
+    await windowsProfile(context)
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const world = readWorld(historical(8))
+    for (let i = 0; i < 333; i++) record(world, 'Локальное событие', 'player', 'test', [], 0, { i })
+    const payload = { ...snapshot(world), version: 9, history: world.history.slice(-256) }
+    const checksum = integrity(payload)
+    await page.evaluate(({ payload, checksum, history }) => new Promise((resolve, reject) => {
+      const open = indexedDB.open('argus-living-islands', 3)
+      open.onupgradeneeded = () => {
+        open.result.createObjectStore('worlds')
+        open.result.createObjectStore('catalog', { keyPath: 'id' })
+        open.result.createObjectStore('snapshots')
+        open.result.createObjectStore('history')
+      }
+      open.onsuccess = () => {
+        const db = open.result
+        const tx = db.transaction(['catalog', 'snapshots', 'history'], 'readwrite')
+        const id = 'before-upgrade'
+        tx.objectStore('catalog').put({ id, name: 'Мир v9', revision: 1, version: 9, updated: Date.now(),
+          created: Date.now(), seed: payload.seed, tick: payload.tick, hasBackup: false })
+        tx.objectStore('snapshots').put({ current: { integrity: checksum, payload: { ...payload, terrain: Uint8Array.from(payload.terrain) } } }, id)
+        for (const event of history) tx.objectStore('history').put(event, [id, event.id])
+        tx.oncomplete = () => { db.close(); resolve() }
+        tx.onabort = () => { db.close(); reject(tx.error) }
+      }
+      open.onerror = () => reject(open.error)
+    }), { payload: { ...payload, terrain: Array.from(payload.terrain) }, checksum, history: world.history })
+    await page.goto(origin + '/sandbox')
+    const restored = selectWorld(page, 'Мир v9')
+    await restored.waitFor()
+    const file = page.waitForEvent('download')
+    await restored.getByRole('button', { name: 'Экспорт', exact: true }).click()
+    const exported = JSON.parse(await readFile(await (await file).path(), 'utf8'))
+    assert.deepEqual(exported.history, world.history)
+    await context.close()
   })
 })

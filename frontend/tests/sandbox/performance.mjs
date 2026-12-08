@@ -3,7 +3,7 @@ import { arch, cpus, platform, release } from 'node:os'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { browserHarness } from './browserSupport.mjs'
+import { browserHarness, windowsProfile } from './browserSupport.mjs'
 
 const root = resolve(process.env.SANDBOX_BENCH_ROOT || '.')
 const src = name => pathToFileURL(resolve(root, 'src/sandbox', name)).href
@@ -15,7 +15,8 @@ const p = (values, percentile) => values.length ? +values[Math.ceil(values.lengt
 const elapsed = start => +(performance.now() - start).toFixed(3)
 const cpuQuota = (() => { try { return readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim() } catch { return undefined } })()
 const long = process.env.SANDBOX_LONG === '1'
-const sizes = long ? [5000] : [96, 100, 500, 1000, 2500, 5000]
+const sizes = long ? [5000] : [100, 500, 1000, 2500, 5000]
+const [width, height] = (process.env.SANDBOX_VIEWPORT ?? '1366x768').split('x').map(Number)
 const targets = process.env.SANDBOX_ONLY ? sizes.filter(n => n === Number(process.env.SANDBOX_ONLY)) : sizes
 const rows = targets.map(population => ({ population, supported: population <= populationLimit }))
 const ticks = long ? 7_200 : 550
@@ -107,9 +108,22 @@ observer.disconnect()
 if (process.env.SANDBOX_BENCH_NO_BROWSER !== '1' && !long) {
   await browserHarness(async (browser, origin) => {
     for (const row of rows.filter(r => r.supported)) {
-      const page = await browser.newPage({ viewport: { width: 1366, height: 900 } })
+      const context = await browser.newContext({ viewport: { width, height } })
+      await windowsProfile(context)
+      const page = await context.newPage()
       await page.addInitScript(() => {
-        window.sandboxPerf = { draws: 0, commits: [], long: [] }
+        window.sandboxPerf = { draws: 0, commits: [], long: [], syncPuts: [], workerWrites: [], phase: 'load' }
+        if (window.Worker) {
+          const NativeWorker = window.Worker
+          window.Worker = class extends NativeWorker {
+            constructor(...args) {
+              super(...args)
+              this.addEventListener('message', ({ data }) => {
+                if (data.type === 'saved') window.sandboxPerf.workerWrites.push(data.duration)
+              })
+            }
+          }
+        }
         const draw = CanvasRenderingContext2D.prototype.drawImage
         CanvasRenderingContext2D.prototype.drawImage = function (...args) {
           window.sandboxPerf.draws++
@@ -123,25 +137,37 @@ if (process.env.SANDBOX_BENCH_NO_BROWSER !== '1' && !long) {
             const mark = performance.now()
             this.transaction.addEventListener('complete', () => window.sandboxPerf.commits.push(performance.now() - mark))
           }
-          return native.apply(this, args)
+          const started = performance.now()
+          const result = native.apply(this, args)
+          if (this.name === 'snapshots') window.sandboxPerf.syncPuts.push(performance.now() - started)
+          return result
         }
         IDBObjectStore.prototype.put = function (...args) { return timed.call(this, put, args) }
         const add = IDBObjectStore.prototype.add
         IDBObjectStore.prototype.add = function (...args) { return timed.call(this, add, args) }
         if (PerformanceObserver.supportedEntryTypes.includes('longtask')) {
-          new PerformanceObserver(list => window.sandboxPerf.long.push(...list.getEntries().map(e => e.duration)))
+          new PerformanceObserver(list => window.sandboxPerf.long.push(...list.getEntries().map(e => ({ duration: e.duration, phase: window.sandboxPerf.phase }))))
             .observe({ type: 'longtask', buffered: true })
         }
       })
       await page.goto(origin + '/sandbox')
+      await page.waitForFunction(() => document.querySelector('.li-settings button:enabled'))
       const data = snapshot(scenario(row.population))
       const start = performance.now()
       await page.locator('input[type=file]').setInputFiles({
         name: 'performance.json', mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify({ ...data, terrain: Array.from(data.terrain) })),
       })
-      await page.locator('canvas').waitFor()
+      await page.locator('canvas').waitFor().catch(async error => {
+        throw new Error(`${error.message}; ${await page.locator('.li-front-note').textContent()}`)
+      })
       const loadMs = elapsed(start)
+      if (await page.locator('[data-graphics-profile]').count()) {
+        await page.locator('.li-graphics summary').click()
+        await page.locator('[data-graphics-profile]').selectOption(process.env.SANDBOX_PROFILE ?? 'high')
+        await page.locator('.li-graphics summary').click()
+      }
+      await page.evaluate(() => { window.sandboxPerf.phase = 'idle' })
       const sample = () => page.evaluate(() => new Promise(resolve => {
         const deltas = []
         const startCount = window.sandboxPerf.draws
@@ -157,8 +183,10 @@ if (process.env.SANDBOX_BENCH_NO_BROWSER !== '1' && !long) {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       const paused = await sample()
       await page.getByRole('button', { name: '1×', exact: true }).click()
+      await page.evaluate(() => { window.sandboxPerf.phase = '1x' })
       const normal = await sample()
       await page.getByRole('button', { name: '16×', exact: true }).click()
+      await page.evaluate(() => { window.sandboxPerf.phase = '16x' })
       const active = await sample()
       const cdp = await page.context().newCDPSession(page)
       const heap = await cdp.send('Runtime.getHeapUsage')
@@ -170,9 +198,13 @@ if (process.env.SANDBOX_BENCH_NO_BROWSER !== '1' && !long) {
           drawHz: +(draws / seconds).toFixed(2), p95Ms: p(deltas, .95), p99Ms: p(deltas, .99) }
       }
       row.browser = {
-        chromium: browser.version(), viewport: '1366×900', rendererHeapMiB: mib(heap.usedSize),
+        chromium: browser.version(), viewport: `${width}×${height}`, rendererHeapMiB: mib(heap.usedSize),
         backingStorageMiB: mib(heap.backingStorageSize), loadMs, longTasks: tabStats.long.length,
-        longestTaskMs: Math.max(0, ...tabStats.long), commitP95Ms: p(tabStats.commits.sort((a,b) => a-b), .95),
+        longestTaskMs: Math.max(0, ...tabStats.long.map(task => task.duration)),
+        longestActiveTaskMs: Math.max(0, ...tabStats.long.filter(task => task.phase === '1x' || task.phase === '16x').map(task => task.duration)),
+        commitP95Ms: p(tabStats.commits.sort((a,b) => a-b), .95),
+        syncPutP95Ms: p(tabStats.syncPuts.sort((a,b) => a-b), .95),
+        workerWriteP95Ms: p(tabStats.workerWrites.sort((a,b) => a-b), .95),
         paused: frameStats(paused), active1x: frameStats(normal), active16x: frameStats(active),
       }
       await page.close()
