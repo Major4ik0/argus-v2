@@ -349,6 +349,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingSecurity, setSavingSecurity] = useState(false)
   const [securityNotice, setSecurityNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
   const [adminsList, setAdminsList] = useState<AdminUserItem[]>([])
+  const [loadingUsers, setLoadingUsers] = useState(false)
+  const userListVersion = useRef(0)
+  const [pendingPermissions, setPendingPermissions] = useState(new Map<string, AdminPermissions>())
+  const [savingUsers, setSavingUsers] = useState<ReadonlySet<string>>(new Set())
+  const userMutations = useRef(new Set<string>())
+  const permissionQueues = useRef(new Map<string, {
+    confirmed: AdminPermissions
+    edits: { key: keyof AdminPermissions; enabled: boolean }[]
+  }>())
   const [newAdminLogin, setNewAdminLogin] = useState('')
   const [newAdminFullName, setNewAdminFullName] = useState('')
   const [newAdminRole, setNewAdminRole] = useState<UserRoleType>('user')
@@ -678,12 +687,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
+  const loadAdminUsers = useCallback(async () => {
+    const version = userListVersion.current
+    setLoadingUsers(true)
+    try {
+      const { data } = await axios.get<AdminUserItem[]>('/api/v1/admin/users')
+      if (version === userListVersion.current) {
+        setAdminsList(data)
+      }
+    } catch (err) {
+      setSecurityNotice({
+        text: axios.isAxiosError(err) && err.response?.data?.detail || 'Не удалось загрузить список пользователей',
+        type: 'error',
+      })
+    } finally {
+      setLoadingUsers(false)
+    }
+  }, [])
+
   const loadSecurityData = async () => {
     try {
-      const usersRes = await axios.get('/api/v1/admin/users').catch(() => null)
-      if (usersRes?.data) {
-        setAdminsList(usersRes.data)
-      }
+      void loadAdminUsers()
       if (isRootUser) {
         const [secRes, dbRes] = await Promise.all([
           fetchSecurityConfig().catch(() => null),
@@ -1307,13 +1331,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
+  const updateListedUser = useCallback((user: Partial<AdminUserItem> & { username: string }) => {
+    userListVersion.current += 1
+    setAdminsList(users => users.map(current =>
+      current.username === user.username ? { ...current, ...user } : current
+    ))
+  }, [])
+
+  const startUserMutation = useCallback((username: string) => {
+    if (userMutations.current.has(username) || permissionQueues.current.has(username)) return false
+    userMutations.current.add(username)
+    setSavingUsers(new Set(userMutations.current))
+    return true
+  }, [])
+
+  const finishUserMutation = useCallback((username: string) => {
+    userMutations.current.delete(username)
+    setSavingUsers(new Set(userMutations.current))
+  }, [])
+
   // Добавление пользователя (в PostgreSQL public.argus_users)
   const handleAddAdmin = async (e: React.FormEvent, rootCode?: string) => {
     e.preventDefault()
-    if (!newAdminLogin.trim()) return
+    const username = newAdminLogin.trim().toLowerCase()
+    if (!username || !startUserMutation(username)) return
     try {
-      await axios.post('/api/v1/admin/users/add', {
-        username: newAdminLogin.trim(),
+      const { data } = await axios.post<{ user: AdminUserItem }>('/api/v1/admin/users/add', {
+        username,
         full_name: newAdminFullName.trim() || undefined,
         role: newAdminRole,
         is_active: true,
@@ -1324,11 +1368,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setNewAdminLogin('')
       setNewAdminFullName('')
       handleRolePresetChange('user')
-      const usersRes = await axios.get('/api/v1/admin/users')
-      if (usersRes.data) setAdminsList(usersRes.data)
+      userListVersion.current += 1
+      setAdminsList(users => [
+        ...users.filter(user => user.username !== data.user.username),
+        data.user,
+      ])
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка добавления пользователя')
       throw err
+    } finally {
+      finishUserMutation(username)
     }
   }
 
@@ -1336,76 +1385,114 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleToggleAdminPermission = useCallback(async (
     targetUser: string,
     currentPerms: AdminPermissions,
-    key: keyof AdminPermissions
+    key: keyof AdminPermissions,
+    enabled: boolean,
   ) => {
-    const updated: AdminPermissions = {
-      ...currentPerms,
-      [key]: !currentPerms[key],
-    }
-    try {
-      await axios.put(`/api/v1/admin/users/${targetUser}/permissions`, {
-        custom_permissions: updated,
-        permissions: updated,
+    if (userMutations.current.has(targetUser)) return
+    const existing = permissionQueues.current.get(targetUser)
+    const queue = existing ?? { confirmed: currentPerms, edits: [] }
+    queue.edits.push({ key, enabled })
+
+    const showPendingEdits = () => {
+      const hasEdits = queue.edits.length > 0
+      const displayed = { ...queue.confirmed }
+      for (const edit of queue.edits) displayed[edit.key] = edit.enabled
+      setPendingPermissions(previous => {
+        const next = new Map(previous)
+        if (hasEdits) next.set(targetUser, displayed)
+        else next.delete(targetUser)
+        return next
       })
-      const usersRes = await axios.get('/api/v1/admin/users')
-      if (usersRes.data) setAdminsList(usersRes.data)
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка обновления прав')
     }
-  }, [])
+    showPendingEdits()
+    if (existing) return
+
+    permissionQueues.current.set(targetUser, queue)
+    setSecurityNotice(null)
+    while (queue.edits.length) {
+      const edit = queue.edits[0]
+      try {
+        const { data } = await axios.put<{
+          user: Pick<AdminUserItem, 'username' | 'permissions' | 'custom_permissions' | 'updated_at'>
+        }>(
+          `/api/v1/admin/users/${encodeURIComponent(targetUser)}/permissions`,
+          { custom_permissions: { ...queue.confirmed, [edit.key]: edit.enabled } },
+        )
+        queue.confirmed = data.user.permissions
+        updateListedUser(data.user)
+      } catch (err) {
+        const detail = axios.isAxiosError(err) && err.response?.data?.detail
+        setSecurityNotice({
+          text: `Не удалось сохранить право для ${targetUser}. ${typeof detail === 'string' ? detail : 'Проверьте соединение и повторите попытку.'}`,
+          type: 'error',
+        })
+      }
+      queue.edits.shift()
+      showPendingEdits()
+    }
+    permissionQueues.current.delete(targetUser)
+  }, [updateListedUser])
 
   const handleToggleTavernAccess = useCallback(async (username: string, enabled: boolean) => {
+    if (!startUserMutation(username)) return
     try {
       await axios.post('/api/v1/admin/users/settings', { username, enabled })
-      setAdminsList(users => users.map(user =>
-        user.username === username ? { ...user, tavern_access: enabled } : user
-      ))
+      updateListedUser({ username, tavern_access: enabled })
     } catch (error) {
       alert(axios.isAxiosError(error) && error.response?.data?.detail || 'Ошибка изменения доступа к Таверне')
+    } finally {
+      finishUserMutation(username)
     }
-  }, [])
+  }, [finishUserMutation, startUserMutation, updateListedUser])
 
   // Смена роли пользователя
   const handleChangeUserRole = useCallback(async (targetUser: string, role: string, rootCode?: string) => {
+    if (!startUserMutation(targetUser)) return
     const preset = ROLE_PRESETS[role as UserRoleType]
     try {
-      await axios.put(`/api/v1/admin/users/${targetUser}`, {
+      const { data } = await axios.put<{ user: AdminUserItem }>(`/api/v1/admin/users/${encodeURIComponent(targetUser)}`, {
         role,
         ...(preset ? { custom_permissions: preset, permissions: preset } : {}),
         ...(rootCode ? { root_code: rootCode } : {}),
       })
-      const usersRes = await axios.get('/api/v1/admin/users')
-      if (usersRes.data) setAdminsList(usersRes.data)
+      updateListedUser(data.user)
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка смены роли')
       throw err
+    } finally {
+      finishUserMutation(targetUser)
     }
-  }, [])
+  }, [finishUserMutation, startUserMutation, updateListedUser])
 
   // Активация / блокировка пользователя
   const handleToggleUserActive = useCallback(async (targetUser: string, isActive: boolean) => {
+    if (!startUserMutation(targetUser)) return
     try {
-      await axios.put(`/api/v1/admin/users/${targetUser}`, {
+      const { data } = await axios.put<{ user: AdminUserItem }>(`/api/v1/admin/users/${encodeURIComponent(targetUser)}`, {
         is_active: isActive,
       })
-      const usersRes = await axios.get('/api/v1/admin/users')
-      if (usersRes.data) setAdminsList(usersRes.data)
+      updateListedUser(data.user)
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка изменения статуса пользователя')
+    } finally {
+      finishUserMutation(targetUser)
     }
-  }, [])
+  }, [finishUserMutation, startUserMutation, updateListedUser])
 
   // Удаление пользователя
   const handleDeleteAdmin = useCallback(async (username: string) => {
     if (!window.confirm(`Удалить пользователя ${username} из базы данных?`)) return
+    if (!startUserMutation(username)) return
     try {
-      await axios.delete(`/api/v1/admin/users/${username}`)
-      const usersRes = await axios.get('/api/v1/admin/users')
-      if (usersRes.data) setAdminsList(usersRes.data)
+      await axios.delete(`/api/v1/admin/users/${encodeURIComponent(username)}`)
+      userListVersion.current += 1
+      setAdminsList(users => users.filter(user => user.username !== username))
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка удаления пользователя')
+    } finally {
+      finishUserMutation(username)
     }
-  }, [])
+  }, [finishUserMutation, startUserMutation])
 
   // Тест БД
   const handleTestDb = async () => {
@@ -1858,6 +1945,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 newAdminPerms={newAdminPerms}
                 setNewAdminPerms={setNewAdminPerms}
                 adminsList={adminsList}
+                loadingUsers={loadingUsers}
+                refreshUsers={loadAdminUsers}
+                pendingPermissions={pendingPermissions}
+                savingUsers={savingUsers}
                 handleChangeUserRole={handleChangeUserRole}
                 handleToggleUserActive={handleToggleUserActive}
                 handleToggleAdminPermission={handleToggleAdminPermission}

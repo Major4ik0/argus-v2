@@ -528,8 +528,17 @@ async def add_admin(
             "role": user_item["role"],
             "is_active": user_item["is_active"],
             "is_superadmin": user_item["is_superadmin"],
+            "added_by": user_item["added_by"],
+            "created_at": user_item["created_at"],
+            "updated_at": user_item["updated_at"],
             "permissions": user_item["permissions"],
             "custom_permissions": user_item["custom_permissions"],
+            **(
+                {"tavern_access": await conn.fetchval(
+                    "SELECT tavern_access FROM public.argus_users WHERE id = $1;", user_item["id"],
+                )}
+                if actor.role == "root" else {}
+            ),
         },
     }
 
@@ -609,7 +618,7 @@ async def update_permissions(
             root_code=payload.root_code,
         )
         if not updated:
-            await service.upsert_user(
+            updated = await service.upsert_user(
                 username=u,
                 added_by=actor.username,
                 role=payload.role or "user",
@@ -632,7 +641,16 @@ async def update_permissions(
         entity_id=u,
         details={"role": payload.role, "permissions": perms_dump},
     )
-    return {"success": True, "message": f"Права пользователя {u} обновлены"}
+    return {
+        "success": True,
+        "message": f"Права пользователя {u} обновлены",
+        "user": {
+            "username": updated["username"],
+            "permissions": updated["permissions"],
+            "custom_permissions": updated["custom_permissions"],
+            "updated_at": updated["updated_at"],
+        },
+    }
 
 
 @router.delete("/users/{username}", summary="Удаление пользователя / отзыв прав")

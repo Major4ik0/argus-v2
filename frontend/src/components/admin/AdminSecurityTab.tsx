@@ -27,12 +27,17 @@ interface AdminSecurityTabProps {
   newAdminPerms: AdminPermissions
   setNewAdminPerms: React.Dispatch<React.SetStateAction<AdminPermissions>>
   adminsList: AdminUserItem[]
+  loadingUsers: boolean
+  refreshUsers: () => Promise<void>
+  pendingPermissions: ReadonlyMap<string, AdminPermissions>
+  savingUsers: ReadonlySet<string>
   handleChangeUserRole: (username: string, role: string, rootCode?: string) => Promise<void> | void
   handleToggleUserActive: (username: string, isActive: boolean) => Promise<void> | void
   handleToggleAdminPermission: (
     username: string,
     currentPerms: AdminPermissions,
-    key: keyof AdminPermissions
+    key: keyof AdminPermissions,
+    enabled: boolean,
   ) => Promise<void> | void
   handleToggleTavernAccess: (username: string, enabled: boolean) => Promise<void>
   handleDeleteAdmin: (username: string) => Promise<void> | void
@@ -91,7 +96,8 @@ const USERS_PER_PAGE = 25
 
 type AdminUsersTableProps = Pick<
   AdminSecurityTabProps,
-  'adminsList' | 'handleToggleUserActive' | 'handleToggleAdminPermission' |
+  'adminsList' | 'loadingUsers' | 'refreshUsers' | 'pendingPermissions' | 'savingUsers' |
+  'handleToggleUserActive' | 'handleToggleAdminPermission' |
   'handleToggleTavernAccess' | 'handleDeleteAdmin'
 > & {
   isActorRoot: boolean
@@ -101,6 +107,10 @@ type AdminUsersTableProps = Pick<
 const AdminUsersTable = memo(function AdminUsersTable({
   isActorRoot,
   adminsList,
+  loadingUsers,
+  refreshUsers,
+  pendingPermissions,
+  savingUsers,
   onRoleSelectChange,
   handleToggleUserActive,
   handleToggleAdminPermission,
@@ -109,14 +119,18 @@ const AdminUsersTable = memo(function AdminUsersTable({
 }: AdminUsersTableProps) {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [source, setSource] = useState('all')
 
+  const newestFirst = useMemo(() => [...adminsList].sort((a, b) =>
+    b.created_at.localeCompare(a.created_at) || (b.id ?? 0) - (a.id ?? 0)
+  ), [adminsList])
   const filteredUsers = useMemo(() => {
     const query = search.trim().toLowerCase()
-    if (!query) return adminsList
-    return adminsList.filter(user =>
-      user.username.toLowerCase().includes(query) || user.full_name?.toLowerCase().includes(query)
+    return newestFirst.filter(user =>
+      (source === 'all' || (user.added_by === 'LDAP') === (source === 'ldap')) &&
+      (!query || user.username.toLowerCase().includes(query) || user.full_name?.toLowerCase().includes(query))
     )
-  }, [adminsList, search])
+  }, [newestFirst, search, source])
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE))
   const currentPage = Math.min(page, totalPages)
   const start = (currentPage - 1) * USERS_PER_PAGE
@@ -124,17 +138,40 @@ const AdminUsersTable = memo(function AdminUsersTable({
 
   return (
     <div className="space-y-3">
-      <input
-        type="search"
-        aria-label="Поиск пользователей"
-        placeholder="Поиск по логину или ФИО"
-        value={search}
-        onChange={(event) => {
-          setSearch(event.target.value)
-          setPage(1)
-        }}
-        className="w-full sm:max-w-xs px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-      />
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          aria-label="Поиск пользователей"
+          placeholder="Поиск по логину или ФИО"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value)
+            setPage(1)
+          }}
+          className="w-full sm:max-w-xs px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+        <select
+          aria-label="Способ добавления"
+          value={source}
+          onChange={(event) => {
+            setSource(event.target.value)
+            setPage(1)
+          }}
+          className="max-w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+        >
+          <option value="all">Все пользователи</option>
+          <option value="ldap">Добавлены при первом входе</option>
+          <option value="other">Добавлены вручную или системой</option>
+        </select>
+        <button
+          type="button"
+          onClick={refreshUsers}
+          disabled={loadingUsers || pendingPermissions.size > 0 || savingUsers.size > 0}
+          className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs disabled:opacity-40"
+        >
+          {loadingUsers ? 'Обновление…' : 'Обновить список'}
+        </button>
+      </div>
       <div className="admin-records border border-slate-200 rounded-xl">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
@@ -151,25 +188,35 @@ const AdminUsersTable = memo(function AdminUsersTable({
               const isTargetRoot = userRole === 'root'
               const canEditTarget = isActorRoot || !isTargetRoot
               const badge = ROLE_LABELS[userRole] || ROLE_LABELS.user
+              const draftPermissions = pendingPermissions.get(a.username)
+              const displayedPermissions = draftPermissions ?? a.permissions
+              const savingUser = savingUsers.has(a.username)
+              const rowBusy = savingUser || Boolean(draftPermissions)
 
               return (
                 <tr key={a.username} className={`hover:bg-slate-50/80 transition ${a.is_active === false ? 'opacity-60' : ''}`}>
                   <td data-label="Пользователь" className="py-2.5 px-4 align-top">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900">{a.username}</span>
                       <span className={`px-1.5 py-0.5 rounded text-[10px] border font-bold uppercase ${badge.cls}`}>
                         {badge.label}
                       </span>
+                      {a.added_by === 'LDAP' && (
+                        <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800">
+                          Первый вход
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
                       {a.full_name && a.full_name !== a.username ? `${a.full_name} · ` : ''}
-                      добавлен: {a.added_by || 'LDAP'}
+                      {a.added_by === 'LDAP' ? 'LDAP / AD' : `Добавил: ${a.added_by}`}
+                      {a.created_at && ` · ${a.created_at}`}
                     </div>
                   </td>
                   <td data-label="Роль и статус" className="py-2.5 px-4 align-top">
                     <div className="flex items-center gap-2">
                       <select
-                        disabled={!canEditTarget}
+                        disabled={!canEditTarget || rowBusy}
                         value={userRole}
                         onChange={(e) => onRoleSelectChange(a.username, userRole, e.target.value)}
                         className="px-2 py-1 bg-white border border-slate-200 rounded text-[11px] font-medium disabled:opacity-60"
@@ -182,6 +229,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
                       {canEditTarget && (
                         <button
                           type="button"
+                          disabled={rowBusy}
                           onClick={() => handleToggleUserActive(a.username, a.is_active === false)}
                           className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
                             a.is_active === false
@@ -194,8 +242,13 @@ const AdminUsersTable = memo(function AdminUsersTable({
                       )}
                     </div>
                   </td>
-                  <td data-label="Права и вкладки" className="py-2.5 px-4 align-top">
+                <td data-label="Права и вкладки" className="py-2.5 px-4 align-top">
                     <div className="space-y-1.5">
+                    {rowBusy && (
+                      <p role="status" className="text-[11px] text-slate-500">
+                        {draftPermissions ? 'Сохраняем права…' : 'Сохраняем изменения…'}
+                      </p>
+                    )}
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
                         {ACTION_PERMS.map(([permKey, label]) => (
                           <label
@@ -206,9 +259,9 @@ const AdminUsersTable = memo(function AdminUsersTable({
                           >
                             <input
                               type="checkbox"
-                              disabled={isTargetRoot || !canEditTarget}
-                              checked={Boolean(a.permissions?.[permKey])}
-                              onChange={() => handleToggleAdminPermission(a.username, a.permissions, permKey)}
+                              disabled={isTargetRoot || !canEditTarget || savingUser}
+                              checked={Boolean(displayedPermissions?.[permKey])}
+                              onChange={(event) => handleToggleAdminPermission(a.username, a.permissions, permKey, event.target.checked)}
                               className="rounded text-blue-600 focus:ring-0"
                             />
                             <span className="text-slate-700">{label}</span>
@@ -221,6 +274,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
                             <input
                               type="checkbox"
                               checked={a.tavern_access}
+                              disabled={rowBusy}
                               onChange={(event) => handleToggleTavernAccess(a.username, event.target.checked)}
                               className="rounded text-indigo-600 focus:ring-0"
                             />
@@ -237,9 +291,9 @@ const AdminUsersTable = memo(function AdminUsersTable({
                           >
                             <input
                               type="checkbox"
-                              disabled={isTargetRoot || !canEditTarget}
-                              checked={Boolean(a.permissions?.[tabKey])}
-                              onChange={() => handleToggleAdminPermission(a.username, a.permissions, tabKey)}
+                                disabled={isTargetRoot || !canEditTarget || savingUser}
+                                checked={Boolean(displayedPermissions?.[tabKey])}
+                                onChange={(event) => handleToggleAdminPermission(a.username, a.permissions, tabKey, event.target.checked)}
                               className="rounded text-indigo-600 focus:ring-0"
                             />
                             <span className="text-slate-600">{label}</span>
@@ -252,6 +306,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
                     {canEditTarget ? (
                       <button
                         type="button"
+                        disabled={rowBusy}
                         onClick={() => handleDeleteAdmin(a.username)}
                         className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition"
                         title="Удалить пользователя"
@@ -270,7 +325,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
           </tbody>
         </table>
       </div>
-      {search.trim() && filteredUsers.length === 0 && (
+      {!loadingUsers && filteredUsers.length === 0 && (
         <p className="text-xs text-slate-500">Пользователи не найдены.</p>
       )}
       {totalPages > 1 && (
@@ -307,6 +362,10 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   newAdminPerms,
   setNewAdminPerms,
   adminsList,
+  loadingUsers,
+  refreshUsers,
+  pendingPermissions,
+  savingUsers,
   handleChangeUserRole,
   handleToggleUserActive,
   handleToggleAdminPermission,
@@ -371,6 +430,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
     <div className="max-w-5xl mx-auto space-y-6">
       {securityNotice && (
         <div
+          role={securityNotice.type === 'error' ? 'alert' : 'status'}
           className={`p-3 rounded-xl border text-xs font-medium ${
             securityNotice.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -479,7 +539,8 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
             </select>
             <button
               type="submit"
-              disabled={!newAdminLogin.trim()}
+              disabled={!newAdminLogin.trim() || pendingPermissions.has(newAdminLogin.trim().toLowerCase()) ||
+                savingUsers.has(newAdminLogin.trim().toLowerCase())}
               className="sm:col-span-2 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50 flex items-center justify-center gap-1.5"
             >
               <UserPlus className="w-3.5 h-3.5" />
@@ -527,6 +588,10 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
         <AdminUsersTable
           isActorRoot={isActorRoot}
           adminsList={adminsList}
+          loadingUsers={loadingUsers}
+          refreshUsers={refreshUsers}
+          pendingPermissions={pendingPermissions}
+          savingUsers={savingUsers}
           onRoleSelectChange={onRoleSelectChange}
           handleToggleUserActive={handleToggleUserActive}
           handleToggleAdminPermission={handleToggleAdminPermission}
