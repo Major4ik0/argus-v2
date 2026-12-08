@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react'
+import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react'
 import axios from 'axios'
 import '../components/admin/adminLayout.css'
 import {
@@ -1333,7 +1333,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }
 
   // Переключение права доступа у существующего пользователя
-  const handleToggleAdminPermission = async (
+  const handleToggleAdminPermission = useCallback(async (
     targetUser: string,
     currentPerms: AdminPermissions,
     key: keyof AdminPermissions
@@ -1352,9 +1352,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка обновления прав')
     }
-  }
+  }, [])
 
-  const handleToggleTavernAccess = async (username: string, enabled: boolean) => {
+  const handleToggleTavernAccess = useCallback(async (username: string, enabled: boolean) => {
     try {
       await axios.post('/api/v1/admin/users/settings', { username, enabled })
       setAdminsList(users => users.map(user =>
@@ -1363,10 +1363,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (error) {
       alert(axios.isAxiosError(error) && error.response?.data?.detail || 'Ошибка изменения доступа к Таверне')
     }
-  }
+  }, [])
 
   // Смена роли пользователя
-  const handleChangeUserRole = async (targetUser: string, role: string, rootCode?: string) => {
+  const handleChangeUserRole = useCallback(async (targetUser: string, role: string, rootCode?: string) => {
     const preset = ROLE_PRESETS[role as UserRoleType]
     try {
       await axios.put(`/api/v1/admin/users/${targetUser}`, {
@@ -1380,10 +1380,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       alert(err?.response?.data?.detail || 'Ошибка смены роли')
       throw err
     }
-  }
+  }, [])
 
   // Активация / блокировка пользователя
-  const handleToggleUserActive = async (targetUser: string, isActive: boolean) => {
+  const handleToggleUserActive = useCallback(async (targetUser: string, isActive: boolean) => {
     try {
       await axios.put(`/api/v1/admin/users/${targetUser}`, {
         is_active: isActive,
@@ -1393,10 +1393,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка изменения статуса пользователя')
     }
-  }
+  }, [])
 
   // Удаление пользователя
-  const handleDeleteAdmin = async (username: string) => {
+  const handleDeleteAdmin = useCallback(async (username: string) => {
     if (!window.confirm(`Удалить пользователя ${username} из базы данных?`)) return
     try {
       await axios.delete(`/api/v1/admin/users/${username}`)
@@ -1405,7 +1405,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка удаления пользователя')
     }
-  }
+  }, [])
 
   // Тест БД
   const handleTestDb = async () => {

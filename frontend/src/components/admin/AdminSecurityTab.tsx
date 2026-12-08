@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { memo, useCallback, useMemo, useState } from 'react'
 import { KeyRound, Loader2, Lock, Save, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react'
 import type { AdminPermissions, AdminUserItem, UserRoleType } from './types'
 
@@ -87,6 +87,209 @@ const TAB_PERMS: Array<[keyof AdminPermissions, string]> = [
   ['tab_security', 'Доступ'],
 ]
 
+const USERS_PER_PAGE = 25
+
+type AdminUsersTableProps = Pick<
+  AdminSecurityTabProps,
+  'adminsList' | 'handleToggleUserActive' | 'handleToggleAdminPermission' |
+  'handleToggleTavernAccess' | 'handleDeleteAdmin'
+> & {
+  isActorRoot: boolean
+  onRoleSelectChange: (username: string, currentRole: string, nextRole: string) => void
+}
+
+const AdminUsersTable = memo(function AdminUsersTable({
+  isActorRoot,
+  adminsList,
+  onRoleSelectChange,
+  handleToggleUserActive,
+  handleToggleAdminPermission,
+  handleToggleTavernAccess,
+  handleDeleteAdmin,
+}: AdminUsersTableProps) {
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+
+  const filteredUsers = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    if (!query) return adminsList
+    return adminsList.filter(user =>
+      user.username.toLowerCase().includes(query) || user.full_name?.toLowerCase().includes(query)
+    )
+  }, [adminsList, search])
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE))
+  const currentPage = Math.min(page, totalPages)
+  const start = (currentPage - 1) * USERS_PER_PAGE
+  const visibleUsers = filteredUsers.slice(start, start + USERS_PER_PAGE)
+
+  return (
+    <div className="space-y-3">
+      <input
+        type="search"
+        aria-label="Поиск пользователей"
+        placeholder="Поиск по логину или ФИО"
+        value={search}
+        onChange={(event) => {
+          setSearch(event.target.value)
+          setPage(1)
+        }}
+        className="w-full sm:max-w-xs px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+      />
+      <div className="admin-records border border-slate-200 rounded-xl">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
+            <tr>
+              <th className="py-2.5 px-4">Пользователь</th>
+              <th className="py-2.5 px-4">Роль и статус</th>
+              <th className="py-2.5 px-4">Права и вкладки админ-панели</th>
+              <th className="py-2.5 px-4 text-right">Действие</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {visibleUsers.map((a) => {
+              const userRole = String(a.role || 'user').toLowerCase()
+              const isTargetRoot = userRole === 'root'
+              const canEditTarget = isActorRoot || !isTargetRoot
+              const badge = ROLE_LABELS[userRole] || ROLE_LABELS.user
+
+              return (
+                <tr key={a.username} className={`hover:bg-slate-50/80 transition ${a.is_active === false ? 'opacity-60' : ''}`}>
+                  <td data-label="Пользователь" className="py-2.5 px-4 align-top">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-900">{a.username}</span>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] border font-bold uppercase ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {a.full_name && a.full_name !== a.username ? `${a.full_name} · ` : ''}
+                      добавлен: {a.added_by || 'LDAP'}
+                    </div>
+                  </td>
+                  <td data-label="Роль и статус" className="py-2.5 px-4 align-top">
+                    <div className="flex items-center gap-2">
+                      <select
+                        disabled={!canEditTarget}
+                        value={userRole}
+                        onChange={(e) => onRoleSelectChange(a.username, userRole, e.target.value)}
+                        className="px-2 py-1 bg-white border border-slate-200 rounded text-[11px] font-medium disabled:opacity-60"
+                      >
+                        <option value="user">user</option>
+                        <option value="laborant">laborant</option>
+                        <option value="admin">admin</option>
+                        {(isActorRoot || isTargetRoot) && <option value="root">root</option>}
+                      </select>
+                      {canEditTarget && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleUserActive(a.username, a.is_active === false)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
+                            a.is_active === false
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}
+                        >
+                          {a.is_active === false ? 'Отключен' : 'Активен'}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                  <td data-label="Права и вкладки" className="py-2.5 px-4 align-top">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                        {ACTION_PERMS.map(([permKey, label]) => (
+                          <label
+                            key={permKey}
+                            className={`flex items-center gap-1 select-none ${
+                              isTargetRoot || !canEditTarget ? 'opacity-60 cursor-default' : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isTargetRoot || !canEditTarget}
+                              checked={Boolean(a.permissions?.[permKey])}
+                              onChange={() => handleToggleAdminPermission(a.username, a.permissions, permKey)}
+                              className="rounded text-blue-600 focus:ring-0"
+                            />
+                            <span className="text-slate-700">{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] pt-1 border-t border-slate-100">
+                        {isActorRoot && typeof a.tavern_access === 'boolean' && (
+                          <label className="flex items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={a.tavern_access}
+                              onChange={(event) => handleToggleTavernAccess(a.username, event.target.checked)}
+                              className="rounded text-indigo-600 focus:ring-0"
+                            />
+                            <span>Доступ к Таверне</span>
+                          </label>
+                        )}
+                        <span className="text-slate-400 font-semibold uppercase">Вкладки:</span>
+                        {TAB_PERMS.map(([tabKey, label]) => (
+                          <label
+                            key={tabKey}
+                            className={`flex items-center gap-1 select-none ${
+                              isTargetRoot || !canEditTarget ? 'opacity-60 cursor-default' : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isTargetRoot || !canEditTarget}
+                              checked={Boolean(a.permissions?.[tabKey])}
+                              onChange={() => handleToggleAdminPermission(a.username, a.permissions, tabKey)}
+                              className="rounded text-indigo-600 focus:ring-0"
+                            />
+                            <span className="text-slate-600">{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </td>
+                  <td data-label="Действие" className="py-2.5 px-4 text-right align-top">
+                    {canEditTarget ? (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAdmin(a.username)}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition"
+                        title="Удалить пользователя"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                        <Lock className="w-3 h-3" /> Защищён
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      {search.trim() && filteredUsers.length === 0 && (
+        <p className="text-xs text-slate-500">Пользователи не найдены.</p>
+      )}
+      {totalPages > 1 && (
+        <nav className="flex flex-wrap items-center justify-end gap-2 text-xs" aria-label="Страницы списка пользователей">
+          <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}
+            className="px-3 py-1.5 border border-slate-200 rounded-lg disabled:opacity-40">
+            Назад
+          </button>
+          <span className="text-slate-600">Страница {currentPage} из {totalPages}</span>
+          <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)}
+            className="px-3 py-1.5 border border-slate-200 rounded-lg disabled:opacity-40">
+            Далее
+          </button>
+        </nav>
+      )}
+    </div>
+  )
+})
+
 export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   currentUserRole,
   securityNotice,
@@ -137,7 +340,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
     await handleAddAdmin(e)
   }
 
-  const onRoleSelectChange = (username: string, currentRole: string, nextRole: string) => {
+  const onRoleSelectChange = useCallback((username: string, currentRole: string, nextRole: string) => {
     if (nextRole === currentRole) return
     if (nextRole === 'root') {
       setRootCodeInput('')
@@ -145,7 +348,7 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
       return
     }
     handleChangeUserRole(username, nextRole)
-  }
+  }, [handleChangeUserRole])
 
   const handleConfirmRootCode = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -321,141 +524,15 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
           </div>
         </form>
 
-        <div className="admin-records border border-slate-200 rounded-xl">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
-              <tr>
-                <th className="py-2.5 px-4">Пользователь</th>
-                <th className="py-2.5 px-4">Роль и статус</th>
-                <th className="py-2.5 px-4">Права и вкладки админ-панели</th>
-                <th className="py-2.5 px-4 text-right">Действие</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {adminsList.map((a) => {
-                const userRole = String(a.role || 'user').toLowerCase()
-                const isTargetRoot = userRole === 'root'
-                const canEditTarget = isActorRoot || !isTargetRoot
-                const badge = ROLE_LABELS[userRole] || ROLE_LABELS.user
-
-                return (
-                  <tr key={a.username} className={`hover:bg-slate-50/80 transition ${a.is_active === false ? 'opacity-60' : ''}`}>
-                    <td data-label="Пользователь" className="py-2.5 px-4 align-top">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-slate-900">{a.username}</span>
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] border font-bold uppercase ${badge.cls}`}>
-                          {badge.label}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        {a.full_name && a.full_name !== a.username ? `${a.full_name} · ` : ''}
-                        добавлен: {a.added_by || 'LDAP'}
-                      </div>
-                    </td>
-                    <td data-label="Роль и статус" className="py-2.5 px-4 align-top">
-                      <div className="flex items-center gap-2">
-                        <select
-                          disabled={!canEditTarget}
-                          value={userRole}
-                          onChange={(e) => onRoleSelectChange(a.username, userRole, e.target.value)}
-                          className="px-2 py-1 bg-white border border-slate-200 rounded text-[11px] font-medium disabled:opacity-60"
-                        >
-                          <option value="user">user</option>
-                          <option value="laborant">laborant</option>
-                          <option value="admin">admin</option>
-                          {(isActorRoot || isTargetRoot) && <option value="root">root</option>}
-                        </select>
-                        {canEditTarget && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleUserActive(a.username, a.is_active === false)}
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
-                              a.is_active === false
-                                ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            }`}
-                          >
-                            {a.is_active === false ? 'Отключен' : 'Активен'}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                    <td data-label="Права и вкладки" className="py-2.5 px-4 align-top">
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-                          {ACTION_PERMS.map(([permKey, label]) => (
-                            <label
-                              key={permKey}
-                              className={`flex items-center gap-1 select-none ${
-                                isTargetRoot || !canEditTarget ? 'opacity-60 cursor-default' : 'cursor-pointer'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={isTargetRoot || !canEditTarget}
-                                checked={Boolean(a.permissions?.[permKey])}
-                                onChange={() => handleToggleAdminPermission(a.username, a.permissions, permKey)}
-                                className="rounded text-blue-600 focus:ring-0"
-                              />
-                              <span className="text-slate-700">{label}</span>
-                            </label>
-                          ))}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] pt-1 border-t border-slate-100">
-                          {isActorRoot && typeof a.tavern_access === 'boolean' && (
-                            <label className="flex items-center gap-1">
-                              <input
-                                type="checkbox"
-                                checked={a.tavern_access}
-                                onChange={(event) => handleToggleTavernAccess(a.username, event.target.checked)}
-                                className="rounded text-indigo-600 focus:ring-0"
-                              />
-                              <span>Доступ к Таверне</span>
-                            </label>
-                          )}
-                          <span className="text-slate-400 font-semibold uppercase">Вкладки:</span>
-                          {TAB_PERMS.map(([tabKey, label]) => (
-                            <label
-                              key={tabKey}
-                              className={`flex items-center gap-1 select-none ${
-                                isTargetRoot || !canEditTarget ? 'opacity-60 cursor-default' : 'cursor-pointer'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={isTargetRoot || !canEditTarget}
-                                checked={Boolean(a.permissions?.[tabKey])}
-                                onChange={() => handleToggleAdminPermission(a.username, a.permissions, tabKey)}
-                                className="rounded text-indigo-600 focus:ring-0"
-                              />
-                              <span className="text-slate-600">{label}</span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    </td>
-                    <td data-label="Действие" className="py-2.5 px-4 text-right align-top">
-                      {canEditTarget ? (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAdmin(a.username)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition"
-                          title="Удалить пользователя"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
-                          <Lock className="w-3 h-3" /> Защищён
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+        <AdminUsersTable
+          isActorRoot={isActorRoot}
+          adminsList={adminsList}
+          onRoleSelectChange={onRoleSelectChange}
+          handleToggleUserActive={handleToggleUserActive}
+          handleToggleAdminPermission={handleToggleAdminPermission}
+          handleToggleTavernAccess={handleToggleTavernAccess}
+          handleDeleteAdmin={handleDeleteAdmin}
+        />
       </div>
 
       {isActorRoot && (
