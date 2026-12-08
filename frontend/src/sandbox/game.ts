@@ -535,11 +535,11 @@ export function mountSandbox(root: HTMLElement) {
     await prepareSailing(loaded.world, events.signal)
     if (events.signal.aborted) return
     attach(loaded.info, loaded.world)
+    showGame()
     if (loaded.recovered || loaded.info.version < saveVersion) {
       changed()
       if (!await save(performance.now())) return
     }
-    showGame()
     message(loaded.recovered ? 'Восстановлена резервная копия.' : 'Мир загружен.')
   }
 
