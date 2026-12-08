@@ -84,3 +84,16 @@ test('fishing and trade still deliver to the correct settlements', () => {
   assert.ok(first.ore > 0 && second.ore < 9)
   assert.ok(world.events.some(event => event.includes('через порт')))
 })
+
+test('shoreline survey continues at the same tick after a simulated reload', () => {
+  const { world } = portWorld()
+  for (let y = 185; y < 320; y++) {
+    for (let x = 70; x <= 127; x++) world.terrain[tile(x, y)] = 3
+  }
+  sail(world, 8)
+  assert.equal(world.seaSurvey.processed, 4096)
+  const fresh = readWorld(snapshot(world))
+  sail(world, 160)
+  sail(fresh, 160)
+  assert.deepEqual(snapshot(fresh), snapshot(world))
+})

@@ -54,44 +54,97 @@ function planned(home: number, dock: Building, kind: Vessel['kind'], destination
     replan: false, retries: 0, retryAt: 0, reason: '' }
 }
 
+export type SurveyProgress = { completed: number[]; origin: number | null; processed: number }
+export const surveyDefaults = (): SurveyProgress => ({ completed: [], origin: null, processed: 0 })
+
 type IslandSurvey = {
   labels: Uint32Array
   queue: Int32Array
   label: number
   head: number
   tail: number
-  stale: boolean
 }
 const islandSurveys = new WeakMap<World, IslandSurvey>()
 
 export function invalidateWater(world: World) {
-  const survey = islandSurveys.get(world)
-  if (survey) survey.stale = true
+  world.seaSurvey = surveyDefaults()
+  islandSurveys.delete(world)
 }
 
-function homeIsland(world: World, home: number) {
-  let survey = islandSurveys.get(world)
-  if (!survey) {
-    survey = { labels: new Uint32Array(cells), queue: new Int32Array(cells), label: 0, head: 0, tail: 0, stale: false }
-    islandSurveys.set(world, survey)
-  }
-  if (survey.stale) {
-    survey.labels.fill(0)
-    survey.label = survey.head = survey.tail = 0
-    survey.stale = false
-  }
-  if (survey.head === survey.tail && !survey.labels[home]) {
-    survey.labels[home] = ++survey.label
-    survey.queue[0] = home
-    survey.head = 0
-    survey.tail = 1
-  }
-  const until = Math.min(cells, survey.head + 4096)
+function startSurvey(survey: IslandSurvey, origin: number) {
+  survey.labels[origin] = ++survey.label
+  survey.queue[0] = origin
+  survey.head = 0
+  survey.tail = 1
+}
+
+function advanceSurvey(world: World, survey: IslandSurvey, visits: number) {
+  const until = Math.min(cells, survey.head + visits)
   while (survey.head < survey.tail && survey.head < until) {
     for (const next of neighbors(survey.queue[survey.head++])) {
       if (survey.labels[next] || !land(world, next)) continue
       survey.labels[next] = survey.label
       survey.queue[survey.tail++] = next
+    }
+  }
+}
+
+function* rebuildSurvey(world: World): Generator<void, IslandSurvey> {
+  const survey: IslandSurvey = {
+    labels: new Uint32Array(cells), queue: new Int32Array(cells), label: 0, head: 0, tail: 0,
+  }
+  // Each completed label is distinct, so replay visits at most the cells of the map.
+  for (const origin of world.seaSurvey.completed) {
+    if (survey.labels[origin]) continue
+    startSurvey(survey, origin)
+    while (survey.head < survey.tail) {
+      advanceSurvey(world, survey, 4096)
+      yield
+    }
+  }
+  const { origin, processed } = world.seaSurvey
+  if (origin !== null && !survey.labels[origin]) {
+    startSurvey(survey, origin)
+    while (survey.head < survey.tail && survey.head < processed) {
+      advanceSurvey(world, survey, Math.min(4096, processed - survey.head))
+      yield
+    }
+  }
+  islandSurveys.set(world, survey)
+  return survey
+}
+
+export async function prepareSailing(world: World, signal: AbortSignal) {
+  if (islandSurveys.has(world) || (!world.seaSurvey.completed.length && world.seaSurvey.origin === null)) return
+  const rebuild = rebuildSurvey(world)
+  while (!signal.aborted && !rebuild.next().done) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+}
+
+function homeIsland(world: World, home: number) {
+  let survey = islandSurveys.get(world)
+  if (!survey) {
+    const rebuild = rebuildSurvey(world)
+    let step = rebuild.next()
+    while (!step.done) step = rebuild.next()
+    survey = step.value
+  }
+  if (survey.head === survey.tail && !survey.labels[home]) {
+    if (world.seaSurvey.completed.length >= 512) {
+      invalidateWater(world)
+      return
+    }
+    startSurvey(survey, home)
+    world.seaSurvey.origin = home
+  }
+  advanceSurvey(world, survey, 4096)
+  if (world.seaSurvey.origin !== null) {
+    world.seaSurvey.processed = survey.head
+    if (survey.head === survey.tail) {
+      world.seaSurvey.completed.push(world.seaSurvey.origin)
+      world.seaSurvey.origin = null
+      world.seaSurvey.processed = 0
     }
   }
   const label = survey.labels[home]

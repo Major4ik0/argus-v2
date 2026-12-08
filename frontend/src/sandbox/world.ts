@@ -2,8 +2,8 @@ import { cells, manhattan, neighbors, searchGrid, size } from './navigation.ts'
 export { cells, neighbors, size } from './navigation.ts'
 import { agePopulation, evolveCulture, familyDefaults, findParents, inheritTrait, inheritedCulture, isAdult } from './society.ts'
 import { cleanDiplomacy, diplomacyDefaults, stepDiplomacy } from './diplomacy.ts'
-import { invalidateWater, rerouteSailing, stepSailing } from './sailing.ts'
-import type { Vessel, VoyageLog } from './sailing.ts'
+import { invalidateWater, rerouteSailing, stepSailing, surveyDefaults } from './sailing.ts'
+import type { Vessel, VoyageLog, SurveyProgress } from './sailing.ts'
 import { cleanEcology, ecologyDefaults, populateFauna, stepEcology } from './ecology.ts'
 import { capacity, chooseIndustry, cleanIndustry, performIndustry, planBuildings, seedDeposits, settlerDefaults, updateHealth, villageDefaults, workBonus } from './industry.ts'
 import type { Building, Deposit } from './industry.ts'
@@ -19,7 +19,7 @@ export const stateName = (id: number) => `Союз №${id}`
 export type Village = { state: number; id: number; center: number; wood: number; food: number } & ReturnType<typeof villageDefaults>
 export type World = {
   kind: MapKind; fire: number[]; events: string[]; seed: number; tick: number; nextId: number; terrain: Uint8Array
-  villages: Village[]; people: Settler[]; houses: Building[]; deposits: Deposit[]; ships: Vessel[]; voyages: VoyageLog[]
+  villages: Village[]; people: Settler[]; houses: Building[]; deposits: Deposit[]; ships: Vessel[]; voyages: VoyageLog[]; seaSurvey: SurveyProgress
 } & ReturnType<typeof ecologyDefaults> & ReturnType<typeof diplomacyDefaults>
 
 export function shade(x: number, y: number, seed: number) {
@@ -70,7 +70,7 @@ export function makeWorld(seed = Math.floor(Math.random() * 1_000_000), kind: Ma
   }
 
   const world: World = { kind, fire: [], events: [], seed, tick: 0, nextId: 1, terrain, villages: [], people: [],
-    houses: [], ships: [], voyages: [], deposits: seedDeposits(terrain, seed), ...ecologyDefaults(), ...diplomacyDefaults() }
+    houses: [], ships: [], voyages: [], seaSurvey: surveyDefaults(), deposits: seedDeposits(terrain, seed), ...ecologyDefaults(), ...diplomacyDefaults() }
   populateFauna(world)
   return world
 }

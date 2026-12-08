@@ -1,6 +1,6 @@
 import { cultureDefaults, familyDefaults, traditions } from './society.ts'
 import { campaignLimit, diplomacyDefaults, stances } from './diplomacy.ts'
-import { missionNames, shipLimit, voyageStates } from './sailing.ts'
+import { missionNames, shipLimit, surveyDefaults, voyageStates } from './sailing.ts'
 import { ecologyDefaults, fauna, populateFauna } from './ecology.ts'
 import { cells, land, neighbors, populationLimit, reach } from './world.ts'
 import type { World } from './world.ts'
@@ -66,6 +66,7 @@ export function readWorld(input: unknown): World {
   }
   if (needsVoyages) {
     world.voyages = []
+    world.seaSurvey = surveyDefaults()
     if (Array.isArray(world.ships)) world.ships = world.ships.map(ship => {
       if (!ship) return ship
       const { returning, ...original } = ship as typeof ship & { returning: boolean }
@@ -191,6 +192,14 @@ export function readWorld(input: unknown): World {
       if (embarked.has(id) || peopleById.get(id)?.village !== ship.home) throw new Error('Неверные пассажиры')
       embarked.add(id)
     }
+  }
+  const survey = world.seaSurvey
+  if (!survey || !Array.isArray(survey.completed) || survey.completed.length > 512 ||
+      !survey.completed.every(at => point(at) && land(world, at)) ||
+      new Set(survey.completed).size !== survey.completed.length || !integer(survey.processed, 0, cells) ||
+      (survey.origin === null ? survey.processed !== 0 :
+        !point(survey.origin) || !land(world, survey.origin) || survey.completed.includes(survey.origin))) {
+    throw new Error('Неверные данные морской разведки')
   }
   if (!Array.isArray(world.voyages) || world.voyages.length > 20 || world.voyages.some(entry =>
     !entry || !integer(entry.tick, 0, world.tick) || !integer(entry.home, 1, world.nextId - 1) ||

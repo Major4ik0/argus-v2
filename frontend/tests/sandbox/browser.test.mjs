@@ -48,6 +48,8 @@ test('production routes, local migration, manager, recovery, tab conflict and of
     await createWorld(page, 'Альфа', 12)
     await page.getByRole('button', { name: 'В меню' }).tap()
     await createWorld(page, 'Бета', 45)
+    // Wait for the first canvas resize and status layout to settle.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const draws = await page.evaluate(() => window.sandboxDraws)
     await page.waitForTimeout(450)
     assert.equal(await page.evaluate(() => window.sandboxDraws), draws, 'an unchanged paused map is not redrawn')

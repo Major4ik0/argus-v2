@@ -1,3 +1,4 @@
+import { prepareSailing } from './sailing.ts'
 import { relationBetween, setStance, stances } from './diplomacy.ts'
 import type { Stance } from './diplomacy.ts'
 import { addAnimal, cast, fauna, powers, season } from './ecology.ts'
@@ -482,6 +483,7 @@ export function mountSandbox(root: HTMLElement) {
   async function loadWorld(info: WorldInfo, backup = false) {
     if (!store || !await save(performance.now())) return
     const loaded = await store.load(info.id, backup)
+    await prepareSailing(loaded.world, events.signal)
     if (events.signal.aborted) return
     attach(loaded.info, loaded.world)
     if (loaded.recovered) {
@@ -494,6 +496,8 @@ export function mountSandbox(root: HTMLElement) {
 
   async function newWorld(name: string, next: World) {
     if (!store) return
+    await prepareSailing(next, events.signal)
+    if (events.signal.aborted) return
     const info = await store.create(name, next)
     if (events.signal.aborted) return
     attach(info, next)
