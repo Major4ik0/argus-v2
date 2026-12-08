@@ -1,35 +1,20 @@
+import { identify } from './entities.ts'
+import { record } from './events.ts'
 import { manhattan, searchGrid } from './navigation.ts'
 import { hasExpertise, inheritedCulture, isAdult, shareKnowledge, teach } from './society.ts'
 import { atWar } from './diplomacy.ts'
-import { cells, land, neighbors, reach, record, separation, villageName } from './world.ts'
-import type { Village, World } from './world.ts'
+import { cells, land, neighbors, reach, separation, villageName } from './worldPrimitives.ts'
+import type { SurveyProgress, Vessel, VoyageLog, Village, World } from './model.ts'
 import { villageDefaults } from './industry.ts'
 import type { Building } from './industry.ts'
 
-export const missionNames = { fish: 'Рыболовное судно', trade: 'Торговый баркас', colony: 'Судно переселенцев' }
-export const voyageStates = ['PLANNED', 'DEPARTED', 'IN_TRANSIT', 'RETURNING', 'COMPLETED', 'CANCELLED', 'LOST'] as const
-export type VoyageState = typeof voyageStates[number]
-export type VoyageLog = { tick: number; home: number; destination: number; origin: number; kind: Vessel['kind']; status: 'COMPLETED' | 'CANCELLED' | 'LOST'; reason: string }
-export type Vessel = {
-  kind: keyof typeof missionNames
-  home: number
-  destination: number
-  at: number
-  route: number[]
-  origin: number
-  status: VoyageState
-  food: number
-  wood: number
-  travelled: number
-  replan: boolean
-  retries: number
-  retryAt: number
-  reason: string
-  passengers: number[]
-}
+import { shipLimit } from './model.ts'
+import { missionNames } from './registries.ts'
+export { shipLimit } from './model.ts'
+export { missionNames, voyageStates } from './registries.ts'
+export type { SurveyProgress, Vessel, VoyageLog, VoyageState } from './model.ts'
 
 const channel = (world: World, at: number) => world.terrain[at] < 2
-export const shipLimit = 24
 const routeLimit = 192
 
 export function berth(world: World, dock: Building) {
@@ -54,7 +39,6 @@ function planned(home: number, dock: Building, kind: Vessel['kind'], destination
     replan: false, retries: 0, retryAt: 0, reason: '' }
 }
 
-export type SurveyProgress = { completed: number[]; origin: number | null; processed: number }
 export const surveyDefaults = (): SurveyProgress => ({ completed: [], origin: null, processed: 0 })
 
 type IslandSurvey = {
@@ -179,8 +163,8 @@ function launch(world: World, home: Village, dock: Building) {
           p.route = []
           p.work = null
         }
-        world.ships.push(planned(home.id, dock, 'colony', landing, trip, passengers.map(p => p.id)))
-        record(world, `Из ${villageName(home.id).toLowerCase()} вышло судно переселенцев.`)
+        world.ships.push(identify(world, planned(home.id, dock, 'colony', landing, trip, passengers.map(p => p.id))))
+        record(world, `Из ${villageName(home.id).toLowerCase()} вышло судно переселенцев.`, 'voyage', 'sailing', [{ kind: 'village', id: home.id }], dock.at, { status: 'PLANNED', destination: landing })
         return
       }
     }
@@ -198,14 +182,14 @@ function launch(world: World, home: Village, dock: Building) {
     const trip = destinations.size && searchWater(world, start, at => destinations.has(at))
     if (trip && trip.status === 'found') {
       const destination = destinations.get(trip.route[0] ?? trip.from)!
-      world.ships.push(planned(home.id, dock, 'trade', destination, trip))
+      world.ships.push(identify(world, planned(home.id, dock, 'trade', destination, trip)))
       return
     }
   }
   if (home.food < 76) {
     const trip = searchWater(world, start, (at, distance) => distance >= 4 &&
       (world.terrain[at] === 0 || distance >= 8))
-    if (trip.status === 'found') world.ships.push(planned(home.id, dock, 'fish', trip.at, trip))
+    if (trip.status === 'found') world.ships.push(identify(world, planned(home.id, dock, 'fish', trip.at, trip)))
   }
 }
 
@@ -221,7 +205,8 @@ function finish(world: World, ship: Vessel, status: VoyageLog['status'], reason:
   world.voyages.unshift({ tick: world.tick, home: ship.home, origin: ship.origin, destination: ship.destination,
     kind: ship.kind, status, reason })
   world.voyages.length = Math.min(world.voyages.length, 20)
-  if (status !== 'COMPLETED') record(world, `${status === 'LOST' ? 'Судно потеряно' : 'Рейс отменён'}. ${reason}`)
+  record(world, `${status === 'LOST' ? 'Судно потеряно' : status === 'CANCELLED' ? 'Рейс отменён' : 'Рейс завершён'}. ${reason}`,
+    'voyage', 'sailing', [{ kind: 'village', id: ship.home }], ship.at, { status, kind: ship.kind, destination: ship.destination })
   return false
 }
 
@@ -299,7 +284,7 @@ function arrive(world: World, ship: Vessel, home: Village) {
     if (ship.kind === 'fish') {
       home.food = Math.min(240, home.food + 14 + (hasExpertise(home, 'sea') ? 5 : 0))
       teach(world, home, 'sea', 3)
-      record(world, `${villageName(home.id)} получило рыбу с промысла.`)
+      record(world, `${villageName(home.id)} получило рыбу с промысла.`, 'voyage', 'sailing', [{ kind: 'village', id: home.id }], ship.at, { action: 'fishing' })
     }
     return finish(world, ship, 'COMPLETED', 'Судно вернулось в порт.')
   }
@@ -323,7 +308,7 @@ function arrive(world: World, ship: Vessel, home: Village) {
       p.work = null
       p.assigned = null
     }
-    record(world, `${villageName(id)} основано переселенцами на другом острове.`)
+    record(world, `${villageName(id)} основано переселенцами на другом острове.`, 'settlement', 'sailing', [{ kind: 'village', id }], landing, { state: home.state })
     return finish(world, ship, 'COMPLETED', 'Переселенцы высадились.')
   }
   if (ship.kind === 'trade') {
@@ -340,7 +325,7 @@ function arrive(world: World, ship: Vessel, home: Village) {
         home[resource] += amount
         teach(world, home, 'sea', 3)
         shareKnowledge(world, home, partner)
-        record(world, `${villageName(home.id)} обменяло еду на ${resource === 'ore' ? 'руду' : 'древесину'} через порт.`)
+        record(world, `${villageName(home.id)} обменяло еду на ${resource === 'ore' ? 'руду' : 'древесину'} через порт.`, 'trade', 'sailing', [{ kind: 'village', id: home.id }, { kind: 'village', id: partner.id }], ship.at, { food: 12, resource, amount })
       }
     }
   }

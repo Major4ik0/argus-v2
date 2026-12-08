@@ -1,5 +1,6 @@
-import { record, shade, villageName } from './world.ts'
-import type { Settler, Village, World } from './world.ts'
+import { record } from './events.ts'
+import { shade, villageName } from './worldPrimitives.ts'
+import type { Culture, Settler, Tradition, Village, World } from './model.ts'
 
 export const ticksPerDay = 12
 export const daysPerYear = 60
@@ -12,18 +13,14 @@ export const familyDefaults = (founder = true) => ({
   lastChild: null as number | null,
 })
 
-export const traditions = {
-  land: 'Хранители полей',
-  craft: 'Каменные мастера',
-  sea: 'Приливные мореходы',
-}
-export type Tradition = keyof typeof traditions
+import { traditions } from './registries.ts'
+export { traditions } from './registries.ts'
+export type { Culture, Tradition } from './model.ts'
 export const traditionEffects = {
   land: '+2 еды за работу на ферме',
   craft: '+1 камень или руда за цикл добычи · выше шанс редких инструментов',
   sea: '+5 еды за рыболовный рейс',
 }
-export type Culture = { kind: Tradition; knowledge: number }
 export const cultureDefaults = () => ({ culture: null as Culture | null })
 export const ageOf = (world: World, person: Settler) =>
   person.startingAge + Math.floor((world.tick - person.born) / ticksPerYear)
@@ -32,7 +29,7 @@ export const isAdult = (world: World, person: Settler) => ageOf(world, person) >
 export function chooseTradition(world: World, village: Village, kind: Tradition) {
   if (village.culture?.kind === kind) return false
   village.culture = { kind, knowledge: 0 }
-  record(world, `${villageName(village.id)} выбрало традицию «${traditions[kind]}».`)
+  record(world, `${villageName(village.id)} выбрало традицию «${traditions[kind]}».`, 'tradition', 'society', [{ kind: 'village', id: village.id }], village.center, { kind })
   return true
 }
 
@@ -45,7 +42,7 @@ export function teach(world: World, village: Village, kind: Tradition, amount = 
   const previous = village.culture.knowledge
   village.culture.knowledge = Math.min(100, previous + amount)
   if (previous < 24 && village.culture.knowledge >= 24) {
-    record(world, `${villageName(village.id)} освоило традицию «${traditions[kind]}».`)
+    record(world, `${villageName(village.id)} освоило традицию «${traditions[kind]}».`, 'tradition', 'society', [{ kind: 'village', id: village.id }], village.center, { kind })
   }
 }
 
@@ -96,7 +93,7 @@ export function agePopulation(world: World, embarked: Set<number>) {
     deceased.add(p.id)
     const home = world.villages.find(v => v.id === p.village)
     if (p.tool && home && home.tools.length < 24) home.tools.push(p.tool)
-    record(world, `Житель №${p.id} умер от старости в возрасте ${ageOf(world, p)} лет.`)
+    record(world, `Житель №${p.id} умер от старости в возрасте ${ageOf(world, p)} лет.`, 'death', 'society', [{ kind: 'person', id: p.id }], p.at, { age: ageOf(world, p) })
   }
   if (deceased.size) world.people = world.people.filter(p => !deceased.has(p.id))
   return deceased.size > 0

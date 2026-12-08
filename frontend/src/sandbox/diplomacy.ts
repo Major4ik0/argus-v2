@@ -1,13 +1,16 @@
+import { identify } from './entities.ts'
+import { spatialGrid } from './spatial.ts'
+import { record } from './events.ts'
 import { isAdult, shareKnowledge } from './society.ts'
-import { land, neighbors, reach, record, separation, stateName, villageName } from './world.ts'
-import type { Village, World } from './world.ts'
+import { land, neighbors, reach, separation, stateName, villageName } from './worldPrimitives.ts'
+import type { Campaign, Relation, Stance, Village, World } from './model.ts'
 
-export const stances = { neutral: 'Нейтралитет', alliance: 'Союз', war: 'Война', truce: 'Перемирие' }
-export type Stance = keyof typeof stances
-export type Relation = { a: number; b: number; stance: Stance; trust: number; until: number }
-export type Campaign = { home: number; target: number; at: number; route: number[]; strength: number; siege: number; started: number }
+import { campaignLimit } from './model.ts'
+import { stances } from './registries.ts'
+export { stances } from './registries.ts'
+export { campaignLimit } from './model.ts'
+export type { Campaign, Relation, Stance } from './model.ts'
 export const diplomacyDefaults = () => ({ relations: [] as Relation[], campaigns: [] as Campaign[] })
-export const campaignLimit = 12
 
 export function relationBetween(world: World, first: number, second: number) {
   const a = Math.min(first, second), b = Math.max(first, second)
@@ -31,10 +34,13 @@ export function setStance(world: World, first: number, second: number, stance: S
   if (first === second || !world.villages.some(v => v.state === first) || !world.villages.some(v => v.state === second)) return false
   const pair = ensure(world, first, second)
   if (!pair || pair.stance === stance) return false
+  const previous = pair.stance
   pair.stance = stance
   pair.until = stance === 'truce' ? world.tick + 384 : 0
   pair.trust = stance === 'war' ? -60 : stance === 'alliance' ? 65 : 0
-  record(world, `${stateName(pair.a)} и ${stateName(pair.b)}: ${stances[stance].toLowerCase()}. ${cause}`)
+  record(world, `${stateName(pair.a)} и ${stateName(pair.b)}: ${stances[stance].toLowerCase()}. ${cause}`,
+    stance === 'war' ? 'war_started' : previous === 'war' ? 'war_ended' : 'diplomacy', 'diplomacy',
+    [{ kind: 'state', id: pair.a }, { kind: 'state', id: pair.b }], null, { stance, previous, cause })
   cleanDiplomacy(world)
   return true
 }
@@ -50,7 +56,7 @@ export function cleanDiplomacy(world: World) {
 }
 
 function withdraw(world: World, campaign: Campaign, reason: string) {
-  record(world, `Ополчение ${villageName(campaign.home).toLowerCase()} отступило. ${reason}`)
+  record(world, `Ополчение ${villageName(campaign.home).toLowerCase()} отступило. ${reason}`, 'diplomacy', 'diplomacy', [{ kind: 'village', id: campaign.home }], campaign.at, { reason })
   return false
 }
 
@@ -84,7 +90,7 @@ function advance(world: World, c: Campaign) {
   if (c.siege < 4) return true
   const former = target.state
   target.state = origin.state
-  record(world, `${stateName(origin.state)} присоединил поселение №${target.id} после осады.`)
+  record(world, `${stateName(origin.state)} присоединил поселение №${target.id} после осады.`, 'war_ended', 'diplomacy', [{ kind: 'village', id: target.id }], target.center, { state: target.state, former })
   if (world.villages.some(v => v.state === former)) setStance(world, origin.state, former, 'truce', 'Стороны остановили походы.')
   else cleanDiplomacy(world)
   return false
@@ -100,9 +106,9 @@ function launch(world: World, a: Village, b: Village) {
   const path = reach(world, home.center, 55, at => at === target.center)
   if (!path) return
   home.food -= 10
-  world.campaigns.push({ home: home.id, target: target.id, at: home.center, route: path.route,
-    strength: Math.min(24, strength + 4), siege: 0, started: world.tick })
-  record(world, `Ополчение ${villageName(home.id).toLowerCase()} выступило к поселению №${target.id}.`)
+  world.campaigns.push(identify(world, { home: home.id, target: target.id, at: home.center, route: path.route,
+    strength: Math.min(24, strength + 4), siege: 0, started: world.tick }))
+  record(world, `Ополчение ${villageName(home.id).toLowerCase()} выступило к поселению №${target.id}.`, 'war_started', 'diplomacy', [{ kind: 'village', id: home.id }, { kind: 'village', id: target.id }], home.center, { action: 'campaign' })
 }
 
 export function stepDiplomacy(world: World) {
@@ -117,13 +123,14 @@ export function stepDiplomacy(world: World) {
     if (pair.stance === 'truce' && world.tick >= pair.until) {
       pair.stance = 'neutral'
       pair.until = 0
-      record(world, `Перемирие завершено: ${stateName(pair.a)} и ${stateName(pair.b)}.`)
+      record(world, `Перемирие завершено: ${stateName(pair.a)} и ${stateName(pair.b)}.`, 'diplomacy', 'diplomacy', [{ kind: 'state', id: pair.a }, { kind: 'state', id: pair.b }], null, { stance: 'neutral' })
     }
   }
   const towns = world.villages
+  const near = spatialGrid(towns, v => v.center)
   for (let index = 0, searchesLeft = 4; index < towns.length && searchesLeft; index++) {
     const a = towns[(Math.floor(world.tick / 48) + index) % towns.length]
-    for (const b of towns) {
+    for (const b of near.within(a.center, 48)) {
       if (b.state === a.state || separation(a.center, b.center) > 48 || !searchesLeft) continue
       searchesLeft--
       if (!reach(world, a.center, 55, at => at === b.center)) continue
@@ -139,11 +146,11 @@ export function stepDiplomacy(world: World) {
         poor.wood -= 3
         shareKnowledge(world, rich, poor)
         pair.trust = Math.min(100, pair.trust + 22)
-        record(world, `${stateName(rich.state)} и ${stateName(poor.state)} обменяли еду на древесину.`)
+        record(world, `${stateName(rich.state)} и ${stateName(poor.state)} обменяли еду на древесину.`, 'trade', 'diplomacy', [{ kind: 'village', id: rich.id }, { kind: 'village', id: poor.id }], rich.center, { food: 6, wood: 3 })
       } else if (pair.stance === 'alliance' && rich.food >= 30 && poor.food < 12) {
         rich.food -= 6
         poor.food += 6
-        record(world, `${stateName(rich.state)} отправил союзникам продовольствие.`)
+        record(world, `${stateName(rich.state)} отправил союзникам продовольствие.`, 'trade', 'diplomacy', [{ kind: 'village', id: rich.id }, { kind: 'village', id: poor.id }], rich.center, { food: 6 })
       } else if (pair.stance === 'neutral' && separation(a.center, b.center) <= 38) {
         pair.trust = Math.max(-100, pair.trust - 18)
       }

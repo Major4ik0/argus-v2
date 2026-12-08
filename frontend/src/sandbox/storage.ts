@@ -1,3 +1,8 @@
+import { assignObjectIds, objectSequence, validObjectIds } from './entities.ts'
+import { migrateHistory, recentHistoryLimit } from './events.ts'
+import { animalLimit, buildingLimit, villageLimit } from './model.ts'
+import { buildingDefinitions, eventTypes, resources } from './registries.ts'
+import type { GameEvent } from './model.ts'
 import { cultureDefaults, familyDefaults, traditions } from './society.ts'
 import { campaignLimit, diplomacyDefaults, stances } from './diplomacy.ts'
 import { missionNames, shipLimit, surveyDefaults, voyageStates } from './sailing.ts'
@@ -8,10 +13,12 @@ import type { World } from './world.ts'
 import { buildingNames, newBuilding, professions, resourceNames, seedDeposits, settlerDefaults, toolNames, traits, villageDefaults } from './industry.ts'
 import type { Tool } from './industry.ts'
 
-export const saveVersion = 8
+export const saveVersion = 9
 
 export function snapshot(world: World) {
-  return { ...structuredClone(world), version: saveVersion }
+  const copy = structuredClone(world)
+  assignObjectIds(copy)
+  return { ...copy, version: saveVersion }
 }
 
 export function readWorld(input: unknown): World {
@@ -25,20 +32,21 @@ export function readWorld(input: unknown): World {
   const diplomacy = needsDiplomacy ? diplomacyDefaults() : {}
   const needsSociety = needsDiplomacy || legacy.version === 6
   const needsVoyages = needsSociety || legacy.version === 7
+  const needsHistory = needsVoyages || legacy.version === 8
   const data = legacy.version === 1 ? {
     ...legacy, kind: 'archipelago' as const, events: [], fire: [],
   } : legacy
   const integer = (value: number, min: number, max: number) =>
     Number.isSafeInteger(value) && value >= min && value <= max
   const point = (at: number) => integer(at, 0, cells - 1)
-  if ((!needsVoyages && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
+  if ((!needsHistory && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
       !integer(data.tick, 0, Number.MAX_SAFE_INTEGER - 1) ||
       !integer(data.nextId, 1, Number.MAX_SAFE_INTEGER - populationLimit) ||
       !(data.terrain instanceof Uint8Array || Array.isArray(data.terrain)) ||
       data.terrain.length !== cells || !data.terrain.every(value => integer(value, 0, 5)) ||
-      !Array.isArray(data.villages) || data.villages.length > 512 ||
+      !Array.isArray(data.villages) || data.villages.length > villageLimit ||
       !Array.isArray(data.people) || data.people.length > populationLimit ||
-      !Array.isArray(data.houses) || data.houses.length > 2048) throw new Error('Неверный формат мира')
+      !Array.isArray(data.houses) || data.houses.length > buildingLimit) throw new Error('Неверный формат мира')
 
   if (!['archipelago', 'continents', 'island'].includes(data.kind) ||
       !Array.isArray(data.fire) || data.fire.length > 512 || !data.fire.every(point) ||
@@ -88,12 +96,12 @@ export function readWorld(input: unknown): World {
     ['stone', 'iron'].includes(tool.material) && ['normal', 'rare'].includes(tool.quality) &&
     integer(tool.durability, 1, 100)
 
-  const resources = new Set<number>()
+  const depositsByTile = new Set<number>()
   if (!Array.isArray(world.deposits) || world.deposits.length > 1500) throw new Error('Неверные залежи')
   for (const d of world.deposits) {
-    if (!d || !point(d.at) || resources.has(d.at) || !Object.hasOwn(resourceNames, d.kind) ||
+    if (!d || !point(d.at) || depositsByTile.has(d.at) || !Object.hasOwn(resourceNames, d.kind) ||
         !integer(d.remaining, 0, 60) || typeof d.revealed !== 'boolean') throw new Error('Неверная залежь')
-    resources.add(d.at)
+    depositsByTile.add(d.at)
   }
   const ids = new Set<number>()
   const villages = new Set<number>()
@@ -103,8 +111,8 @@ export function readWorld(input: unknown): World {
     ids.add(id)
   }
   for (const v of world.villages) {
-    if (!v || !point(v.center) || (!land(world, v.center) && !afloatHomes.has(v.id)) || !integer(v.food, 0, 240) ||
-        !integer(v.wood, 0, 120)) throw new Error('Повреждены данные поселения')
+    if (!v || !point(v.center) || (!land(world, v.center) && !afloatHomes.has(v.id)) || !integer(v.food, 0, resources.food.limit) ||
+        !integer(v.wood, 0, resources.wood.limit)) throw new Error('Повреждены данные поселения')
     if (!integer(v.state, 1, world.nextId - 1) || ![v.stone, v.ore, v.gem].every(value => integer(value, 0, 120)) ||
         typeof v.stonePick !== 'boolean' || !integer(v.crafted, 0, Number.MAX_SAFE_INTEGER - 1) ||
         !Array.isArray(v.tools) || v.tools.length > 24 || !v.tools.every(isTool)) throw new Error('Неверные данные государства')
@@ -139,23 +147,28 @@ export function readWorld(input: unknown): World {
   for (const h of world.houses) {
     if (!h || !point(h.at) || !land(world, h.at) || !villages.has(h.village) ||
         houseTiles.has(h.at) || !Object.hasOwn(buildingNames, h.kind) ||
-        !integer(h.level, 0, h.kind === 'house' ? 3 : 1) || !integer(h.work, 0, 10) ||
+        !integer(h.level, 0, buildingDefinitions[h.kind].maxLevel) || !integer(h.work, 0, 10) ||
         (!h.level && !h.work) || typeof h.priority !== 'boolean' ||
-        (h.kind === 'mine' ? !resources.has(h.deposit!) : h.deposit !== null)) throw new Error('Повреждены данные построек')
+        (h.kind === 'mine' ? !depositsByTile.has(h.deposit!) : h.deposit !== null)) throw new Error('Повреждены данные построек')
     houseTiles.add(h.at)
   }
   const populated = new Set([...world.people, ...world.houses].map(item => item.village))
   if (world.villages.some(v => !populated.has(v.id))) throw new Error('Пустое поселение в файле')
   if (old) for (const v of world.villages) {
-    for (let i = 0; i < (savedFarms.get(v.id) ?? 0) && world.houses.length < 2048; i++) {
+    for (let i = 0; i < (savedFarms.get(v.id) ?? 0) && world.houses.length < buildingLimit; i++) {
       const site = reach(world, v.center, 12, at => world.terrain[at] === 3 && !houseTiles.has(at))
       if (!site) break
       world.houses.push(newBuilding(site.at, v.id, 'farm', 0))
       houseTiles.add(site.at)
     }
   }
+  if (needsHistory) {
+    world.history = migrateHistory(world.events, world.tick)
+    world.nextEventId = world.history.length + 1
+    world.nextObjectId = 1
+  }
   if (needsEcology) populateFauna(world)
-  if (!Array.isArray(world.animals) || world.animals.length > 128 ||
+  if (!Array.isArray(world.animals) || world.animals.length > animalLimit ||
       !world.animals.every(a => a && point(a.at) && land(world, a.at) && Object.hasOwn(fauna, a.kind) &&
         integer(a.energy, 1, 20)) || !world.laws || typeof world.laws.regrowth !== 'boolean' ||
       typeof world.laws.weather !== 'boolean' || !world.fever || typeof world.fever !== 'object' ||
@@ -234,6 +247,26 @@ export function readWorld(input: unknown): World {
       if (!point(next) || !neighbors(at).includes(next)) throw new Error('Неверный маршрут ополчения')
       at = next
     }
+  }
+  if (needsHistory) assignObjectIds(world, true)
+  if (!validObjectIds(world)) throw new Error('Неверные идентификаторы сущностей')
+  if (!integer(world.nextEventId, 1, Number.MAX_SAFE_INTEGER) || !Array.isArray(world.history) ||
+      world.history.length > recentHistoryLimit) throw new Error('Неверная история')
+  let previous: GameEvent | undefined
+  for (const event of world.history) {
+    if (!event || !Object.hasOwn(eventTypes, event.type) ||
+        event.category !== eventTypes[event.type].category || event.importance !== eventTypes[event.type].importance ||
+        !integer(event.id, (previous?.id ?? 0) + 1, world.nextEventId - 1) ||
+        !integer(event.tick, previous?.tick ?? 0, world.tick) || (event.at !== null && !point(event.at)) ||
+        typeof event.source !== 'string' || event.source.length > 48 || typeof event.label !== 'string' ||
+        event.label.length > 240 || !Array.isArray(event.entities) || event.entities.length > 16 ||
+        !event.entities.every(ref => ref && ['person', 'village', 'building', 'animal', 'ship', 'campaign', 'state', 'deposit'].includes(ref.kind) &&
+          (integer(ref.id as number, 1, Number.MAX_SAFE_INTEGER) || objectSequence(ref.id) > 0)) ||
+        !event.data || typeof event.data !== 'object' || Array.isArray(event.data) ||
+        Object.keys(event.data).length > 24 || !Object.entries(event.data).every(([key, value]) => key.length <= 48 &&
+          (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) ||
+          (typeof value === 'string' && value.length <= 240)))) throw new Error('Неверное событие истории')
+    previous = event
   }
   return world
 }

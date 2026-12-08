@@ -1,11 +1,9 @@
+import { surfaces } from './registries.ts'
+import { groupedByVillage } from './spatial.ts'
 import { isAdult } from './society.ts'
 import { cells, shade, size, stateColors } from './world.ts'
 import type { World } from './world.ts'
 
-const palette = [
-  [15, 58, 76], [29, 100, 107], [215, 187, 120],
-  [117, 153, 78], [47, 105, 66], [119, 124, 113],
-]
 const shirts = ['#fae3aa', '#d78161', '#f3bb64', '#b4d7bd']
 
 export function renderer(canvas: HTMLCanvasElement) {
@@ -30,7 +28,7 @@ export function renderer(canvas: HTMLCanvasElement) {
     if (tile === 3 && spot > .94) tone += 23
     if (tile === 4) tone += north === 4 ? -9 : 18
     if (tile === 5 && north !== 5) tone += 30
-    const rgb = palette[tile]
+    const rgb = surfaces[tile as keyof typeof surfaces].color
     const offset = at * 4
     pixels.data[offset] = rgb[0] + tone
     pixels.data[offset + 1] = rgb[1] + tone
@@ -79,8 +77,9 @@ export function renderer(canvas: HTMLCanvasElement) {
       view.fillRect(left, top, Math.max(scale, 2), Math.max(scale, 2))
     }
 
+    const residents = groupedByVillage(world.people)
     for (const village of world.villages) {
-      const count = world.people.filter(p => p.village === village.id).length
+      const count = residents.get(village.id)?.length ?? 0
       view.strokeStyle = stateColors[village.state % stateColors.length] + 'aa'
       view.lineWidth = 1
       view.beginPath()
@@ -200,6 +199,7 @@ export function renderer(canvas: HTMLCanvasElement) {
       if (embarked.has(person.id)) continue
       const left = x + (person.at % size + .5) * scale
       const top = y + ((person.at / size | 0) + .5) * scale
+      if (left < -8 || top < -8 || left > w / dpr + 8 || top > h / dpr + 8) continue
       const unit = Math.max(1, scale * (isAdult(world, person) ? .31 : .21))
       view.fillStyle = '#263532'
       view.fillRect(left - unit, top, 2 * unit, 2 * unit)

@@ -1,8 +1,9 @@
+import { archivedHistoryLimit } from './events.ts'
 import { readWorld, snapshot } from './storage.ts'
-import type { World } from './world.ts'
+import type { GameEvent, World } from './model.ts'
 
 export const maxWorlds = 32
-export const importLimit = 4_000_000
+export const importLimit = 16_000_000
 const legacyId = 'legacy-current'
 type Payload = ReturnType<typeof snapshot>
 type Envelope = { payload: Payload; integrity: number }
@@ -30,7 +31,7 @@ function nameFor(name: string) {
   return clean
 }
 
-function integrity(payload: Payload) {
+export function integrity(payload: Payload) {
   let hash = 2166136261
   const { terrain, ...data } = payload
   if (!(terrain instanceof Uint8Array)) throw new Error('Некорректный рельеф снимка.')
@@ -82,11 +83,12 @@ async function transaction<T>(db: IDBDatabase, stores: string[], mode: IDBTransa
 
 export function openStorage() {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('argus-living-islands', 2)
+    const req = indexedDB.open('argus-living-islands', 3)
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains('worlds')) req.result.createObjectStore('worlds')
-      req.result.createObjectStore('catalog', { keyPath: 'id' })
-      req.result.createObjectStore('snapshots')
+      if (!req.result.objectStoreNames.contains('catalog')) req.result.createObjectStore('catalog', { keyPath: 'id' })
+      if (!req.result.objectStoreNames.contains('snapshots')) req.result.createObjectStore('snapshots')
+      req.result.createObjectStore('history')
     }
     let blocked = false
     req.onsuccess = () => {
@@ -104,8 +106,29 @@ export function openStorage() {
 }
 
 export function worldStore(db: IDBDatabase) {
-  const stores = ['catalog', 'snapshots']
+  const stores = ['catalog', 'snapshots', 'history']
   type Tx = IDBTransaction
+
+  const range = (id: string, from = 0, to = Number.MAX_SAFE_INTEGER) =>
+    IDBKeyRange.bound([id, from], [id, to])
+
+  async function archive(tx: Tx, id: string, payload: Payload) {
+    const history = tx.objectStore('history')
+    const lastId = payload.nextEventId - 1
+    // Recovery may rewind the history. Do not retain events from the discarded future.
+    await request(history.delete(range(id, lastId + 1)))
+    const last = await request(history.openKeyCursor(range(id), 'prev'))
+    const saved = last ? (last.key as [string, number])[1] : 0
+    const writes = payload.history.filter(event => event.id > saved)
+      .map(event => request(history.put(event, [id, event.id])))
+    await Promise.all(writes)
+    if (lastId > archivedHistoryLimit) await request(history.delete(range(id, 0, lastId - archivedHistoryLimit)))
+  }
+
+  function decodable(entry: Envelope | undefined) {
+    try { decode(entry); return true }
+    catch { return false }
+  }
 
   async function createIn(tx: Tx, name: string, entry: Envelope, id: string) {
     const catalog = tx.objectStore('catalog')
@@ -115,6 +138,7 @@ export function worldStore(db: IDBDatabase) {
     const info: WorldInfo = { id, name, created: now, updated: now, seed, tick, version, revision: 1, hasBackup: false }
     await request(catalog.add(info))
     await request(tx.objectStore('snapshots').add({ current: entry }, id))
+    await archive(tx, id, entry.payload)
     return info
   }
 
@@ -145,6 +169,7 @@ export function worldStore(db: IDBDatabase) {
     },
     async create(name: string, world: World) {
       const entry = envelope(snapshot(world))
+      readWorld(entry.payload)
       const id = globalThis.crypto?.randomUUID?.() ??
         Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
       return transaction(db, stores, 'readwrite', tx => createIn(tx, nameFor(name), entry, id))
@@ -163,18 +188,41 @@ export function worldStore(db: IDBDatabase) {
       })
     },
     async write(id: string, revision: number, payload: Payload) {
+      readWorld(payload)
       const current = envelope(payload)
       return transaction(db, stores, 'readwrite', async tx => {
         const info = await check(tx, id, revision)
         const snapshots = tx.objectStore('snapshots')
         const previous: Snapshots | undefined = await request(snapshots.get(id))
-        const backup = valid(previous?.current) ? previous?.current : valid(previous?.backup) ? previous?.backup : undefined
+        const backup = decodable(previous?.current) ? previous?.current : decodable(previous?.backup) ? previous?.backup : undefined
         const next: WorldInfo = { ...info, seed: payload.seed, tick: payload.tick, version: payload.version,
           revision: revision + 1, updated: Date.now(), hasBackup: Boolean(backup) }
         await request(snapshots.put({ current, backup }, id))
         await request(tx.objectStore('catalog').put(next))
+        await archive(tx, id, payload)
         return next
       })
+    },
+    async historyPage(id: string, before: number | null, category: string, limit = 30) {
+      const bound = Math.min(archivedHistoryLimit, Math.max(1, limit))
+      if (before !== null && before <= 1) return { entries: [] as GameEvent[], next: null }
+      return transaction(db, ['history'], 'readonly', async tx => new Promise<{
+        entries: GameEvent[]; next: number | null
+      }>((resolve, reject) => {
+        const entries: GameEvent[] = []
+        const cursor = tx.objectStore('history').openCursor(range(id, 0, (before ?? Number.MAX_SAFE_INTEGER) - 1), 'prev')
+        cursor.onerror = () => reject(cursor.error)
+        cursor.onsuccess = () => {
+          const item = cursor.result
+          if (!item) { resolve({ entries, next: null }); return }
+          const event = item.value as GameEvent
+          if (category === 'all' || event.category === category) {
+            if (entries.length >= bound) { resolve({ entries, next: entries.at(-1)!.id }); return }
+            entries.push(event)
+          }
+          item.continue()
+        }
+      }))
     },
     async rename(info: WorldInfo, name: string) {
       return transaction(db, ['catalog'], 'readwrite', async tx => {
@@ -189,6 +237,7 @@ export function worldStore(db: IDBDatabase) {
         await check(tx, info.id, info.revision)
         await request(tx.objectStore('snapshots').delete(info.id))
         await request(tx.objectStore('catalog').delete(info.id))
+        await request(tx.objectStore('history').delete(range(info.id)))
       })
     },
   }

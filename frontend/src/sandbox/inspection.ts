@@ -1,9 +1,11 @@
-import { ageOf, chooseTradition, daysPerYear, isAdult, ticksPerDay, traditionEffects, traditions } from './society.ts'
+import { assignable } from './commands.ts'
+import type { Command } from './commands.ts'
+import { ageOf, daysPerYear, isAdult, ticksPerDay, traditionEffects, traditions } from './society.ts'
 import type { Tradition } from './society.ts'
 import { portLabel } from './sailing.ts'
 import { buildingName, capacity, improvement, personName, phase, professions, resourceNames, toolLabel, traitEffects, traits } from './industry.ts'
 import type { Building, Profession, Trait } from './industry.ts'
-import { reach, size, stateName, villageName } from './world.ts'
+import { size, stateName, villageName } from './world.ts'
 import type { Settler, Village, World } from './world.ts'
 
 export function date(tick: number) {
@@ -11,9 +13,6 @@ export function date(tick: number) {
   return `Год ${Math.floor(days / daysPerYear)} · День ${days % daysPerYear}`
 }
 
-export function assignable(building: Building) {
-  return building.work > 0 || ['farm', 'mine', 'workshop', 'forge'].includes(building.kind)
-}
 
 type Selection =
   | { kind: 'person'; id: number }
@@ -28,7 +27,7 @@ function action(text: string, key: string, value: string) {
   return button
 }
 
-export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dirty: () => void) {
+export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dispatch: (command: Command) => string | undefined) {
   let world: World | undefined
   let selection: Selection | undefined
   let signature = ''
@@ -54,18 +53,9 @@ export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dirty: 
     const person = world?.people.find(p => p.id === editing)
     if (!world || !person) { editor.close(); return }
     const at = workplace.value === '' ? null : Number(workplace.value)
-    if (at !== null && (!world.houses.some(b => b.at === at && b.village === person.village && assignable(b)) ||
-        !reach(world, person.at, 34, point => point === at))) {
-      effects.textContent = 'Рабочее место недоступно. Выбери другое или оставь автовыбор.'
-      return
-    }
-    person.profession = profession.value as Profession
-    person.trait = trait.value as Trait
-    person.health = Math.max(1, Math.min(100, Number(health.value)))
-    person.assigned = at
-    person.route = []
-    person.work = null
-    dirty()
+    const error = dispatch({ type: 'attributes', id: person.id, profession: profession.value as Profession,
+      trait: trait.value as Trait, health: Number(health.value), workplace: at })
+    if (error) { effects.textContent = error; return }
     editor.close()
   })
 
@@ -82,15 +72,16 @@ export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dirty: 
       const current = selection.id
       const village = world.villages.find(v => v.id === current)
       if (village && (!village.culture || village.culture.knowledge === 0 ||
-          window.confirm('Сменить традицию? Накопленные знания этой традиции будут сброшены.')) &&
-          chooseTradition(world, village, button.dataset.tradition as Tradition)) dirty()
+          window.confirm('Сменить традицию? Накопленные знания этой традиции будут сброшены.'))) {
+        dispatch({ type: 'tradition', village: village.id, tradition: button.dataset.tradition as Tradition })
+      }
     }
     if (button.dataset.inspectPerson) select({ kind: 'person', id: Number(button.dataset.inspectPerson) })
     if (button.dataset.inspectBuilding) select({ kind: 'building', at: Number(button.dataset.inspectBuilding) })
     if (button.dataset.inspectVillage) select({ kind: 'village', id: Number(button.dataset.inspectVillage) })
     if (button.dataset.inspectPriority) {
       const building = world.houses.find(b => b.at === Number(button.dataset.inspectPriority))
-      if (building?.work) { building.priority = !building.priority; dirty() }
+      if (building?.work) dispatch({ type: 'buildingPriority', at: building.at })
     }
     if (button.dataset.inspectEdit) {
       const p = world.people.find(item => item.id === Number(button.dataset.inspectEdit))

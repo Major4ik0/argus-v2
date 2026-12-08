@@ -1,18 +1,21 @@
+import { identify } from './entities.ts'
+import { spatialGrid } from './spatial.ts'
+import { record } from './events.ts'
 import { invalidateWater } from './sailing.ts'
 import { isAdult } from './society.ts'
-import { cells, land, neighbors, reconcile, record, shade, size, villageName, weather } from './world.ts'
-import type { World } from './world.ts'
+import { cells, land, neighbors,  shade, size, villageName, weather } from './worldPrimitives.ts'
+import type { Animal, Power, Species, World } from './model.ts'
 
-export const fauna = { grazer: 'Косуля', fox: 'Лиса' }
-export type Species = keyof typeof fauna
-type Animal = { at: number; kind: Species; energy: number }
+import { diseases, laws } from './registries.ts'
+import { reconcile } from './reconcile.ts'
+import { animalLimit } from './model.ts'
+export { fauna, powers } from './registries.ts'
+export type { Power, Species } from './model.ts'
 export const ecologyDefaults = () => ({
   animals: [] as Animal[],
   fever: {} as Record<number, number>,
-  laws: { regrowth: true, weather: true },
+  laws: { regrowth: laws.regrowth.default, weather: laws.weather.default },
 })
-export const powers = { fever: 'Лихорадка', heal: 'Исцеление', quake: 'Землетрясение', grove: 'Роща' }
-export type Power = keyof typeof powers
 
 export function season(tick: number) {
   return ['Весна', 'Лето', 'Осень', 'Зима'][Math.floor(tick / 180) % 4]
@@ -37,15 +40,9 @@ export function populateFauna(world: World) {
 }
 
 export function addAnimal(world: World, at: number, kind: Species) {
-  if (!land(world, at) || world.animals.length >= 128 || world.animals.some(animal => animal.at === at)) return false
-  world.animals.push({ at, kind, energy: 16 })
+  if (!land(world, at) || world.animals.length >= animalLimit || world.animals.some(animal => animal.at === at)) return false
+  world.animals.push(identify(world, { at, kind, energy: 16 }))
   return true
-}
-
-export function cleanEcology(world: World) {
-  world.animals = world.animals.filter(a => land(world, a.at))
-  const ids = new Set(world.people.map(p => p.id))
-  for (const id of Object.keys(world.fever)) if (!ids.has(Number(id))) delete world.fever[Number(id)]
 }
 
 export function cast(world: World, power: Power, at: number, radius: number, changed: (at: number) => void) {
@@ -55,9 +52,9 @@ export function cast(world: World, power: Power, at: number, radius: number, cha
     let count = 0
     for (const p of people) {
       if (power === 'heal') { p.health = 100; delete world.fever[p.id]; count++ }
-      else if (!world.fever[p.id]) { world.fever[p.id] = 96; count++ }
+      else if (!world.fever[p.id]) { world.fever[p.id] = diseases.fever.duration; count++ }
     }
-    if (count) record(world, power === 'heal' ? `Исцелено жителей: ${count}.` : `Лихорадка охватила жителей: ${count}.`)
+    if (count) record(world, power === 'heal' ? `Исцелено жителей: ${count}.` : `Лихорадка охватила жителей: ${count}.`, 'disease', 'ecology', [], at, { action: power, count })
     return count > 0
   }
   let count = 0
@@ -86,7 +83,7 @@ export function cast(world: World, power: Power, at: number, radius: number, cha
     world.houses = world.houses.filter(b => !destroyed.has(b.at))
     invalidateWater(world)
     reconcile(world)
-    record(world, `Землетрясение изменило рельеф. Разрушено построек: ${destroyed.size}.`)
+    record(world, `Землетрясение изменило рельеф. Разрушено построек: ${destroyed.size}.`, 'disaster', 'ecology', [], at, { kind: power, destroyed: destroyed.size })
   }
   return count > 0 || destroyed.size > 0
 }
@@ -94,6 +91,8 @@ export function cast(world: World, power: Power, at: number, radius: number, cha
 export function stepEcology(world: World, changed: (at: number) => void) {
   if (world.tick % 8 !== 0) return
   const phase = season(world.tick)
+  const towns = spatialGrid(world.villages, v => v.center)
+  const villages = new Map(world.villages.map(v => [v.id, v]))
   const occupied = new Set(world.houses.map(b => b.at))
   const fires = new Set(world.fire)
   if (world.laws.regrowth && phase !== 'Зима') {
@@ -101,7 +100,7 @@ export function stepEcology(world: World, changed: (at: number) => void) {
       const at = Math.floor(shade(i, world.tick, world.seed + 19) * cells)
       if (world.terrain[at] !== 3 || occupied.has(at) || fires.has(at) ||
           !neighbors(at).some(tile => world.terrain[tile] === 4) ||
-          world.villages.some(v => within(v.center, at, 5))) continue
+          towns.within(at, 5).length) continue
       world.terrain[at] = 4
       changed(at)
     }
@@ -111,17 +110,18 @@ export function stepEcology(world: World, changed: (at: number) => void) {
     const town = world.villages[Math.floor(shade(13, world.tick, world.seed) * world.villages.length)]
     if (town) {
       weather(world, town.center % size, Math.floor(town.center / size), 12, summer)
-      record(world, `${summer ? 'Сухая гроза' : 'Дождь'} около ${villageName(town.id).toLowerCase()}.`)
+      record(world, `${summer ? 'Сухая гроза' : 'Дождь'} около ${villageName(town.id).toLowerCase()}.`, 'weather', 'ecology', [{ kind: 'village', id: town.id }], town.center, { summer })
     }
   }
 
+  const wildlife = spatialGrid(world.animals, a => a.at)
   const removed = new Set<Animal>()
   const newborn: Animal[] = []
   for (const animal of world.animals) {
     if (removed.has(animal) || !land(world, animal.at) || fires.has(animal.at)) { removed.add(animal); continue }
     const roll = shade(animal.at, world.tick, world.seed)
     const paths = neighbors(animal.at).filter(at => land(world, at) && !fires.has(at))
-    const prey = animal.kind === 'fox' && world.animals.find(other =>
+    const prey = animal.kind === 'fox' && wildlife.within(animal.at, 2).find(other =>
       other.kind === 'grazer' && !removed.has(other) && within(animal.at, other.at, 1))
     if (prey) { removed.add(prey); animal.energy = Math.min(20, animal.energy + 7) }
     else if (animal.kind === 'grazer' && world.terrain[animal.at] === 3) {
@@ -129,18 +129,19 @@ export function stepEcology(world: World, changed: (at: number) => void) {
     } else if (world.tick % 24 === 0) animal.energy--
     if (animal.energy === 0) { removed.add(animal); continue }
     if (paths.length) animal.at = paths[Math.floor(roll * paths.length)]
-    if (phase === 'Весна' && animal.energy >= 18 && roll < .08 && world.animals.length + newborn.length < 128 &&
+    if (phase === 'Весна' && animal.energy >= 18 && roll < .08 && world.animals.length + newborn.length < animalLimit &&
         !world.animals.some(other => other !== animal && other.at === animal.at)) {
       animal.energy -= 6
-      newborn.push({ ...animal, energy: 12 })
+      newborn.push(identify(world, { ...animal, objectId: undefined, energy: 12 }))
     }
   }
 
-  for (const person of world.people) {
+  const hunt = world.tick % 16 === 0 ? spatialGrid(world.animals, a => a.at) : undefined
+  for (const person of hunt ? world.people : []) {
     if (person.job !== 'food' || world.tick % 16 !== 0 || !isAdult(world, person)) continue
-    const village = world.villages.find(v => v.id === person.village)
+    const village = villages.get(person.village)
     if (!village || village.food >= 24) continue
-    const prey = world.animals.find(a => a.kind === 'grazer' && !removed.has(a) && within(person.at, a.at, 1))
+    const prey = hunt?.within(person.at, 1).find(a => a.kind === 'grazer' && !removed.has(a))
     if (prey) { removed.add(prey); village.food += 5 }
   }
   world.animals = world.animals.filter(a => !removed.has(a)).concat(newborn)
@@ -151,14 +152,15 @@ export function stepEcology(world: World, changed: (at: number) => void) {
     if (!world.fever[p.id]) delete world.fever[p.id]
   }
   const sources = world.people.filter(p => world.fever[p.id] > 0)
+  const contacts = sources.length && world.tick % 24 === 0 ? spatialGrid(world.people, p => p.at) : undefined
   for (const p of sources) {
     const remaining = world.fever[p.id] - 8
-    if (remaining <= 0) { world.fever[p.id] = -96; continue }
+    if (remaining <= 0) { world.fever[p.id] = -diseases.fever.recovery; continue }
     world.fever[p.id] = remaining
-    p.health = Math.max(1, p.health - 4)
+    p.health = Math.max(1, p.health - diseases.fever.healthLoss)
     if (world.tick % 24 !== 0) continue
-    const contact = world.people.find(other => !world.fever[other.id] && within(other.at, p.at, 2) &&
+    const contact = contacts?.within(p.at, 2).find(other => other.id !== p.id && !world.fever[other.id] &&
       shade(p.id, other.id + world.tick, world.seed) < .35)
-    if (contact) world.fever[contact.id] = 96
+    if (contact) world.fever[contact.id] = diseases.fever.duration
   }
 }

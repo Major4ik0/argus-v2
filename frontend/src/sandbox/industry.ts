@@ -1,25 +1,14 @@
+import { identify } from './entities.ts'
+import { indexDeposits } from './spatial.ts'
+import { record } from './events.ts'
 import { cultureDefaults, hasExpertise, teach } from './society.ts'
-import { land, neighbors, reach, record, separation, shade, size } from './world.ts'
-import type { Job, Settler, Village, World } from './world.ts'
+import { land, neighbors, reach, separation, shade, size } from './worldPrimitives.ts'
+import type { Building, BuildingKind, Deposit, Job, Profession, Settler, Tool, Trait, Village, World } from './model.ts'
 
-export const buildingNames = { house: 'Жильё', farm: 'Ферма', store: 'Склад', workshop: 'Мастерская', mine: 'Шахта', forge: 'Кузница', port: 'Порт' }
+export { buildingNames, professions, traits, traitEffects, toolNames, resourceNames } from './registries.ts'
+export type { Building, BuildingKind, Deposit, Profession, Skills, Tool, Trait } from './model.ts'
+import { buildingDefinitions, buildingNames, resourceNames, resources, toolNames } from './registries.ts'
 export const houseNames = ['Хижина', 'Деревянный дом', 'Каменный дом']
-export const professions = {
-  auto: 'Автовыбор', wood: 'Лесоруб', food: 'Собиратель', build: 'Строитель',
-  scout: 'Разведчик', stone: 'Каменотёс', mine: 'Шахтёр', craft: 'Ремесленник', farm: 'Земледелец',
-}
-export const traits = { none: 'Без черты', prospector: 'Рудознатец', artisan: 'Умелые руки' }
-export const traitEffects = { none: 'Обычные способности', prospector: 'Радиус разведки увеличен с 32 до 46 клеток', artisan: '+25 пунктов к шансу качественного изделия' }
-export const toolNames = { pick: 'кирка', axe: 'топор', hoe: 'мотыга' }
-export const resourceNames = { stone: 'камень', ore: 'железная руда', gem: 'самоцветы' }
-type Resource = keyof typeof resourceNames
-export type BuildingKind = keyof typeof buildingNames
-export type Profession = keyof typeof professions
-export type Trait = keyof typeof traits
-export type Tool = { kind: keyof typeof toolNames; material: 'stone' | 'iron'; quality: 'normal' | 'rare'; durability: number }
-export type Building = { at: number; village: number; kind: BuildingKind; level: number; work: number; priority: boolean; deposit: number | null }
-export type Deposit = { at: number; kind: Resource; remaining: number; revealed: boolean }
-export type Skills = { wood: number; food: number; build: number; scout: number; stone: number; mine: number; craft: number; farm: number }
 
 export const settlerDefaults = (born: number) => ({
   born, health: 100, profession: 'auto' as Profession, trait: 'none' as Trait,
@@ -40,7 +29,7 @@ export function seedDeposits(terrain: Uint8Array, seed: number) {
       if (terrain[at] < 3) continue
       const roll = shade(x, y, seed + 32)
       const kind = roll > .96 ? 'gem' : roll > .51 ? 'ore' : 'stone'
-      deposits.push({ at, kind, remaining: kind === 'gem' ? 16 : 52, revealed: false })
+      deposits.push({ at, kind, remaining: resources[kind].deposit, revealed: false })
     }
   }
   return deposits
@@ -96,7 +85,7 @@ export function planBuildings(world: World, village: Village, population: number
     village.wood -= wood
     village.stone -= stone
     village.ore -= ore
-    world.houses.push(newBuilding(site.at, village.id, kind, kind === 'house' ? 5 : 8, deposit?.at))
+    world.houses.push(identify(world, newBuilding(site.at, village.id, kind, buildingDefinitions[kind].work, deposit?.at)))
     occupied.add(site.at)
     return true
   }
@@ -107,7 +96,7 @@ export function planBuildings(world: World, village: Village, population: number
   if (village.stonePick && has('workshop') && !has('forge') && place('forge', 10, 8, 4)) return
   const activeMines = local.filter(b => b.kind === 'mine' && world.deposits.some(d => d.at === b.deposit && d.remaining))
   if (village.stonePick && has('workshop') && activeMines.length < 3) {
-    const candidates = world.deposits.filter(d => world.terrain[d.at] >= 2 && d.revealed && d.kind !== 'stone' && d.remaining > 0 &&
+    const candidates = indexDeposits(world).within(village.center, 30).filter(d => world.terrain[d.at] >= 2 && d.revealed && d.kind !== 'stone' && d.remaining > 0 &&
       separation(d.at, village.center) <= 30 && !world.houses.some(b => b.deposit === d.at))
     const needsIron = !activeMines.some(b => world.deposits.some(d => d.at === b.deposit && d.kind === 'ore'))
     const deposit = candidates.find(d => d.kind === (needsIron ? 'ore' : 'gem'))
@@ -174,12 +163,12 @@ export function chooseIndustry(world: World, p: Settler, v: Village, local: Buil
     else if (farm && allow('farm') && v.food < 24 && group === 0) targets = direct(farm, 'farm')
     else if (allow('scout') && (p.trait === 'prospector' || profession === 'scout' || group === 0 || !hasForestWork)) {
       const radius = p.trait === 'prospector' ? 46 : 32
-      targets = world.deposits.filter(d => world.terrain[d.at] >= 2 && !d.revealed && separation(v.center, d.at) <= radius)
+      targets = indexDeposits(world).within(v.center, radius).filter(d => world.terrain[d.at] >= 2 && !d.revealed)
         .flatMap(d => [d.at, ...neighbors(d.at)].filter(at => land(world, at)).map(at => ({ at, job: 'scout' as const })))
     }
     if (!targets?.length && allow('stone') && v.stone < 28 &&
         (v.wood >= 7 || !hasForestWork || profession === 'stone') && (group === 3 || !hasForestWork || profession === 'stone')) {
-      targets = world.deposits.filter(d => world.terrain[d.at] >= 2 && d.kind === 'stone' && d.remaining && separation(v.center, d.at) <= 32)
+      targets = indexDeposits(world).within(v.center, 32).filter(d => world.terrain[d.at] >= 2 && d.kind === 'stone' && d.remaining)
         .flatMap(d => [d.at, ...neighbors(d.at)].filter(at => land(world, at)).map(at => ({ at, job: 'stone' as const })))
       if (!targets.length) {
         const rock = reach(world, p.at, 32, at => neighbors(at).some(tile => world.terrain[tile] === 5))
@@ -205,7 +194,7 @@ export function performIndustry(world: World, p: Settler, v: Village, local: Bui
     if (b.work === 0) {
       b.level++
       b.priority = false
-      record(world, `${buildingName(b)}: работы завершены (${personName(p)}).`)
+      record(world, `${buildingName(b)}: работы завершены (${personName(p)}).`, 'construction', 'industry', [{ kind: 'person', id: p.id }, { kind: 'village', id: v.id }], at, { building: b.kind, level: b.level })
     }
   } else if (job === 'scout') {
     const deposit = world.deposits.find(d => world.terrain[d.at] >= 2 && !d.revealed && nearby.includes(d.at))
@@ -214,8 +203,8 @@ export function performIndustry(world: World, p: Settler, v: Village, local: Bui
     if (deposit.kind === 'gem' || shade(deposit.at, p.id, world.seed) > .84) {
       if (v.tools.length < 24) v.tools.push({ kind: 'pick', material: 'stone', quality: 'rare', durability: 54 })
       else v.gem = Math.min(120, v.gem + 1)
-      record(world, `${personName(p)} нашёл редкую вещь у залежи (${resourceNames[deposit.kind]}).`)
-    } else record(world, `${personName(p)} разведал залежь: ${resourceNames[deposit.kind]}.`)
+      record(world, `${personName(p)} нашёл редкую вещь у залежи (${resourceNames[deposit.kind]}).`, 'discovery', 'industry', [{ kind: 'person', id: p.id }], deposit.at, { resource: deposit.kind, rare: true })
+    } else record(world, `${personName(p)} разведал залежь: ${resourceNames[deposit.kind]}.`, 'discovery', 'industry', [{ kind: 'person', id: p.id }], deposit.at, { resource: deposit.kind })
   } else if (job === 'stone' || (job === 'mine' && b?.kind === 'mine' && b.level)) {
     const deposit = world.deposits.find(d => world.terrain[d.at] >= 2 && d.remaining && (job === 'stone' ? d.kind === 'stone' && nearby.includes(d.at) : d.at === b?.deposit))
     const rock = nearby.some(tile => world.terrain[tile] === 5)
@@ -243,7 +232,7 @@ export function performIndustry(world: World, p: Settler, v: Village, local: Bui
     if (kind === 'pick' && !iron) v.stonePick = true
     const rare = shade(p.id, v.crafted, world.seed) < .04 + (hasExpertise(v, 'craft') ? .10 : 0) + Math.min(.25, p.skills.craft / 300) + (p.trait === 'artisan' ? .25 : 0)
     v.tools.push({ kind, material: iron ? 'iron' : 'stone', quality: rare ? 'rare' : 'normal', durability: (iron ? 48 : 24) + (rare ? 30 : 0) })
-    if (rare || iron || v.crafted === 1) record(world, `${personName(p)} изготовил инструмент: ${iron ? 'железо' : 'камень'}, ${toolNames[kind]}${rare ? ' · редкость' : ''}.`)
+    if (rare || iron || v.crafted === 1) record(world, `${personName(p)} изготовил инструмент: ${iron ? 'железо' : 'камень'}, ${toolNames[kind]}${rare ? ' · редкость' : ''}.`, 'craft', 'industry', [{ kind: 'person', id: p.id }], at, { tool: kind, material, rare })
   } else return
   p.skills[job] = Math.min(100, p.skills[job] + 1)
 }
