@@ -15,7 +15,7 @@ export class SpatialGrid<T> {
     this.buckets.set(key, list)
   }
 
-  private visit(at: number, radius: number, use: (entry: { item: T; at: number; order: number }, squared: number) => void) {
+  private visit(at: number, radius: number, accept: (entry: { item: T; at: number; order: number }, squared: number) => void) {
     const cx = at % size, cy = at / size | 0
     const left = Math.max(0, Math.floor((cx - radius) / bucketSize))
     const right = Math.min(row - 1, Math.floor((cx + radius) / bucketSize))
@@ -29,7 +29,7 @@ export class SpatialGrid<T> {
         for (const entry of bucket) {
           const dx = entry.at % size - cx, dy = (entry.at / size | 0) - cy
           const squared = dx * dx + dy * dy
-          if (squared <= r2) use(entry, squared)
+          if (squared <= r2) accept(entry, squared)
         }
       }
     }
