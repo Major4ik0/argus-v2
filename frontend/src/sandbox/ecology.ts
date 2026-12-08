@@ -1,3 +1,4 @@
+import { invalidateWater } from './sailing.ts'
 import { isAdult } from './society.ts'
 import { cells, land, neighbors, reconcile, record, shade, size, villageName, weather } from './world.ts'
 import type { World } from './world.ts'
@@ -83,6 +84,7 @@ export function cast(world: World, power: Power, at: number, radius: number, cha
   }
   if (power === 'quake' && (count || destroyed.size)) {
     world.houses = world.houses.filter(b => !destroyed.has(b.at))
+    invalidateWater(world)
     reconcile(world)
     record(world, `Землетрясение изменило рельеф. Разрушено построек: ${destroyed.size}.`)
   }

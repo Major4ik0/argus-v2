@@ -1,13 +1,13 @@
+import { cells, manhattan, neighbors, searchGrid, size } from './navigation.ts'
+export { cells, neighbors, size } from './navigation.ts'
 import { agePopulation, evolveCulture, familyDefaults, findParents, inheritTrait, inheritedCulture, isAdult } from './society.ts'
 import { cleanDiplomacy, diplomacyDefaults, stepDiplomacy } from './diplomacy.ts'
-import { rerouteSailing, stepSailing } from './sailing.ts'
-import type { Vessel } from './sailing.ts'
+import { invalidateWater, rerouteSailing, stepSailing } from './sailing.ts'
+import type { Vessel, VoyageLog } from './sailing.ts'
 import { cleanEcology, ecologyDefaults, populateFauna, stepEcology } from './ecology.ts'
 import { capacity, chooseIndustry, cleanIndustry, performIndustry, planBuildings, seedDeposits, settlerDefaults, updateHealth, villageDefaults, workBonus } from './industry.ts'
 import type { Building, Deposit } from './industry.ts'
 
-export const size = 512
-export const cells = size * size
 export const populationLimit = 96
 export const terrainNames = ['Океан', 'Мелководье', 'Песок', 'Трава', 'Лес', 'Камень']
 export type Job = 'wood' | 'food' | 'build' | 'scout' | 'stone' | 'mine' | 'craft' | 'farm'
@@ -19,7 +19,7 @@ export const stateName = (id: number) => `Союз №${id}`
 export type Village = { state: number; id: number; center: number; wood: number; food: number } & ReturnType<typeof villageDefaults>
 export type World = {
   kind: MapKind; fire: number[]; events: string[]; seed: number; tick: number; nextId: number; terrain: Uint8Array
-  villages: Village[]; people: Settler[]; houses: Building[]; deposits: Deposit[]; ships: Vessel[]
+  villages: Village[]; people: Settler[]; houses: Building[]; deposits: Deposit[]; ships: Vessel[]; voyages: VoyageLog[]
 } & ReturnType<typeof ecologyDefaults> & ReturnType<typeof diplomacyDefaults>
 
 export function shade(x: number, y: number, seed: number) {
@@ -70,7 +70,7 @@ export function makeWorld(seed = Math.floor(Math.random() * 1_000_000), kind: Ma
   }
 
   const world: World = { kind, fire: [], events: [], seed, tick: 0, nextId: 1, terrain, villages: [], people: [],
-    houses: [], ships: [], deposits: seedDeposits(terrain, seed), ...ecologyDefaults(), ...diplomacyDefaults() }
+    houses: [], ships: [], voyages: [], deposits: seedDeposits(terrain, seed), ...ecologyDefaults(), ...diplomacyDefaults() }
   populateFauna(world)
   return world
 }
@@ -79,15 +79,6 @@ export function land(world: World, at: number) {
   return world.terrain[at] >= 2 && world.terrain[at] < 5
 }
 
-export function neighbors(at: number) {
-  const x = at % size
-  const points = []
-  if (x > 0) points.push(at - 1)
-  if (x < size - 1) points.push(at + 1)
-  if (at >= size) points.push(at - size)
-  if (at < cells - size) points.push(at + size)
-  return points
-}
 
 function addPerson(world: World, village: Village, at: number, parents?: readonly [Settler, Settler]) {
   const family = familyDefaults(!parents)
@@ -126,43 +117,24 @@ export function settle(world: World, at: number, amount = 4) {
   return founded
 }
 
-const visited = new Uint32Array(cells)
-const parent = new Int32Array(cells)
-const queue = new Int32Array(4096)
-const distance = new Uint8Array(queue.length)
-let search = 0
+export function searchLand(world: World, from: number, radius: number, match: (at: number) => boolean,
+  budget = 1 + 2 * radius * (radius + 1), destination?: number) {
+  return searchGrid({ starts: [from], passable: at => land(world, at), radius, goal: match, budget,
+    lowerBound: destination === undefined ? undefined : at => manhattan(at, destination) })
+}
 
 export function reach(world: World, from: number, radius: number, match: (at: number) => boolean) {
-  search = (search + 1) >>> 0
-  if (search === 0) { visited.fill(0); search = 1 }
-  visited[from] = search
-  queue[0] = from
-  distance[0] = 0
-  let tail = 1
-  for (let head = 0; head < tail; head++) {
-    const at = queue[head]
-    if (match(at)) {
-      const route: number[] = []
-      for (let step = at; step !== from; step = parent[step]) route.push(step)
-      return { at, route }
-    }
-    if (distance[head] >= radius) continue
-    for (const next of neighbors(at)) {
-      if (visited[next] === search || !land(world, next) || tail === queue.length) continue
-      visited[next] = search
-      parent[next] = at
-      queue[tail] = next
-      distance[tail++] = distance[head] + 1
-    }
-  }
+  const result = searchLand(world, from, radius, match)
+  return result.status === 'found' ? result : undefined
 }
 
 export function reconcile(world: World) {
+  const embarked = new Set(world.ships.flatMap(s => s.passengers))
   const occupied = new Set(world.people.filter(p => land(world, p.at)).map(p => p.at))
   world.people = world.people.filter(person => {
     if (land(world, person.at)) return true
     const bank = neighbors(person.at).find(at => land(world, at) && !occupied.has(at))
-    if (bank === undefined) return false
+    if (bank === undefined) return embarked.has(person.id)
     person.at = bank
     person.route = []
     person.work = null
@@ -179,13 +151,14 @@ export function reconcile(world: World) {
   cleanDiplomacy(world)
   for (const village of world.villages) {
     if (!land(world, village.center)) {
-      village.center = world.people.find(p => p.village === village.id)?.at ??
-        world.houses.find(h => h.village === village.id)!.at
+      village.center = world.people.find(p => p.village === village.id && land(world, p.at))?.at ??
+        world.houses.find(h => h.village === village.id)?.at ?? village.center
     }
   }
 }
 
 export function paint(world: World, x: number, y: number, radius: number, tile: number, changed: (at: number) => void) {
+  let topologyChanged = false
   for (let dy = -radius; dy <= radius; dy++) {
     for (let dx = -radius; dx <= radius; dx++) {
       if (dx * dx + dy * dy > radius * radius) continue
@@ -193,10 +166,13 @@ export function paint(world: World, x: number, y: number, radius: number, tile: 
       if (cx < 0 || cx >= size || cy < 0 || cy >= size) continue
       const at = cy * size + cx
       if (world.terrain[at] === tile) continue
+      topologyChanged ||= tile < 2 || tile === 5 || world.terrain[at] < 2 || world.terrain[at] === 5
       world.terrain[at] = tile
       changed(at)
     }
   }
+  if (!topologyChanged) return
+  invalidateWater(world)
   if (tile < 2 || tile === 5) reconcile(world)
   else if (world.ships.length) rerouteSailing(world)
 }
@@ -239,7 +215,12 @@ export function stepWorld(world: World, changed: (at: number) => void) {
     if (world.fever[p.id] > 0 && (world.tick + p.id) % 8 >= 4) continue
     const next = p.route.pop()
     if (next !== undefined && !land(world, next)) {
-      p.route = []
+      if (searchesLeft <= 0) { p.route.push(next); continue }
+      searchesLeft--
+      const destination = p.route[0] ?? next
+      const replacement = searchLand(world, p.at, 55, at => at === destination, undefined, destination)
+      p.route = replacement.status === 'found' ? replacement.route : []
+      if (replacement.status === 'found') continue
       p.work = null
     } else if (next !== undefined) {
       p.at = next

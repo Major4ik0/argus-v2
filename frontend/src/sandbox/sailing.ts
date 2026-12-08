@@ -1,3 +1,4 @@
+import { manhattan, searchGrid } from './navigation.ts'
 import { hasExpertise, inheritedCulture, isAdult, shareKnowledge, teach } from './society.ts'
 import { atWar } from './diplomacy.ts'
 import { cells, land, neighbors, reach, record, separation, villageName } from './world.ts'
@@ -6,13 +7,24 @@ import { villageDefaults } from './industry.ts'
 import type { Building } from './industry.ts'
 
 export const missionNames = { fish: 'Рыболовное судно', trade: 'Торговый баркас', colony: 'Судно переселенцев' }
+export const voyageStates = ['PLANNED', 'DEPARTED', 'IN_TRANSIT', 'RETURNING', 'COMPLETED', 'CANCELLED', 'LOST'] as const
+export type VoyageState = typeof voyageStates[number]
+export type VoyageLog = { tick: number; home: number; destination: number; origin: number; kind: Vessel['kind']; status: 'COMPLETED' | 'CANCELLED' | 'LOST'; reason: string }
 export type Vessel = {
   kind: keyof typeof missionNames
   home: number
   destination: number
   at: number
   route: number[]
-  returning: boolean
+  origin: number
+  status: VoyageState
+  food: number
+  wood: number
+  travelled: number
+  replan: boolean
+  retries: number
+  retryAt: number
+  reason: string
   passengers: number[]
 }
 
@@ -24,57 +36,68 @@ export function berth(world: World, dock: Building) {
   return neighbors(dock.at).filter(at => channel(world, at))
 }
 
-const queue = new Int32Array(24_000)
-const depth = new Uint16Array(queue.length)
-let parent: Int32Array
-let reached: Uint32Array
-let search = 0
+export function searchWater(world: World, starts: readonly number[], goal: (at: number, distance: number) => boolean,
+  radius = routeLimit, budget = 32_768, ends?: readonly number[]) {
+  // For a known endpoint, prune branches that cannot finish within the step radius.
+  const lowerBound = ends?.length ? (at: number) => {
+    let best = Infinity
+    for (const end of ends) best = Math.min(best, manhattan(at, end))
+    return best
+  } : undefined
+  return searchGrid({ starts, passable: at => channel(world, at), goal, radius, budget, lowerBound })
+}
 
-function waterRoute(world: World, start: number[], goal: (at: number, distance: number) => boolean) {
-  parent ??= new Int32Array(cells)
-  reached ??= new Uint32Array(cells)
-  search = (search + 1) >>> 0
-  if (!search) { reached.fill(0); search = 1 }
-  let tail = 0
-  for (const at of start) {
-    reached[at] = search
-    parent[at] = -1
-    queue[tail] = at
-    depth[tail++] = 0
-  }
-  for (let head = 0; head < tail; head++) {
-    const at = queue[head]
-    if (goal(at, depth[head])) {
-      const route: number[] = []
-      let step = at
-      for (; parent[step] >= 0; step = parent[step]) route.push(step)
-      return { from: step, route }
-    }
-    if (depth[head] >= routeLimit) continue
-    for (const next of neighbors(at)) {
-      if (tail === queue.length || reached[next] === search || !channel(world, next)) continue
-      reached[next] = search
-      parent[next] = at
-      queue[tail] = next
-      depth[tail++] = depth[head] + 1
-    }
-  }
+function planned(home: number, dock: Building, kind: Vessel['kind'], destination: number,
+  trip: Extract<ReturnType<typeof searchWater>, { status: 'found' }>, passengers: number[] = []): Vessel {
+  return { kind, home, origin: dock.at, destination, status: 'PLANNED', at: trip.from, route: trip.route,
+    passengers, food: kind === 'colony' ? 16 : 0, wood: kind === 'colony' ? 8 : 0, travelled: 0,
+    replan: false, retries: 0, retryAt: 0, reason: '' }
+}
+
+type IslandSurvey = {
+  labels: Uint32Array
+  queue: Int32Array
+  label: number
+  head: number
+  tail: number
+  stale: boolean
+}
+const islandSurveys = new WeakMap<World, IslandSurvey>()
+
+export function invalidateWater(world: World) {
+  const survey = islandSurveys.get(world)
+  if (survey) survey.stale = true
 }
 
 function homeIsland(world: World, home: number) {
-  const visited = new Uint8Array(cells)
-  const island = new Int32Array(cells)
-  let tail = 1
-  island[0] = home
-  visited[home] = 1
-  for (let head = 0; head < tail; head++) {
-    for (const next of neighbors(island[head])) {
-      if (visited[next] || !land(world, next)) continue
-      visited[next] = 1
-      island[tail++] = next
+  let survey = islandSurveys.get(world)
+  if (!survey) {
+    survey = { labels: new Uint32Array(cells), queue: new Int32Array(cells), label: 0, head: 0, tail: 0, stale: false }
+    islandSurveys.set(world, survey)
+  }
+  if (survey.stale) {
+    survey.labels.fill(0)
+    survey.label = survey.head = survey.tail = 0
+    survey.stale = false
+  }
+  if (survey.head === survey.tail && !survey.labels[home]) {
+    survey.labels[home] = ++survey.label
+    survey.queue[0] = home
+    survey.head = 0
+    survey.tail = 1
+  }
+  const until = Math.min(cells, survey.head + 4096)
+  while (survey.head < survey.tail && survey.head < until) {
+    for (const next of neighbors(survey.queue[survey.head++])) {
+      if (survey.labels[next] || !land(world, next)) continue
+      survey.labels[next] = survey.label
+      survey.queue[survey.tail++] = next
     }
   }
-  return visited
+  const label = survey.labels[home]
+  if (!label || (label === survey.label && survey.head < survey.tail)) return
+  const labels = survey.labels
+  return (at: number) => labels[at] === label
 }
 
 function launch(world: World, home: Village, dock: Building) {
@@ -85,27 +108,25 @@ function launch(world: World, home: Village, dock: Building) {
       world.villages.length + world.ships.filter(s => s.kind === 'colony').length < 24) {
     const island = homeIsland(world, dock.at)
     let landing = -1
-    const trip = waterRoute(world, start, (at, distance) => {
+    const trip = island && searchWater(world, start, (at, distance) => {
       if (distance < 8) return false
-      landing = neighbors(at).find(shore => land(world, shore) && !island[shore] &&
+      landing = neighbors(at).find(shore => land(world, shore) && !island(shore) &&
         world.villages.every(v => separation(v.center, shore) > 25) &&
         world.ships.every(s => s.kind !== 'colony' || separation(s.destination, shore) > 25) &&
         neighbors(shore).some(tile => world.terrain[tile] === 3 || world.terrain[tile] === 4)) ?? -1
       return landing >= 0
     })
-    if (trip) {
+    if (trip && trip.status === 'found') {
       const passengers = residents.filter(p => p.assigned === null &&
         reach(world, p.at, 34, at => at === dock.at)).slice(0, 3)
       if (passengers.length >= 2) {
         home.food -= 16
         home.wood -= 8
         for (const p of passengers) {
-          p.at = dock.at
           p.route = []
           p.work = null
         }
-        world.ships.push({ kind: 'colony', home: home.id, destination: landing, at: trip.from,
-          route: trip.route, returning: false, passengers: passengers.map(p => p.id) })
+        world.ships.push(planned(home.id, dock, 'colony', landing, trip, passengers.map(p => p.id)))
         record(world, `Из ${villageName(home.id).toLowerCase()} вышло судно переселенцев.`)
         return
       }
@@ -121,44 +142,127 @@ function launch(world: World, home: Village, dock: Building) {
       if (!partner || atWar(world, home.state, partner.state) || partner.food >= home.food - 8 || (partner.wood < 5 && partner.ore < 3)) continue
       for (const water of berth(world, candidate)) destinations.set(water, candidate.at)
     }
-    const trip = destinations.size && waterRoute(world, start, at => destinations.has(at))
-    if (trip) {
+    const trip = destinations.size && searchWater(world, start, at => destinations.has(at))
+    if (trip && trip.status === 'found') {
       const destination = destinations.get(trip.route[0] ?? trip.from)!
-      world.ships.push({ kind: 'trade', home: home.id, destination, at: trip.from,
-        route: trip.route, returning: false, passengers: [] })
+      world.ships.push(planned(home.id, dock, 'trade', destination, trip))
       return
     }
   }
   if (home.food < 76) {
-    const trip = waterRoute(world, start, (at, distance) => distance >= 4 &&
+    const trip = searchWater(world, start, (at, distance) => distance >= 4 &&
       (world.terrain[at] === 0 || distance >= 8))
-    if (trip) world.ships.push({ kind: 'fish', home: home.id, destination: trip.route[0], at: trip.from,
-      route: trip.route, returning: false, passengers: [] })
+    if (trip.status === 'found') world.ships.push(planned(home.id, dock, 'fish', trip.at, trip))
   }
 }
 
 export function portLabel(world: World, dock: Building) {
   const ship = world.ships.find(s => s.home === dock.village)
-  return ` · ${ship ? `${missionNames[ship.kind]}, ${ship.returning ? 'возвращается' : 'в пути'}` :
+  return ` · ${ship ? `${missionNames[ship.kind]}, ${ship.status === 'RETURNING' ? 'возвращается' : ship.status === 'LOST' ? 'ожидает спасения' : 'в пути'}` :
     berth(world, dock).length ? 'маршрут выбирается автоматически' : 'выход к морю перекрыт'}`
 }
 
-function arrive(world: World, ship: Vessel, home: Village, dock: Building) {
-  if (ship.returning) {
+function finish(world: World, ship: Vessel, status: VoyageLog['status'], reason: string) {
+  ship.status = status
+  ship.reason = reason
+  world.voyages.unshift({ tick: world.tick, home: ship.home, origin: ship.origin, destination: ship.destination,
+    kind: ship.kind, status, reason })
+  world.voyages.length = Math.min(world.voyages.length, 20)
+  if (status !== 'COMPLETED') record(world, `${status === 'LOST' ? 'Судно потеряно' : 'Рейс отменён'}. ${reason}`)
+  return false
+}
+
+function crew(world: World, ship: Vessel) {
+  return world.people.filter(p => ship.passengers.includes(p.id))
+}
+
+function disembark(world: World, ship: Vessel, home: Village) {
+  const people = crew(world, ship)
+  if (!people.length) return true
+  const safe = land(world, home.center) ? home.center :
+    people.find(p => land(world, p.at))?.at ?? neighbors(ship.at).find(at => land(world, at)) ??
+    world.terrain.findIndex(type => type >= 2 && type < 5)
+  if (safe === -1) return false
+  if (!land(world, home.center)) home.center = safe
+  for (const p of people) {
+    p.at = safe
+    p.route = []
+    p.work = null
+  }
+  return true
+}
+
+function cancel(world: World, ship: Vessel, home: Village, lost: boolean, reason: string) {
+  if (!lost) {
+    home.food = Math.min(240, home.food + ship.food)
+    home.wood = Math.min(120, home.wood + ship.wood)
+  }
+  ship.food = 0
+  ship.wood = 0
+  if (disembark(world, ship, home)) return finish(world, ship, lost ? 'LOST' : 'CANCELLED', reason)
+  if (ship.status !== 'LOST') finish(world, ship, 'LOST', reason)
+  ship.route = []
+  ship.retryAt = world.tick + 32
+  return true
+}
+
+function endpoints(world: World, ship: Vessel, dock: Building) {
+  if (ship.status === 'RETURNING') return berth(world, dock)
+  if (ship.kind === 'fish') return [ship.destination].filter(at => channel(world, at))
+  if (ship.kind === 'colony') return land(world, ship.destination) ?
+    neighbors(ship.destination).filter(at => channel(world, at)) : []
+  const target = world.houses.find(b => b.at === ship.destination && b.kind === 'port' && b.level)
+  return target ? berth(world, target) : []
+}
+
+function planAgain(world: World, ship: Vessel, home: Village, dock: Building) {
+  const ends = endpoints(world, ship, dock)
+  const result = ends.length ? searchWater(world, [ship.at], at => ends.includes(at), routeLimit, 8192 * (ship.retries + 1), ends) : undefined
+  if (result?.status === 'found') {
+    ship.route = result.route
+    ship.replan = false
+    ship.retries = 0
+    return true
+  }
+  if (result?.status === 'budget_exhausted' && ship.retries < 2) {
+    ship.retries++
+    ship.retryAt = world.tick + 8
+    return true
+  }
+  const reason = result?.status === 'budget_exhausted' ? 'Исчерпан бюджет поиска морского пути.' : 'Нет доступного морского пути.'
+  if (ship.status !== 'RETURNING') {
+    ship.status = 'RETURNING'
+    ship.reason = reason
+    ship.replan = true
+    ship.retries = 0
+    return true
+  }
+  return cancel(world, ship, home, true, ship.reason || reason)
+}
+
+function arrive(world: World, ship: Vessel, home: Village) {
+  if (ship.status === 'RETURNING') {
+    if (ship.reason) return cancel(world, ship, home, false, ship.reason)
     if (ship.kind === 'fish') {
       home.food = Math.min(240, home.food + 14 + (hasExpertise(home, 'sea') ? 5 : 0))
       teach(world, home, 'sea', 3)
       record(world, `${villageName(home.id)} получило рыбу с промысла.`)
     }
-    return false
+    return finish(world, ship, 'COMPLETED', 'Судно вернулось в порт.')
   }
   if (ship.kind === 'colony') {
-    const passengers = world.people.filter(p => ship.passengers.includes(p.id))
+    const passengers = crew(world, ship)
     const landing = ship.destination
     if (!land(world, landing) || !neighbors(landing).includes(ship.at) || !passengers.length ||
-        world.villages.some(v => separation(v.center, landing) <= 25)) return false
+        world.villages.some(v => separation(v.center, landing) <= 25)) {
+      ship.status = 'RETURNING'
+      ship.reason = 'Место высадки недоступно.'
+      ship.replan = true
+      return true
+    }
     const id = world.nextId++
-    world.villages.push({ ...villageDefaults(), culture: inheritedCulture(home), id, state: home.state, center: landing, food: 16, wood: 8 })
+    world.villages.push({ ...villageDefaults(), culture: inheritedCulture(home), id, state: home.state,
+      center: landing, food: ship.food, wood: ship.wood })
     for (const p of passengers) {
       p.village = id
       p.at = landing
@@ -167,7 +271,7 @@ function arrive(world: World, ship: Vessel, home: Village, dock: Building) {
       p.assigned = null
     }
     record(world, `${villageName(id)} основано переселенцами на другом острове.`)
-    return false
+    return finish(world, ship, 'COMPLETED', 'Переселенцы высадились.')
   }
   if (ship.kind === 'trade') {
     const destination = world.houses.find(b => b.at === ship.destination && b.kind === 'port' && b.level)
@@ -187,35 +291,49 @@ function arrive(world: World, ship: Vessel, home: Village, dock: Building) {
       }
     }
   }
-  const ends = new Set(berth(world, dock))
-  const back = waterRoute(world, [ship.at], at => ends.has(at))
-  if (!back || !back.route.length) return false
-  ship.returning = true
-  ship.route = back.route
+  ship.status = 'RETURNING'
+  ship.replan = true
   return true
 }
 
 export function stepSailing(world: World) {
   if (world.tick % 2 !== 0) return
   const docks = world.houses.filter(b => b.kind === 'port' && b.level)
+  let plansLeft = 1
   let arrivalsLeft = 2
   world.ships = world.ships.filter(ship => {
     const home = world.villages.find(v => v.id === ship.home)
-    const dock = docks.find(b => b.village === ship.home)
+    if (!home) return finish(world, ship, 'LOST', 'Поселение больше не существует.')
+    const dock = docks.find(b => b.at === ship.origin && b.village === ship.home)
+    if (ship.status === 'LOST') {
+      if (world.tick < ship.retryAt) return true
+      if (disembark(world, ship, home)) return false
+      ship.retryAt = world.tick + 32
+      return true
+    }
+    if (!dock) return cancel(world, ship, home, false, 'Порт отправления разрушен.')
+    if (!channel(world, ship.at)) return cancel(world, ship, home, true, 'Корабль оказался на осушённой клетке.')
+    if (ship.status === 'PLANNED') { ship.status = 'DEPARTED'; return true }
+    if (ship.status === 'DEPARTED') ship.status = 'IN_TRANSIT'
     const next = ship.route.at(-1)
-    if (!home || !dock || !channel(world, ship.at) || (next !== undefined && !channel(world, next))) {
-      record(world, `Плавание прекращено: морской путь или порт недоступен.`)
-      return false
+    if (ship.replan || (next !== undefined && !channel(world, next))) {
+      ship.replan = true
+      if (plansLeft <= 0 || world.tick < ship.retryAt) return true
+      plansLeft--
+      return planAgain(world, ship, home, dock)
     }
     if (next !== undefined) {
       ship.route.pop()
       ship.at = next
+      ship.travelled++
+      if (ship.travelled % 24 === 0 && ship.food > 0) ship.food--
     }
     if (ship.route.length || arrivalsLeft <= 0) return true
+    if (!endpoints(world, ship, dock).includes(ship.at)) { ship.replan = true; return true }
     arrivalsLeft--
-    return arrive(world, ship, home, dock)
+    return arrive(world, ship, home)
   })
-  if (world.tick % 8 !== 0 || world.ships.length >= shipLimit || !docks.length) return
+  if (world.tick % 8 !== 0 || world.ships.length >= shipLimit || !docks.length || plansLeft <= 0) return
   const idle = docks.filter(d => !world.ships.some(s => s.home === d.village))
   const dock = idle[Math.floor(world.tick / 8) % idle.length]
   const home = dock && world.villages.find(v => v.id === dock.village)
@@ -223,8 +341,14 @@ export function stepSailing(world: World) {
 }
 
 export function rerouteSailing(world: World) {
-  const before = world.ships.length
-  world.ships = world.ships.filter(ship => world.houses.some(b => b.kind === 'port' && b.level && b.village === ship.home) &&
-    channel(world, ship.at) && ship.route.every(at => channel(world, at)))
-  if (before !== world.ships.length) record(world, 'Часть судов прекратила плавание: морской путь изменился.')
+  for (const ship of world.ships) {
+    if (ship.status === 'LOST') continue
+    const dock = world.houses.find(b => b.at === ship.origin && b.kind === 'port' && b.level)
+    if (!dock || !endpoints(world, ship, dock).includes(ship.route[0] ?? ship.at) ||
+        !channel(world, ship.at) || ship.route.some(at => !channel(world, at))) {
+      ship.replan = true
+      ship.retryAt = 0
+      ship.retries = 0
+    }
+  }
 }

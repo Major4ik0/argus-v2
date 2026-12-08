@@ -1,6 +1,6 @@
 import { cultureDefaults, familyDefaults, traditions } from './society.ts'
 import { campaignLimit, diplomacyDefaults, stances } from './diplomacy.ts'
-import { missionNames, shipLimit } from './sailing.ts'
+import { missionNames, shipLimit, voyageStates } from './sailing.ts'
 import { ecologyDefaults, fauna, populateFauna } from './ecology.ts'
 import { cells, land, neighbors, populationLimit, reach } from './world.ts'
 import type { World } from './world.ts'
@@ -8,11 +8,10 @@ import type { World } from './world.ts'
 import { buildingNames, newBuilding, professions, resourceNames, seedDeposits, settlerDefaults, toolNames, traits, villageDefaults } from './industry.ts'
 import type { Tool } from './industry.ts'
 
-const key = 'current'
-const version = 7
+export const saveVersion = 8
 
 export function snapshot(world: World) {
-  return { version, ...structuredClone(world) }
+  return { ...structuredClone(world), version: saveVersion }
 }
 
 export function readWorld(input: unknown): World {
@@ -25,13 +24,14 @@ export function readWorld(input: unknown): World {
   const needsDiplomacy = needsFleet || legacy.version === 5
   const diplomacy = needsDiplomacy ? diplomacyDefaults() : {}
   const needsSociety = needsDiplomacy || legacy.version === 6
+  const needsVoyages = needsSociety || legacy.version === 7
   const data = legacy.version === 1 ? {
     ...legacy, kind: 'archipelago' as const, events: [], fire: [],
   } : legacy
   const integer = (value: number, min: number, max: number) =>
     Number.isSafeInteger(value) && value >= min && value <= max
   const point = (at: number) => integer(at, 0, cells - 1)
-  if ((!needsSociety && data.version !== version) || !integer(data.seed, 0, 999999) ||
+  if ((!needsVoyages && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
       !integer(data.tick, 0, Number.MAX_SAFE_INTEGER - 1) ||
       !integer(data.nextId, 1, Number.MAX_SAFE_INTEGER - populationLimit) ||
       !(data.terrain instanceof Uint8Array || Array.isArray(data.terrain)) ||
@@ -48,7 +48,7 @@ export function readWorld(input: unknown): World {
   const savedFarms = new Map<number, number>()
   const ecology = needsEcology ? ecologyDefaults() : {}
   const world = old ? {
-    ...data, ...ecology, ...fleet, ...diplomacy, version, terrain, deposits: seedDeposits(terrain, data.seed),
+    ...data, ...ecology, ...fleet, ...diplomacy, version: saveVersion, terrain, deposits: seedDeposits(terrain, data.seed),
     houses: data.houses.map(b => b && newBuilding(b.at, b.village, 'house', 0)),
     people: data.people.map(p => p && ({ ...p, ...settlerDefaults(0) })),
     villages: data.villages.map(v => {
@@ -59,10 +59,29 @@ export function readWorld(input: unknown): World {
       const { farms: _farms, ...settlement } = v as typeof v & { farms?: number }
       return { ...settlement, ...villageDefaults(), state: legacy.version === 1 ? v.id : v.state }
     }),
-  } : { ...data, ...ecology, ...fleet, ...diplomacy, version, terrain }
+  } : { ...data, ...ecology, ...fleet, ...diplomacy, version: saveVersion, terrain }
   if (needsSociety) {
     world.people = world.people.map(p => p && ({ ...p, ...familyDefaults() }))
     world.villages = world.villages.map(v => v && ({ ...v, ...cultureDefaults() }))
+  }
+  if (needsVoyages) {
+    world.voyages = []
+    if (Array.isArray(world.ships)) world.ships = world.ships.map(ship => {
+      if (!ship) return ship
+      const { returning, ...original } = ship as typeof ship & { returning: boolean }
+      if (typeof returning !== 'boolean') throw new Error('Неверные данные прежнего рейса')
+      return { ...original, status: returning ? 'RETURNING' as const : 'IN_TRANSIT' as const,
+        origin: world.houses.find(b => b && b.kind === 'port' && b.level && b.village === ship.home)?.at ?? -1,
+        food: ship.kind === 'colony' ? 16 : 0, wood: ship.kind === 'colony' ? 8 : 0, travelled: 0,
+        replan: false, retries: 0, retryAt: 0, reason: '' }
+    })
+  }
+  const afloat = new Set<number>()
+  const afloatHomes = new Set<number>()
+  if (Array.isArray(world.ships)) for (const ship of world.ships) {
+    if (!ship || !Array.isArray(ship.passengers) || !ship.passengers.length) continue
+    for (const passenger of ship.passengers) afloat.add(passenger)
+    afloatHomes.add(ship.home)
   }
   const isTool = (tool: Tool) => tool && Object.hasOwn(toolNames, tool.kind) &&
     ['stone', 'iron'].includes(tool.material) && ['normal', 'rare'].includes(tool.quality) &&
@@ -83,7 +102,7 @@ export function readWorld(input: unknown): World {
     ids.add(id)
   }
   for (const v of world.villages) {
-    if (!v || !point(v.center) || !land(world, v.center) || !integer(v.food, 0, 240) ||
+    if (!v || !point(v.center) || (!land(world, v.center) && !afloatHomes.has(v.id)) || !integer(v.food, 0, 240) ||
         !integer(v.wood, 0, 120)) throw new Error('Повреждены данные поселения')
     if (!integer(v.state, 1, world.nextId - 1) || ![v.stone, v.ore, v.gem].every(value => integer(value, 0, 120)) ||
         typeof v.stonePick !== 'boolean' || !integer(v.crafted, 0, Number.MAX_SAFE_INTEGER - 1) ||
@@ -94,7 +113,7 @@ export function readWorld(input: unknown): World {
     villages.add(v.id)
   }
   for (const p of world.people) {
-    if (!p || !point(p.at) || !land(world, p.at) || !villages.has(p.village) ||
+    if (!p || !point(p.at) || (!land(world, p.at) && !afloat.has(p.id)) || !villages.has(p.village) ||
         (p.job as string) === 'auto' || !Object.hasOwn(professions, p.job) || !Array.isArray(p.route) ||
         p.route.length > 55) throw new Error('Повреждены данные жителя')
     const defaults = settlerDefaults(0)
@@ -150,19 +169,22 @@ export function readWorld(input: unknown): World {
   const homes = new Set<number>()
   const peopleById = new Map(world.people.map(p => [p.id, p]))
   for (const ship of world.ships) {
-    if (!ship || !Object.hasOwn(missionNames, ship.kind) || !point(ship.at) || world.terrain[ship.at] >= 2 ||
+    if (!ship || !Object.hasOwn(missionNames, ship.kind) || !point(ship.at) || !point(ship.origin) ||
         !point(ship.destination) || !villages.has(ship.home) || homes.has(ship.home) ||
-        !world.houses.some(b => b.village === ship.home && b.kind === 'port' && b.level) ||
-        typeof ship.returning !== 'boolean' || !Array.isArray(ship.route) || ship.route.length > 192 ||
+        !voyageStates.includes(ship.status) || ship.status === 'COMPLETED' || ship.status === 'CANCELLED' ||
+        !integer(ship.food, 0, 16) || !integer(ship.wood, 0, 8) || !integer(ship.travelled, 0, 100000) ||
+        !integer(ship.retries, 0, 2) || !integer(ship.retryAt, 0, Number.MAX_SAFE_INTEGER) ||
+        typeof ship.replan !== 'boolean' || typeof ship.reason !== 'string' || ship.reason.length > 200 ||
+        !Array.isArray(ship.route) || ship.route.length > 192 ||
         !Array.isArray(ship.passengers) || ship.passengers.length > 3 ||
-        (ship.kind === 'colony' ? ship.returning || !ship.passengers.length : ship.passengers.length > 0)) {
+        (ship.kind === 'colony' ? !ship.passengers.length : ship.passengers.length > 0 || ship.food > 0 || ship.wood > 0)) {
       throw new Error('Неверные данные судна')
     }
     homes.add(ship.home)
     let at = ship.at
     for (let i = ship.route.length - 1; i >= 0; i--) {
       const next = ship.route[i]
-      if (!point(next) || world.terrain[next] >= 2 || !neighbors(at).includes(next)) throw new Error('Неверный морской маршрут')
+      if (!point(next) || !neighbors(at).includes(next)) throw new Error('Неверный морской маршрут')
       at = next
     }
     for (const id of ship.passengers) {
@@ -170,6 +192,11 @@ export function readWorld(input: unknown): World {
       embarked.add(id)
     }
   }
+  if (!Array.isArray(world.voyages) || world.voyages.length > 20 || world.voyages.some(entry =>
+    !entry || !integer(entry.tick, 0, world.tick) || !integer(entry.home, 1, world.nextId - 1) ||
+    !point(entry.origin) || !point(entry.destination) || !Object.hasOwn(missionNames, entry.kind) ||
+    !['COMPLETED', 'CANCELLED', 'LOST'].includes(entry.status) ||
+    typeof entry.reason !== 'string' || entry.reason.length > 200)) throw new Error('Неверный журнал рейсов')
   if (!Array.isArray(world.relations) || world.relations.length > 2048 ||
       !Array.isArray(world.campaigns) || world.campaigns.length > campaignLimit) throw new Error('Неверные данные дипломатии')
   const states = new Set(world.villages.map(v => v.state))
@@ -202,6 +229,8 @@ export function readWorld(input: unknown): World {
   return world
 }
 
+const key = 'current'
+
 export function openStorage() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open('argus-living-islands', 1)
@@ -228,6 +257,6 @@ export function persist(db: IDBDatabase, world: World) {
     const transaction = db.transaction('worlds', 'readwrite')
     transaction.oncomplete = () => resolve()
     transaction.onabort = () => reject(transaction.error)
-    transaction.objectStore('worlds').put({ version, ...world }, key)
+    transaction.objectStore('worlds').put({ ...world, version: saveVersion }, key)
   })
 }
