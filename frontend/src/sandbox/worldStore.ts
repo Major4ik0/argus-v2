@@ -5,6 +5,9 @@ import type { GameEvent, World } from './model.ts'
 export const maxWorlds = 32
 export const importLimit = 16_000_000
 const legacyId = 'legacy-current'
+const historyPageSize = 64
+const pageOf = (id: number) => Math.floor((id - 1) / historyPageSize)
+type EventPage = GameEvent[]
 type Payload = ReturnType<typeof snapshot>
 type Envelope = { payload: Payload; integrity: number }
 type Snapshots = { current: Envelope; backup?: Envelope }
@@ -83,12 +86,32 @@ async function transaction<T>(db: IDBDatabase, stores: string[], mode: IDBTransa
 
 export function openStorage() {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('argus-living-islands', 3)
+    const req = indexedDB.open('argus-living-islands', 4)
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains('worlds')) req.result.createObjectStore('worlds')
       if (!req.result.objectStoreNames.contains('catalog')) req.result.createObjectStore('catalog', { keyPath: 'id' })
       if (!req.result.objectStoreNames.contains('snapshots')) req.result.createObjectStore('snapshots')
-      req.result.createObjectStore('history')
+      const old = req.result.objectStoreNames.contains('history') ? req.transaction!.objectStore('history') : undefined
+      if (req.result.objectStoreNames.contains('historyPages')) return
+      const pages = req.result.createObjectStore('historyPages')
+      if (!old) return
+      const cursor = old.openCursor()
+      let key: [string, number] | undefined
+      let entries: EventPage = []
+      cursor.onsuccess = () => {
+        const item = cursor.result
+        const write = () => { if (key && entries.length) pages.put(entries, key) }
+        if (!item) { write(); req.result.deleteObjectStore('history'); return }
+        const [worldId, id] = item.key as [string, number]
+        const page = pageOf(id)
+        if (!key || key[0] !== worldId || key[1] !== page) {
+          write()
+          key = [worldId, page]
+          entries = []
+        }
+        entries.push(item.value as GameEvent)
+        item.continue()
+      }
     }
     let blocked = false
     req.onsuccess = () => {
@@ -106,23 +129,51 @@ export function openStorage() {
 }
 
 export function worldStore(db: IDBDatabase) {
-  const stores = ['catalog', 'snapshots', 'history']
+  const stores = ['catalog', 'snapshots', 'historyPages']
   type Tx = IDBTransaction
 
   const range = (id: string, from = 0, to = Number.MAX_SAFE_INTEGER) =>
     IDBKeyRange.bound([id, from], [id, to])
 
   async function archive(tx: Tx, id: string, payload: Payload) {
-    const history = tx.objectStore('history')
+    const store = tx.objectStore('historyPages')
     const lastId = payload.nextEventId - 1
-    // Recovery may rewind the history. Do not retain events from the discarded future.
-    await request(history.delete(range(id, lastId + 1)))
-    const last = await request(history.openKeyCursor(range(id), 'prev'))
-    const saved = last ? (last.key as [string, number])[1] : 0
-    const writes = payload.history.filter(event => event.id > saved)
-      .map(event => request(history.put(event, [id, event.id])))
+    const lower = Math.max(0, lastId - archivedHistoryLimit)
+    const previous = await request(store.getAll(range(id))) as EventPage[]
+    const next = new Map<number, Map<number, GameEvent>>()
+    for (const entries of previous) {
+      const kept = entries.filter(event => event.id > lower && event.id <= lastId)
+      if (kept.length) next.set(pageOf(kept[0].id), new Map(kept.map(event => [event.id, event])))
+    }
+    for (const event of payload.history) {
+      if (event.id <= lower) continue
+      const key = pageOf(event.id)
+      const entries = next.get(key) ?? new Map<number, GameEvent>()
+      entries.set(event.id, event)
+      next.set(key, entries)
+    }
+    const writes: Promise<unknown>[] = []
+    const old = new Map(previous.map(entries => [pageOf(entries[0].id), entries]))
+    for (const [page, events] of next) {
+      const entries = [...events.values()].sort((a, b) => a.id - b.id)
+      const before = old.get(page)
+      if (!before || before.length !== entries.length || before.some((event, index) => event.id !== entries[index].id)) {
+        writes.push(request(store.put(entries, [id, page])))
+      }
+      old.delete(page)
+    }
+    for (const page of old.keys()) writes.push(request(store.delete([id, page])))
     await Promise.all(writes)
-    if (lastId > archivedHistoryLimit) await request(history.delete(range(id, 0, lastId - archivedHistoryLimit)))
+  }
+
+  async function hydrateHistory(tx: Tx, id: string, world: World) {
+    if (world.history.length >= archivedHistoryLimit) return world
+    const first = world.history[0]?.id ?? world.nextEventId
+    const pages = await request(tx.objectStore('historyPages').getAll(range(id))) as EventPage[]
+    const entries = pages.flat().filter(event => event.id < first && event.tick <= world.tick)
+    if (!entries.length) return world
+    try { return readWorld({ ...world, history: entries.concat(world.history).slice(-archivedHistoryLimit) }) }
+    catch { return world }
   }
 
   function decodable(entry: Envelope | undefined) {
@@ -180,10 +231,10 @@ export function worldStore(db: IDBDatabase) {
         const data: Snapshots | undefined = await request(tx.objectStore('snapshots').get(id))
         if (!info || !data) throw new Error('Мир не найден.')
         if (!backup) {
-          try { return { info, world: decode(data.current), recovered: false } }
+          try { return { info, world: await hydrateHistory(tx, id, decode(data.current)), recovered: false } }
           catch { /* Try the previous committed snapshot. */ }
         }
-        try { return { info, world: decode(data.backup), recovered: true } }
+        try { return { info, world: await hydrateHistory(tx, id, decode(data.backup)), recovered: true } }
         catch { throw new Error('Нет читаемого снимка для восстановления.') }
       })
     },
@@ -206,17 +257,20 @@ export function worldStore(db: IDBDatabase) {
     async historyPage(id: string, before: number | null, category: string, limit = 30) {
       const bound = Math.min(archivedHistoryLimit, Math.max(1, limit))
       if (before !== null && before <= 1) return { entries: [] as GameEvent[], next: null }
-      return transaction(db, ['history'], 'readonly', async tx => new Promise<{
+      return transaction(db, ['historyPages'], 'readonly', async tx => new Promise<{
         entries: GameEvent[]; next: number | null
       }>((resolve, reject) => {
         const entries: GameEvent[] = []
-        const cursor = tx.objectStore('history').openCursor(range(id, 0, (before ?? Number.MAX_SAFE_INTEGER) - 1), 'prev')
+        const upper = (before ?? Number.MAX_SAFE_INTEGER) - 1
+        const cursor = tx.objectStore('historyPages').openCursor(range(id, 0, pageOf(upper)), 'prev')
         cursor.onerror = () => reject(cursor.error)
         cursor.onsuccess = () => {
           const item = cursor.result
           if (!item) { resolve({ entries, next: null }); return }
-          const event = item.value as GameEvent
-          if (category === 'all' || event.category === category) {
+          const page = item.value as EventPage
+          for (let i = page.length - 1; i >= 0; i--) {
+            const event = page[i]
+            if (event.id > upper || (category !== 'all' && event.category !== category)) continue
             if (entries.length >= bound) { resolve({ entries, next: entries.at(-1)!.id }); return }
             entries.push(event)
           }
@@ -237,7 +291,7 @@ export function worldStore(db: IDBDatabase) {
         await check(tx, info.id, info.revision)
         await request(tx.objectStore('snapshots').delete(info.id))
         await request(tx.objectStore('catalog').delete(info.id))
-        await request(tx.objectStore('history').delete(range(info.id)))
+        await request(tx.objectStore('historyPages').delete(range(info.id)))
       })
     },
   }

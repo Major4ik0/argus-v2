@@ -8,6 +8,7 @@ export function saveController(
   initial: WorldInfo,
   world: World,
   notice: (error?: unknown) => void,
+  persist = (current: WorldInfo) => store.write(current.id, current.revision, snapshot(world)),
 ) {
   let info = initial
   let revision = 0
@@ -19,8 +20,7 @@ export function saveController(
     try {
       while (saved < revision) {
         const writing = revision
-        const payload = snapshot(world)
-        info = await store.write(info.id, info.revision, payload)
+        info = await persist(info)
         saved = writing
       }
       notice()

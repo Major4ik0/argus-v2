@@ -13,7 +13,7 @@ import type { World } from './world.ts'
 import { buildingNames, newBuilding, professions, resourceNames, seedDeposits, settlerDefaults, toolNames, traits, villageDefaults } from './industry.ts'
 import type { Tool } from './industry.ts'
 
-export const saveVersion = 9
+export const saveVersion = 10
 
 export function snapshot(world: World) {
   const copy = structuredClone(world)
@@ -39,7 +39,7 @@ export function readWorld(input: unknown): World {
   const integer = (value: number, min: number, max: number) =>
     Number.isSafeInteger(value) && value >= min && value <= max
   const point = (at: number) => integer(at, 0, cells - 1)
-  if ((!needsHistory && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
+  if ((!needsHistory && data.version !== 9 && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
       !integer(data.tick, 0, Number.MAX_SAFE_INTEGER - 1) ||
       !integer(data.nextId, 1, Number.MAX_SAFE_INTEGER - populationLimit) ||
       !(data.terrain instanceof Uint8Array || Array.isArray(data.terrain)) ||

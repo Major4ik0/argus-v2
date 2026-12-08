@@ -1,5 +1,6 @@
 import { surfaces } from './registries.ts'
-import { groupedByVillage } from './spatial.ts'
+import type { Graphics } from './graphics.ts'
+import { personName } from './industry.ts'
 import { isAdult } from './society.ts'
 import { cells, shade, size, stateColors } from './world.ts'
 import type { World } from './world.ts'
@@ -50,7 +51,7 @@ export function renderer(canvas: HTMLCanvasElement) {
     }
   }
 
-  function draw(world: World, x: number, y: number, scale: number, selected: number | undefined, hover: { x: number; y: number; radius: number } | undefined) {
+  function draw(world: World, x: number, y: number, scale: number, selected: number | undefined, hover: { x: number; y: number; radius: number } | undefined, graphics: Graphics) {
     for (const chunk of dirty) {
       const left = chunk % rowChunks * chunkSize
       const top = (chunk / rowChunks | 0) * chunkSize
@@ -61,7 +62,7 @@ export function renderer(canvas: HTMLCanvasElement) {
     }
     dirty.clear()
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const dpr = Math.min(window.devicePixelRatio || 1, graphics.dpr)
     const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     view.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -70,16 +71,17 @@ export function renderer(canvas: HTMLCanvasElement) {
     view.imageSmoothingEnabled = false
     view.drawImage(layer, x, y, size * scale, size * scale)
 
-    for (const at of world.fire) {
+    for (const at of graphics.effects ? world.fire : []) {
       const left = x + (at % size) * scale
       const top = y + (at / size | 0) * scale
-      view.fillStyle = world.tick % 2 ? '#f3a24e' : '#f67449'
+      view.fillStyle = graphics.effects > 1 && world.tick % 2 ? '#f3a24e' : '#f67449'
       view.fillRect(left, top, Math.max(scale, 2), Math.max(scale, 2))
     }
 
-    const residents = groupedByVillage(world.people)
+    const counts = new Map<number, number>()
+    for (const person of world.people) counts.set(person.village, (counts.get(person.village) ?? 0) + 1)
     for (const village of world.villages) {
-      const count = residents.get(village.id)?.length ?? 0
+      const count = counts.get(village.id) ?? 0
       view.strokeStyle = stateColors[village.state % stateColors.length] + 'aa'
       view.lineWidth = 1
       view.beginPath()
@@ -120,7 +122,9 @@ export function renderer(canvas: HTMLCanvasElement) {
         view.fillStyle = color
         view.fillRect(left + dx * unit, top + dy * unit, width * unit, height * unit)
       }
-      if (!house.level) {
+      if (graphics.detail === 0) {
+        tile(house.work ? '#f8cc79' : '#c98e58', -2, -2, 4, 4)
+      } else if (!house.level) {
         tile('#8a6947', -3, -2, 6, 5)
         tile('#d1a96c', -3, -2, 1, 5)
         tile('#d1a96c', 2, -2, 1, 5)
@@ -166,7 +170,7 @@ export function renderer(canvas: HTMLCanvasElement) {
       view.fillStyle = animal.kind === 'fox' ? '#dc864b' : '#cbb17c'
       view.fillRect(left - 2 * unit, top, unit * 4, unit * 2)
       view.fillRect(left + unit, top - unit, unit * 2, unit * 2)
-      if (scale >= 3) {
+      if (scale >= 3 && graphics.detail >= 2) {
         view.fillStyle = animal.kind === 'fox' ? '#f5d6a5' : '#635645'
         view.fillRect(left - 3 * unit, top - unit, 2 * unit, unit)
         view.fillRect(left + 2 * unit, top - 2 * unit, unit, unit)
@@ -196,17 +200,26 @@ export function renderer(canvas: HTMLCanvasElement) {
     }
     const embarked = new Set(world.ships.flatMap(s => s.passengers))
     for (const person of world.people) {
-      if (embarked.has(person.id)) continue
+      if (embarked.has(person.id) || (scale < graphics.distance && selected !== person.id)) continue
       const left = x + (person.at % size + .5) * scale
       const top = y + ((person.at / size | 0) + .5) * scale
       if (left < -8 || top < -8 || left > w / dpr + 8 || top > h / dpr + 8) continue
       const unit = Math.max(1, scale * (isAdult(world, person) ? .31 : .21))
-      view.fillStyle = '#263532'
-      view.fillRect(left - unit, top, 2 * unit, 2 * unit)
+      if (graphics.detail >= 2) {
+        view.fillStyle = '#263532'
+        view.fillRect(left - unit, top, 2 * unit, 2 * unit)
+      }
       view.fillStyle = world.fever[person.id] > 0 ? '#bd98ce' : shirts[person.id % shirts.length]
       view.fillRect(left - unit, top, 2 * unit, unit)
-      view.fillStyle = '#fee4af'
-      view.fillRect(left - unit / 2, top - unit, unit, unit)
+      if (graphics.detail >= 1) {
+        view.fillStyle = '#fee4af'
+        view.fillRect(left - unit / 2, top - unit, unit, unit)
+      }
+      if (graphics.names && scale >= 6) {
+        view.fillStyle = '#fff2bb'
+        view.font = '10px sans-serif'
+        view.fillText(personName(person), left + unit + 2, top - unit)
+      }
       if (selected === person.id) {
         view.strokeStyle = '#ffdb91'
         view.lineWidth = 1

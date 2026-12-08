@@ -1,21 +1,21 @@
 import { generateWorld } from './workerClient.ts'
-import { simulationSession } from './commands.ts'
 import type { Command } from './commands.ts'
 import type { Surface } from './registries.ts'
 import { spatialGrid } from './spatial.ts'
-import { prepareSailing } from './sailing.ts'
 import { relationBetween, stances } from './diplomacy.ts'
 import type { Stance } from './diplomacy.ts'
 import { fauna, powers, season } from './ecology.ts'
 import type { Power, Species } from './ecology.ts'
 import { date, inspector } from './inspection.ts'
 import { size, terrainNames, separation, stateName, villageName, stateColors } from './world.ts'
+import { graphicsSettings } from './graphics.ts'
+import type { Graphics, Profile } from './graphics.ts'
 import { renderer } from './draw.ts'
 import { readWorld, saveVersion, snapshot } from './storage.ts'
 import { importLimit, openStorage, saveError, worldStore } from './worldStore.ts'
 import type { WorldInfo, WorldStore } from './worldStore.ts'
 import { saveController } from './saveController.ts'
-import { simulationClock } from './clock.ts'
+import { liveRuntime } from './runtime.ts'
 import type { World, MapKind } from './world.ts'
 
 const brushes = ['#20556e', '#388e8b', '#dabb79', '#88a853', '#4b7552', '#8e938a']
@@ -82,7 +82,7 @@ const shell = `
         <button data-radius="4" aria-pressed="true">Средняя</button>
         <button data-radius="9" aria-pressed="false">Большая</button>
       </div>
-      <p class="li-tip">Выбери «Поселить людей» и коснись суши.</p>
+      <p class="li-tip">Выбери «Поселить людей» и щёлкни по суше. Стрелки двигают карту, + и − меняют масштаб.</p>
     </aside>
     <main class="li-stage">
       <div class="li-map">
@@ -109,6 +109,19 @@ const shell = `
         </div>
         <span class="li-save" role="status">Загрузка мира…</span>
       </div>
+      <details class="li-report li-graphics"><summary>Графика</summary>
+        <label>Профиль <select data-graphics-profile>
+          <option value="auto">Автоматический</option><option value="minimal">Минимальный</option><option value="low">Низкий</option>
+          <option value="medium">Средний</option><option value="high">Высокий</option>
+        </select></label>
+        <output data-graphics-active></output>
+        <label>Предел кадров <select data-graphics="fps"><option>30</option><option>60</option></select></label>
+        <label>Детализация <select data-graphics="detail"><option value="0">Точки</option><option value="1">Простая</option><option value="2">Обычная</option><option value="3">Полная</option></select></label>
+        <label>Эффекты <select data-graphics="effects"><option value="0">Без эффектов</option><option value="1">Статические</option><option value="2">Анимация</option></select></label>
+        <label>Обновление панелей <select data-graphics="ui"><option>2</option><option>4</option><option>6</option><option>10</option></select> Гц</label>
+        <label>Дальность <select data-graphics="distance"><option value="4">Ближняя</option><option value="2.5">Средняя</option><option value="1.5">Дальняя</option><option value="0">Весь экран</option></select></label>
+        <label><input type="checkbox" data-graphics="names"> Имена жителей</label>
+      </details>
       <details class="li-report"><summary>Поселения</summary><div class="li-villages"></div></details>
       <details class="li-report"><summary>Дипломатия</summary>
         <div class="li-diplomacy">
@@ -192,10 +205,26 @@ export function mountSandbox(root: HTMLElement) {
   const readouts = new Map(Array.from(root.querySelectorAll<HTMLElement>('[data-value]'),
     item => [item.dataset.value, item]))
   const draw = renderer(canvas)
+  const graphics = graphicsSettings(navigator)
+  const graphicsForm = get<HTMLSelectElement>('[data-graphics-profile]')
+  const graphicsFields = [...root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-graphics]')]
+  let renderOptions = graphics.values
+  let lastDraw = -Infinity
+  function updateGraphics() {
+    renderOptions = graphics.values
+    graphicsForm.value = graphics.selected
+    get('[data-graphics-active]').textContent = graphicsForm.querySelector(`option[value="${graphics.effective}"]`)?.textContent ?? ''
+    for (const field of graphicsFields) {
+      const value = renderOptions[field.dataset.graphics as keyof Graphics]
+      if (field instanceof HTMLInputElement) field.checked = Boolean(value)
+      else field.value = String(value)
+    }
+    drawn = ''
+  }
   const events = new AbortController()
   const listen = { signal: events.signal }
   let world: World | undefined
-  let engine: ReturnType<typeof simulationSession> | undefined
+  let engine: ReturnType<typeof liveRuntime> | undefined
   let store: WorldStore | undefined
   let saves: ReturnType<typeof saveController> | undefined
   let worlds: WorldInfo[] = []
@@ -210,7 +239,6 @@ export function mountSandbox(root: HTMLElement) {
   let villageKey = ''
   let logKey = ''
   let frame = 0
-  const clock = simulationClock()
   let lastSave = 0
   let lastReadout = 0
   let drawn = ''
@@ -223,14 +251,16 @@ export function mountSandbox(root: HTMLElement) {
   let pinchDistance = 0
   const touches = new Map<number, CameraPoint>()
 
-  function dispatch(command: Command) {
-    const result = engine?.dispatch(command)
-    if (!result?.ok) return result?.reason ?? 'Мир не загружен.'
-    if (result.changed) changed()
-    if (command.type === 'speed' || command.type === 'pause' || command.type === 'resume') {
-      clock.reset()
-      pressed('speed', String(result.speed))
+  async function dispatch(command: Command) {
+    const current = engine
+    const result = await current?.dispatch(command)
+    if (engine !== current) return 'Мир закрыт.'
+    if (!result?.ok) {
+      const error = result?.reason ?? 'Мир не загружен.'
+      message(error)
+      return error
     }
+    if (command.type === 'speed' || command.type === 'pause' || command.type === 'resume') pressed('speed', String(result.speed))
   }
 
   function changed() {
@@ -294,9 +324,8 @@ export function mountSandbox(root: HTMLElement) {
     if (!world || point.x < 0 || point.y < 0 || point.x >= size || point.y >= size) return
     const at = point.y * size + point.x
     if (Object.hasOwn(fauna, tool) || tool === 'people' || tool === 'found') {
-      const error = dispatch(tool === 'found' ? { type: 'found', at, count: amount } :
+      void dispatch(tool === 'found' ? { type: 'found', at, count: amount } :
         { type: 'spawn', species: tool === 'people' ? 'human' : tool as Species, at, count: tool === 'people' ? amount : 1 })
-      if (error) message(error)
       return
     }
     if (Object.hasOwn(powers, tool) || tool === 'fire' || tool === 'rain') {
@@ -304,10 +333,10 @@ export function mountSandbox(root: HTMLElement) {
       return
     }
     if (tool === 'look') {
-      const match = spatialGrid(world.houses, b => b.at).nearest(at, Math.max(1, 6 / camera().scale), b => b.at)
+      const match = spatialGrid(world.houses, b => b.at).nearest(at, Math.max(1, 6 / camera().scale))
       const building = match && { at: match.at, distance: separation(match.at, at) }
-      const village = spatialGrid(world.villages, v => v.center).nearest(at, Math.max(2, 8 / camera().scale), v => v.center)
-      const person = spatialGrid(world.people, p => p.at).nearest(at, Math.max(1, 6 / camera().scale), p => p.at)
+      const village = spatialGrid(world.villages, v => v.center).nearest(at, Math.max(2, 8 / camera().scale))
+      const person = spatialGrid(world.people, p => p.at).nearest(at, Math.max(1, 6 / camera().scale))
       const best = person ? separation(person.at, at) : Infinity
       selected = person?.id
 
@@ -400,7 +429,9 @@ export function mountSandbox(root: HTMLElement) {
 
   function replace(next: World) {
     world = next
-    engine = simulationSession(next, draw.mark)
+    engine?.stop()
+    delete root.dataset.runtime
+    engine = liveRuntime(next, draw.mark, changed, message, mode => { root.dataset.runtime = mode })
     for (const input of root.querySelectorAll<HTMLInputElement>('[data-law]')) {
       input.checked = next.laws[input.dataset.law as keyof World['laws']]
     }
@@ -408,7 +439,7 @@ export function mountSandbox(root: HTMLElement) {
     get('.li-map-seed').textContent = `512 × 512 · сид ${next.seed}`
     selected = undefined
     inspect.select()
-    clock.reset()
+    engine?.resetClock()
     zoom = 1
     center = { x: size / 2, y: size / 2 }
     hover = undefined
@@ -418,23 +449,26 @@ export function mountSandbox(root: HTMLElement) {
     updateReadouts()
   }
 
-  function save(now: number) {
+  async function save(now: number) {
     lastSave = now
-    return saves?.flush() ?? Promise.resolve(true)
+    const current = saves
+    await engine?.sync()
+    return current?.flush() ?? true
   }
 
   function loop(now: number) {
     if (world && playing && !document.hidden) {
-      const steps = clock.frame(now, editor.open || busy ? 0 : engine?.speed ?? 0)
-      if (steps) { engine?.advance(steps); changed() }
+      engine?.frame(now, !editor.open && !busy)
+      if (graphics.sample(now, Boolean(engine?.speed) && !busy)) updateGraphics()
       const view = camera()
       const cursor = hover && (isBrush(tool) || Object.hasOwn(powers, tool)) && !touches.size ? { ...hover, radius } : undefined
       const key = `${visualRevision}:${view.x}:${view.y}:${view.scale}:${canvas.clientWidth}:${canvas.clientHeight}:${window.devicePixelRatio}:${selected}:${cursor?.x}:${cursor?.y}:${cursor?.radius}`
-      if (drawn !== key) {
-        draw.draw(world, view.x, view.y, view.scale, selected, cursor)
+      if (drawn !== key && now - lastDraw >= 1000 / renderOptions.fps - 1) {
+        draw.draw(world, view.x, view.y, view.scale, selected, cursor, renderOptions)
+        lastDraw = now
         drawn = key
       }
-      if (readoutDirty && now - lastReadout >= 100) {
+      if (readoutDirty && now - lastReadout >= 1000 / renderOptions.ui) {
         updateReadouts()
         readoutDirty = false
         lastReadout = now
@@ -447,11 +481,13 @@ export function mountSandbox(root: HTMLElement) {
   function attach(info: WorldInfo, next: World) {
     if (!store) return
     replace(next)
+    const runtime = engine!
+    const repository = store
     saves = saveController(store, info, next, error => {
       if (events.signal.aborted) return
       conflictCopy.hidden = !saves?.conflict
       message(error ? saveError(error) : 'Мир сохранён на устройстве')
-    })
+    }, current => runtime.persist(repository, current))
     conflictCopy.hidden = true
     ++historyRequest
     historyBefore = null
@@ -532,7 +568,6 @@ export function mountSandbox(root: HTMLElement) {
   async function loadWorld(info: WorldInfo, backup = false) {
     if (!store || !await save(performance.now())) return
     const loaded = await store.load(info.id, backup)
-    await prepareSailing(loaded.world, events.signal)
     if (events.signal.aborted) return
     attach(loaded.info, loaded.world)
     showGame()
@@ -545,7 +580,6 @@ export function mountSandbox(root: HTMLElement) {
 
   async function newWorld(name: string, next: World) {
     if (!store) return
-    await prepareSailing(next, events.signal)
     if (events.signal.aborted) return
     const info = await store.create(name, next)
     if (events.signal.aborted) return
@@ -594,6 +628,12 @@ export function mountSandbox(root: HTMLElement) {
   root.addEventListener('change', event => {
     refreshReadout()
     const input = event.target as HTMLInputElement
+    if (input === (graphicsForm as HTMLElement)) { graphics.update(graphicsForm.value as Profile | 'auto'); updateGraphics() }
+    const key = input.dataset.graphics
+    if (key) {
+      graphics.update(graphics.selected, { [key]: key === 'names' ? input.checked : Number(input.value) })
+      updateGraphics()
+    }
     const law = input.dataset.law as keyof World['laws'] | undefined
     if (world && law && Object.hasOwn(world.laws, law)) {
       dispatch({ type: 'law', law, enabled: input.checked })
@@ -638,6 +678,7 @@ export function mountSandbox(root: HTMLElement) {
         if (!await save(performance.now()) && !window.confirm('Изменения не сохранены. Вернуться в меню?')) return
         saves = undefined
         world = undefined
+        engine?.stop()
         engine = undefined
         playing = false
         front.hidden = false
@@ -652,9 +693,9 @@ export function mountSandbox(root: HTMLElement) {
     if (action === 'history-more') void refreshHistory(true)
     if (action === 'history-export') void refreshHistory(false, true)
     if (action === 'save-copy' && world) {
-      const next = world
+      const runtime = engine!
       const title = saves?.info.name ?? 'Новый мир'
-      void perform(() => newWorld(`${title.slice(0, 52)} · копия`, next))
+      void perform(async () => newWorld(`${title.slice(0, 52)} · копия`, await runtime.capture()))
     }
     refreshReadout()
     if (nextTool !== undefined) {
@@ -674,10 +715,10 @@ export function mountSandbox(root: HTMLElement) {
     if (action === 'fit') { zoom = 1; center = { x: size / 2, y: size / 2 } }
     if (!world) return
     if (button.dataset.stance && Object.hasOwn(stances, button.dataset.stance)) {
-      const error = dispatch({ type: 'diplomacy', first: Number(firstState.value),
-        second: Number(secondState.value), stance: button.dataset.stance as Stance })
-      if (error) message(error)
-      else void save(performance.now())
+      void dispatch({ type: 'diplomacy', first: Number(firstState.value),
+        second: Number(secondState.value), stance: button.dataset.stance as Stance }).then(error => {
+        if (!error) void save(performance.now())
+      })
     }
     if (action === 'village' || button.dataset.village) {
       const firstVillage = button.dataset.village ? world.villages.find(v => v.id === Number(button.dataset.village)) : world.villages[0]
@@ -690,7 +731,10 @@ export function mountSandbox(root: HTMLElement) {
         zoom = Math.max(zoom, Math.min(20, 7 * size / Math.min(canvas.clientWidth, canvas.clientHeight)))
       }
     }
-    if (action === 'export') exportFile(world)
+    if (action === 'export' && engine) {
+      const runtime = engine
+      void perform(async () => exportFile(await runtime.capture()))
+    }
   }, listen)
 
   file.addEventListener('change', () => {
@@ -771,7 +815,8 @@ export function mountSandbox(root: HTMLElement) {
   canvas.addEventListener('pointerleave', () => { hover = undefined }, listen)
   canvas.addEventListener('keydown', event => {
     const key = event.key
-    if (key === '+' || key === '=') magnify(1.5)
+    if (key === ' ') void dispatch({ type: engine?.speed ? 'pause' : 'resume' })
+    else if (key === '+' || key === '=') magnify(1.5)
     else if (key === '-') magnify(1 / 1.5)
     else if (key === 'ArrowLeft') pan(50, 0)
     else if (key === 'ArrowRight') pan(-50, 0)
@@ -781,7 +826,7 @@ export function mountSandbox(root: HTMLElement) {
     event.preventDefault()
   }, listen)
   document.addEventListener('visibilitychange', () => {
-    clock.reset()
+    engine?.resetClock()
     if (document.hidden) void save(performance.now())
     else { drawn = ''; refreshReadout() }
   }, listen)
@@ -809,13 +854,14 @@ export function mountSandbox(root: HTMLElement) {
     get<HTMLButtonElement>('.li-settings button').disabled = !ready
     frame = requestAnimationFrame(loop)
   }
+  updateGraphics()
   void start()
 
   return () => {
     const pending = save(performance.now())
     events.abort()
     cancelAnimationFrame(frame)
-    void pending.finally(() => store?.close())
+    void pending.finally(() => { engine?.stop(); store?.close() })
     root.replaceChildren()
   }
 }

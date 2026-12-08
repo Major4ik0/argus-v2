@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
+  build: { target: ['chrome109', 'edge109', 'firefox114', 'safari16.4'], cssTarget: ['chrome109', 'edge109', 'firefox114', 'safari16.4'] },
   server: {
     port: 5173,
     host: '127.0.0.1',

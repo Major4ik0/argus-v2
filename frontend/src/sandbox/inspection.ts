@@ -27,7 +27,7 @@ function action(text: string, key: string, value: string) {
   return button
 }
 
-export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dispatch: (command: Command) => string | undefined) {
+export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dispatch: (command: Command) => Promise<string | undefined>) {
   let world: World | undefined
   let selection: Selection | undefined
   let signature = ''
@@ -48,12 +48,12 @@ export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dispatc
   for (const [id, label] of Object.entries(traits)) trait.add(new Option(label, id))
   trait.addEventListener('change', () => { effects.textContent = traitEffects[trait.value as Trait] })
   editor.querySelector('[data-cancel]')!.addEventListener('click', () => editor.close())
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault()
     const person = world?.people.find(p => p.id === editing)
     if (!world || !person) { editor.close(); return }
     const at = workplace.value === '' ? null : Number(workplace.value)
-    const error = dispatch({ type: 'attributes', id: person.id, profession: profession.value as Profession,
+    const error = await dispatch({ type: 'attributes', id: person.id, profession: profession.value as Profession,
       trait: trait.value as Trait, health: Number(health.value), workplace: at })
     if (error) { effects.textContent = error; return }
     editor.close()

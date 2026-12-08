@@ -1,8 +1,8 @@
 import { identify } from './entities.ts'
-import { indexDeposits } from './spatial.ts'
+import { depositAt, indexDeposits } from './spatial.ts'
 import { record } from './events.ts'
 import { cultureDefaults, hasExpertise, teach } from './society.ts'
-import { land, neighbors, reach, separation, shade, size } from './worldPrimitives.ts'
+import { land, neighbors, reach, searchLand, separation, shade, size } from './worldPrimitives.ts'
 import type { Building, BuildingKind, Deposit, Job, Profession, Settler, Tool, Trait, Village, World } from './model.ts'
 
 export { buildingNames, professions, traits, traitEffects, toolNames, resourceNames } from './registries.ts'
@@ -134,7 +134,7 @@ export function workBonus(person: Settler, village: Village, tool: Tool['kind'])
 export function chooseIndustry(world: World, p: Settler, v: Village, local: Building[], hasForestWork: boolean) {
   const project = local.find(b => b.work && b.priority) ?? local.find(b => b.work)
   const mine = local.find(b => b.kind === 'mine' && b.level &&
-    world.deposits.some(d => d.at === b.deposit && d.remaining > 0))
+    (depositAt(world, b.deposit)?.remaining ?? 0) > 0)
   const forge = local.find(b => b.kind === 'forge' && b.level)
   const workshop = local.find(b => b.kind === 'workshop' && b.level)
   const farm = local.find(b => b.kind === 'farm' && b.level)
@@ -145,7 +145,7 @@ export function chooseIndustry(world: World, p: Settler, v: Village, local: Buil
   let targets: { at: number; job: Job }[] | undefined
   if (explicit && !explicit.work && (
     explicit.kind === 'house' || explicit.kind === 'store' || explicit.kind === 'port' ||
-    (explicit.kind === 'mine' && !world.deposits.some(d => d.at === explicit.deposit && d.remaining))
+    (explicit.kind === 'mine' && !depositAt(world, explicit.deposit)?.remaining)
   )) p.assigned = null
   if (explicit && p.assigned !== null) targets = direct(explicit, explicit.work ? 'build' :
     explicit.kind === 'mine' ? 'mine' : explicit.kind === 'farm' ? 'farm' :
@@ -177,8 +177,16 @@ export function chooseIndustry(world: World, p: Settler, v: Village, local: Buil
     }
   }
   if (!targets?.length) return
+  const radius = explicit || targets[0].job === 'build' ? 55 : p.trait === 'prospector' ? 46 : 34
+  if (targets.length === 1) {
+    const target = targets[0]
+    const path = searchLand(world, p.at, radius, at => at === target.at, undefined, target.at)
+    if (path.status === 'found') return { ...path, job: target.job }
+    if (explicit && path.status === 'unreachable') p.assigned = null
+    return
+  }
   const byTile = new Map(targets.map(t => [t.at, t.job]))
-  const found = reach(world, p.at, explicit || targets.some(target => target.job === 'build') ? 55 : p.trait === 'prospector' ? 46 : 34, at => byTile.has(at))
+  const found = reach(world, p.at, radius, at => byTile.has(at))
   if (!found && explicit) p.assigned = null
   if (found) return { ...found, job: byTile.get(found.at)! }
 }

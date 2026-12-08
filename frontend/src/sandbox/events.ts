@@ -1,7 +1,7 @@
 import { eventTypes } from './registries.ts'
 import type { EntityRef, EventData, EventType, GameEvent, World } from './model.ts'
 
-export const recentHistoryLimit = 256
+export const recentHistoryLimit = 2048
 export const archivedHistoryLimit = 2048
 
 export function record(world: World, label: string, type: EventType = 'legacy', source = 'simulation',

@@ -184,3 +184,7 @@
 .li-worlds article p { margin: 4px 0 8px; }
 .li-history label { display: block; margin: 8px 0; }
 .li-history select { background: var(--bg); color: var(--ink); border: 1px solid var(--line); padding: 5px; }
+
+.li-graphics { display: grid; gap: .45rem; }
+.li-graphics label { display: inline-flex; gap: .4rem; margin: .25rem .75rem .25rem 0; align-items: center; }
+.li-graphics output { margin-right: .9rem; color: var(--muted); }
