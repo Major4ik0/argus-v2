@@ -45,6 +45,12 @@ npm run dev
 | [SCALABILITY.md](SCALABILITY.md) | Пределы, индексы и бюджеты |
 | [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) | Целевые ОС и фактическая матрица браузеров |
 | [SYSTEM_REQUIREMENTS.md](SYSTEM_REQUIREMENTS.md) | Целевые ПК, разрешения и графические профили |
+| [WORLD_GENERATION.md](WORLD_GENERATION.md) | Размеры, профили, настройки и воспроизводимость |
+| [TERRAIN.md](TERRAIN.md) | Слои и правила поверхностей |
+| [BIOMES.md](BIOMES.md) | Климат, биомы и влияние на симуляцию |
+| [HYDROLOGY.md](HYDROLOGY.md) | Вода, течение и навигация |
+| [RESOURCES.md](RESOURCES.md) | Геология, запасы и возобновление |
+| [WORLD_EDITOR.md](WORLD_EDITOR.md) | Кисти, отмена, инспекция и слои карты |
 
 ## Рабочий процесс
 
