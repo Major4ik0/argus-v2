@@ -2,32 +2,35 @@ import { size } from './navigation.ts'
 import type { World } from './model.ts'
 
 const bucketSize = 16
-const row = size / bucketSize
 
 export class SpatialGrid<T> {
   private buckets = new Map<number, { item: T; at: number; order: number }[]>()
   private order = 0
+  private row: number
+  private width: number
+
+  constructor(width = size) { this.width = width; this.row = width / bucketSize }
 
   add(item: T, at: number) {
-    const key = (at % size / bucketSize | 0) + (at / size / bucketSize | 0) * row
+    const key = (at % this.width / bucketSize | 0) + (at / this.width / bucketSize | 0) * this.row
     const list = this.buckets.get(key) ?? []
     list.push({ item, at, order: this.order++ })
     this.buckets.set(key, list)
   }
 
   private visit(at: number, radius: number, accept: (entry: { item: T; at: number; order: number }, squared: number) => void) {
-    const cx = at % size, cy = at / size | 0
+    const cx = at % this.width, cy = at / this.width | 0
     const left = Math.max(0, Math.floor((cx - radius) / bucketSize))
-    const right = Math.min(row - 1, Math.floor((cx + radius) / bucketSize))
+    const right = Math.min(this.row - 1, Math.floor((cx + radius) / bucketSize))
     const top = Math.max(0, Math.floor((cy - radius) / bucketSize))
-    const bottom = Math.min(row - 1, Math.floor((cy + radius) / bucketSize))
+    const bottom = Math.min(this.row - 1, Math.floor((cy + radius) / bucketSize))
     const r2 = radius * radius
     for (let y = top; y <= bottom; y++) {
       for (let x = left; x <= right; x++) {
-        const bucket = this.buckets.get(y * row + x)
+        const bucket = this.buckets.get(y * this.row + x)
         if (!bucket) continue
         for (const entry of bucket) {
-          const dx = entry.at % size - cx, dy = (entry.at / size | 0) - cy
+          const dx = entry.at % this.width - cx, dy = (entry.at / this.width | 0) - cy
           const squared = dx * dx + dy * dy
           if (squared <= r2) accept(entry, squared)
         }
@@ -54,8 +57,8 @@ export class SpatialGrid<T> {
   }
 }
 
-export function spatialGrid<T>(items: readonly T[], position: (item: T) => number) {
-  const grid = new SpatialGrid<T>()
+export function spatialGrid<T>(items: readonly T[], position: (item: T) => number, width = size) {
+  const grid = new SpatialGrid<T>(width)
   for (const item of items) grid.add(item, position(item))
   return grid
 }
@@ -80,7 +83,7 @@ function depositIndex(world: World) {
   const found = depositCache.get(world)
   if (found?.items === world.deposits) return found
   const created = {
-    items: world.deposits, grid: spatialGrid(world.deposits, d => d.at),
+    items: world.deposits, grid: spatialGrid(world.deposits, d => d.at, world.size),
     byTile: new Map(world.deposits.map(deposit => [deposit.at, deposit])),
   }
   depositCache.set(world, created)

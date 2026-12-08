@@ -1,3 +1,4 @@
+import { layerKeys } from './landscape.ts'
 import { prepareSailing } from './sailing.ts'
 import { simulationClock } from './clock.ts'
 import { simulationSession, validCommand } from './commands.ts'
@@ -106,6 +107,7 @@ export function liveRuntime(world: World, mark: (at: number) => void, changed: (
           for (let i = 0; i < reply.positions.length; i++) {
             const at = reply.positions[i]
             world.terrain[at] = reply.terrain[i]
+            for (let j = 0; j < layerKeys.length; j++) world.layers[layerKeys[j]][at] = reply.layers[i * layerKeys.length + j]
             mark(at)
           }
           applyWorldDelta(world, reply.changes)
@@ -158,7 +160,7 @@ export function liveRuntime(world: World, mark: (at: number) => void, changed: (
       process(now, running)
     },
     dispatch(command: Command) {
-      if (!validCommand(command)) return Promise.resolve<CommandResult>({ ok: false, reason: 'Недопустимая команда.' })
+      if (!validCommand(command, world.size)) return Promise.resolve<CommandResult>({ ok: false, reason: 'Недопустимая команда.' })
       if (command.type === 'speed') chosen = requestedSpeed = command.speed
       if (command.type === 'resume') requestedSpeed = chosen
       if (command.type === 'pause') requestedSpeed = 0

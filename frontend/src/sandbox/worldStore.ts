@@ -1,9 +1,10 @@
+import { layerKeys } from './landscape.ts'
 import { archivedHistoryLimit } from './events.ts'
 import { readWorld, snapshot } from './storage.ts'
 import type { GameEvent, World } from './model.ts'
 
 export const maxWorlds = 32
-export const importLimit = 16_000_000
+export const importLimit = 24_000_000
 const legacyId = 'legacy-current'
 const historyPageSize = 64
 const pageOf = (id: number) => Math.floor((id - 1) / historyPageSize)
@@ -39,7 +40,14 @@ export function integrity(payload: Payload) {
   const { terrain, ...data } = payload
   if (!(terrain instanceof Uint8Array)) throw new Error('Некорректный рельеф снимка.')
   for (const tile of terrain) hash = Math.imul(hash ^ tile, 16777619)
-  const rest = JSON.stringify(data)
+  if (payload.version === 11) {
+    for (const key of layerKeys) {
+      const bytes = payload.layers?.[key]
+      if (!(bytes instanceof Uint8Array)) throw new Error('Некорректный слой снимка.')
+      for (let i = 0; i < bytes.length; i++) hash = Math.imul(hash ^ bytes[i], 16777619)
+    }
+  }
+  const rest = JSON.stringify(data, payload.version === 11 ? (key, value) => key === 'layers' ? undefined : value : undefined)
   for (let i = 0; i < rest.length; i++) hash = Math.imul(hash ^ rest.charCodeAt(i), 16777619)
   return hash >>> 0
 }

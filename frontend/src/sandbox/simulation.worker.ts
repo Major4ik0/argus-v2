@@ -1,4 +1,6 @@
-import { createWorkerEngine, transferable } from './workerProtocol.ts'
+import { makeWorldAsync } from './world.ts'
+import { saveVersion } from './storage.ts'
+import { createWorkerEngine, transferable, validGeneration } from './workerProtocol.ts'
 import type { WorkerRequest, WorkerResponse } from './workerProtocol.ts'
 import { openStorage, SaveConflict, worldStore } from './worldStore.ts'
 
@@ -9,6 +11,20 @@ const scope = self as unknown as {
 const handle = createWorkerEngine()
 
 scope.onmessage = async ({ data }) => {
+  if (data?.type === 'generate') {
+    const header = { requestId: data.requestId, revision: 0 }
+    const signal = new AbortController().signal
+    try {
+      if (!validGeneration(data)) throw new Error('Некорректные параметры генерации.')
+      const world = await makeWorldAsync(data.seed, data.kind, data.options, signal, value =>
+        scope.postMessage({ ...header, type: 'progress', value }, []))
+      const answer = { ...header, type: 'snapshot' as const, world: { ...world, version: saveVersion } }
+      scope.postMessage(answer, transferable(answer))
+    } catch (error) {
+      scope.postMessage({ ...header, type: 'error', reason: error instanceof Error ? error.message : String(error) }, [])
+    }
+    return
+  }
   if (data?.type === 'persist') {
     const started = performance.now()
     const result = handle({ type: 'snapshot', requestId: data.requestId })

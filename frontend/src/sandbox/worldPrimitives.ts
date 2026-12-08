@@ -1,4 +1,5 @@
-import { manhattan, searchGrid, size } from './navigation.ts'
+import { trees } from './landscape.ts'
+import { manhattan, searchGrid } from './navigation.ts'
 
 import type { World } from './model.ts'
 
@@ -26,8 +27,8 @@ export function land(world: World, at: number) {
 
 export function searchLand(world: World, from: number, radius: number, match: (at: number) => boolean,
   budget = 1 + 2 * radius * (radius + 1), destination?: number) {
-  return searchGrid({ starts: [from], passable: at => land(world, at), radius, goal: match, budget,
-    lowerBound: destination === undefined ? undefined : at => manhattan(at, destination) })
+  return searchGrid({ size: world.size, starts: [from], passable: at => land(world, at), radius, goal: match, budget,
+    lowerBound: destination === undefined ? undefined : at => manhattan(at, destination, world.size) })
 }
 
 export function reach(world: World, from: number, radius: number, match: (at: number) => boolean) {
@@ -36,6 +37,7 @@ export function reach(world: World, from: number, radius: number, match: (at: nu
 }
 
 export function weather(world: World, x: number, y: number, radius: number, ignite: boolean) {
+  const { size } = world
   const fire = new Set(world.fire)
   for (let dy = -radius; dy <= radius; dy++) {
     for (let dx = -radius; dx <= radius; dx++) {
@@ -43,12 +45,12 @@ export function weather(world: World, x: number, y: number, radius: number, igni
           y + dy < 0 || y + dy >= size) continue
       const at = (y + dy) * size + x + dx
       if (!ignite) fire.delete(at)
-      else if (fire.size < 512 && (world.terrain[at] === 4 || world.houses.some(h => h.at === at))) fire.add(at)
+      else if (fire.size < 512 && (trees(world, at) || world.houses.some(h => h.at === at))) fire.add(at)
     }
   }
   world.fire = [...fire]
 }
 
-export function separation(a: number, b: number) {
+export function separation(a: number, b: number, size = 512) {
   return Math.hypot(a % size - b % size, (a / size | 0) - (b / size | 0))
 }

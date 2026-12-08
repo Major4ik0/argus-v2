@@ -1,8 +1,9 @@
+import { canBuild, rock as isRock, sea, underwater } from './landscape.ts'
 import { identify } from './entities.ts'
 import { depositAt, indexDeposits } from './spatial.ts'
 import { record } from './events.ts'
 import { cultureDefaults, hasExpertise, teach } from './society.ts'
-import { land, neighbors, reach, searchLand, separation, shade, size } from './worldPrimitives.ts'
+import { land, neighbors, reach, searchLand, separation, shade } from './worldPrimitives.ts'
 import type { Building, BuildingKind, Deposit, Job, Profession, Settler, Tool, Trait, Village, World } from './model.ts'
 
 export { buildingNames, professions, traits, traitEffects, toolNames, resourceNames } from './registries.ts'
@@ -19,7 +20,7 @@ export const villageDefaults = () => ({ ...cultureDefaults(), stone: 0, ore: 0, 
 export const newBuilding = (at: number, village: number, kind: BuildingKind, work: number, deposit: number | null = null): Building =>
   ({ at, village, kind, work, deposit, level: work ? 0 : 1, priority: false })
 
-export function seedDeposits(terrain: Uint8Array, seed: number) {
+export function seedDeposits(terrain: Uint8Array, seed: number, size = Math.sqrt(terrain.length)) {
   const deposits: Deposit[] = []
   for (let y = 8; y < size - 8; y += 14) {
     for (let x = 8; x < size - 8; x += 14) {
@@ -53,7 +54,7 @@ export function phase(world: World, v: Village) {
   if (!built('workshop')) return `${stage} · мастерская: нужно ${Math.max(0, 9 - v.wood)} дерева и ${Math.max(0, 6 - v.stone)} камня. Камень ищут на суше у скал и россыпей.`
   if (!v.stonePick) return `${stage} · каменная кирка: нужно ${Math.max(0, 2 - v.wood)} дерева и ${Math.max(0, 3 - v.stone)} камня.`
   if (!built('mine')) {
-    const ore = world.deposits.some(d => d.revealed && d.kind === 'ore' && d.remaining && separation(d.at, v.center) <= 32)
+    const ore = world.deposits.some(d => d.revealed && d.kind === 'ore' && d.remaining && separation(d.at, v.center, world.size) <= 32)
     return `${stage} · шахта: ${ore ? `нужно ${Math.max(0, 9 - v.wood)} дерева, ${Math.max(0, 5 - v.stone)} камня и место у руды` : 'разведчик ищет железную руду поблизости'}.`
   }
   if (!built('forge')) return `${stage} · кузница: нужно ${Math.max(0, 10 - v.wood)} дерева, ${Math.max(0, 8 - v.stone)} камня и ${Math.max(0, 4 - v.ore)} руды.`
@@ -77,10 +78,11 @@ export function planBuildings(world: World, village: Village, population: number
   const place = (kind: BuildingKind, wood: number, stone: number, ore = 0, deposit?: Deposit) => {
     if (village.wood < wood || village.stone < stone || village.ore < ore) return false
     const site = reach(world, village.center, 30, at =>
-      (kind === 'port' ? world.terrain[at] >= 2 && world.terrain[at] <= 3 &&
-        neighbors(at).some(tile => world.terrain[tile] < 2) : world.terrain[at] === 3) &&
-      !occupied.has(at) && separation(at, village.center) > 1 &&
-      (!deposit || separation(at, deposit.at) <= 3))
+      (kind === 'port' ? (world.generation ? canBuild(world, at) : world.terrain[at] >= 2 && world.terrain[at] <= 3) &&
+        neighbors(at, world.size).some(tile => sea(world, tile)) :
+        world.generation ? canBuild(world, at) && (kind !== 'farm' || world.layers.fertility[at] >= 55) : world.terrain[at] === 3) &&
+      !occupied.has(at) && separation(at, village.center, world.size) > 1 &&
+      (!deposit || separation(at, deposit.at, world.size) <= 3))
     if (!site) return false
     village.wood -= wood
     village.stone -= stone
@@ -96,8 +98,8 @@ export function planBuildings(world: World, village: Village, population: number
   if (village.stonePick && has('workshop') && !has('forge') && place('forge', 10, 8, 4)) return
   const activeMines = local.filter(b => b.kind === 'mine' && world.deposits.some(d => d.at === b.deposit && d.remaining))
   if (village.stonePick && has('workshop') && activeMines.length < 3) {
-    const candidates = indexDeposits(world).within(village.center, 30).filter(d => world.terrain[d.at] >= 2 && d.revealed && d.kind !== 'stone' && d.remaining > 0 &&
-      separation(d.at, village.center) <= 30 && !world.houses.some(b => b.deposit === d.at))
+    const candidates = indexDeposits(world).within(village.center, 30).filter(d => !underwater(world, d.at) && d.revealed && d.kind !== 'stone' && d.remaining > 0 &&
+      separation(d.at, village.center, world.size) <= 30 && !world.houses.some(b => b.deposit === d.at))
     const needsIron = !activeMines.some(b => world.deposits.some(d => d.at === b.deposit && d.kind === 'ore'))
     const deposit = candidates.find(d => d.kind === (needsIron ? 'ore' : 'gem'))
     if (deposit && place('mine', 9, 5, 0, deposit)) return
@@ -163,16 +165,16 @@ export function chooseIndustry(world: World, p: Settler, v: Village, local: Buil
     else if (farm && allow('farm') && v.food < 24 && group === 0) targets = direct(farm, 'farm')
     else if (allow('scout') && (p.trait === 'prospector' || profession === 'scout' || group === 0 || !hasForestWork)) {
       const radius = p.trait === 'prospector' ? 46 : 32
-      targets = indexDeposits(world).within(v.center, radius).filter(d => world.terrain[d.at] >= 2 && !d.revealed)
-        .flatMap(d => [d.at, ...neighbors(d.at)].filter(at => land(world, at)).map(at => ({ at, job: 'scout' as const })))
+      targets = indexDeposits(world).within(v.center, radius).filter(d => !underwater(world, d.at) && !d.revealed)
+        .flatMap(d => [d.at, ...neighbors(d.at, world.size)].filter(at => land(world, at)).map(at => ({ at, job: 'scout' as const })))
     }
     if (!targets?.length && allow('stone') && v.stone < 28 &&
         (v.wood >= 7 || !hasForestWork || profession === 'stone') && (group === 3 || !hasForestWork || profession === 'stone')) {
-      targets = indexDeposits(world).within(v.center, 32).filter(d => world.terrain[d.at] >= 2 && d.kind === 'stone' && d.remaining)
-        .flatMap(d => [d.at, ...neighbors(d.at)].filter(at => land(world, at)).map(at => ({ at, job: 'stone' as const })))
-      if (!targets.length) {
-        const rock = reach(world, p.at, 32, at => neighbors(at).some(tile => world.terrain[tile] === 5))
-        if (rock && separation(v.center, rock.at) <= 36) return { ...rock, job: 'stone' as const }
+      targets = indexDeposits(world).within(v.center, 32).filter(d => !underwater(world, d.at) && d.kind === 'stone' && d.remaining)
+        .flatMap(d => [d.at, ...neighbors(d.at, world.size)].filter(at => land(world, at)).map(at => ({ at, job: 'stone' as const })))
+      if (!targets.length && !world.generation) {
+        const rock = reach(world, p.at, 32, at => neighbors(at, world.size).some(tile => isRock(world.terrain[tile])))
+        if (rock && separation(v.center, rock.at, world.size) <= 36) return { ...rock, job: 'stone' as const }
       }
     }
   }
@@ -196,7 +198,7 @@ export function performIndustry(world: World, p: Settler, v: Village, local: Bui
   const at = p.at
   const b = local.find(building => building.at === at)
   const limit = local.some(building => building.kind === 'store' && building.level) ? 120 : 60
-  const nearby = [at, ...neighbors(at)]
+  const nearby = [at, ...neighbors(at, world.size)]
   if (job === 'build' && b?.work) {
     b.work = Math.max(0, b.work - (p.skills.build >= 20 ? 2 : 1))
     if (b.work === 0) {
@@ -205,7 +207,7 @@ export function performIndustry(world: World, p: Settler, v: Village, local: Bui
       record(world, `${buildingName(b)}: работы завершены (${personName(p)}).`, 'construction', 'industry', [{ kind: 'person', id: p.id }, { kind: 'village', id: v.id }], at, { building: b.kind, level: b.level })
     }
   } else if (job === 'scout') {
-    const deposit = world.deposits.find(d => world.terrain[d.at] >= 2 && !d.revealed && nearby.includes(d.at))
+    const deposit = world.deposits.find(d => !underwater(world, d.at) && !d.revealed && nearby.includes(d.at))
     if (!deposit) return
     deposit.revealed = true
     if (deposit.kind === 'gem' || shade(deposit.at, p.id, world.seed) > .84) {
@@ -214,18 +216,20 @@ export function performIndustry(world: World, p: Settler, v: Village, local: Bui
       record(world, `${personName(p)} нашёл редкую вещь у залежи (${resourceNames[deposit.kind]}).`, 'discovery', 'industry', [{ kind: 'person', id: p.id }], deposit.at, { resource: deposit.kind, rare: true })
     } else record(world, `${personName(p)} разведал залежь: ${resourceNames[deposit.kind]}.`, 'discovery', 'industry', [{ kind: 'person', id: p.id }], deposit.at, { resource: deposit.kind })
   } else if (job === 'stone' || (job === 'mine' && b?.kind === 'mine' && b.level)) {
-    const deposit = world.deposits.find(d => world.terrain[d.at] >= 2 && d.remaining && (job === 'stone' ? d.kind === 'stone' && nearby.includes(d.at) : d.at === b?.deposit))
-    const rock = nearby.some(tile => world.terrain[tile] === 5)
-    if (!deposit && (job !== 'stone' || !rock)) return
+    const deposit = world.deposits.find(d => !underwater(world, d.at) && d.remaining && (job === 'stone' ? d.kind === 'stone' && nearby.includes(d.at) : d.at === b?.deposit))
+    const rock = nearby.some(tile => isRock(world.terrain[tile]))
+    if (!deposit && (job !== 'stone' || !rock || world.generation)) return
     const quantity = 2 + Number(hasExpertise(v, 'craft')) + Number(p.skills[job] >= 20) + workBonus(p, v, 'pick')
     const kind = deposit?.kind ?? 'stone'
+    if (kind !== 'stone' && kind !== 'ore' && kind !== 'gem') return
     const obtained = Math.min(quantity, deposit?.remaining ?? quantity, limit - v[kind])
     if (obtained <= 0) return
     if (deposit) { deposit.remaining -= obtained; deposit.revealed = true }
     v[kind] += obtained
     teach(world, v, 'craft')
   } else if (job === 'farm' && b?.kind === 'farm' && b.level) {
-    v.food = Math.min(240, v.food + 4 + (hasExpertise(v, 'land') ? 2 : 0) + Number(p.skills.farm >= 20) + workBonus(p, v, 'hoe'))
+    const fertility = world.generation ? Math.max(1, Math.round(world.layers.fertility[at] / 48)) : 4
+    v.food = Math.min(240, v.food + fertility + (hasExpertise(v, 'land') ? 2 : 0) + Number(p.skills.farm >= 20) + workBonus(p, v, 'hoe'))
     teach(world, v, 'land', 2)
   } else if (job === 'craft' && b?.level && (b.kind === 'forge' || b.kind === 'workshop')) {
     const iron = b.kind === 'forge'

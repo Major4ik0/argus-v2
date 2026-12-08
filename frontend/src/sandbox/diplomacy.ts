@@ -68,7 +68,7 @@ function advance(world: World, c: Campaign) {
   if (!land(world, c.at)) return withdraw(world, c, 'Путь затоплен.')
   if (c.at !== target.center) {
     const next = c.route.at(-1)
-    if (next === undefined || !land(world, next) || c.route[0] !== target.center || !neighbors(c.at).includes(next)) {
+    if (next === undefined || !land(world, next) || c.route[0] !== target.center || !neighbors(c.at, world.size).includes(next)) {
       const replacement = reach(world, c.at, 55, at => at === target.center)
       if (!replacement) return withdraw(world, c, 'Путь к поселению перекрыт.')
       c.route = replacement.route
@@ -127,11 +127,11 @@ export function stepDiplomacy(world: World) {
     }
   }
   const towns = world.villages
-  const near = spatialGrid(towns, v => v.center)
+  const near = spatialGrid(towns, v => v.center, world.size)
   for (let index = 0, searchesLeft = 4; index < towns.length && searchesLeft; index++) {
     const a = towns[(Math.floor(world.tick / 48) + index) % towns.length]
     for (const b of near.within(a.center, 48)) {
-      if (b.state === a.state || separation(a.center, b.center) > 48 || !searchesLeft) continue
+      if (b.state === a.state || separation(a.center, b.center, world.size) > 48 || !searchesLeft) continue
       searchesLeft--
       if (!reach(world, a.center, 55, at => at === b.center)) continue
       const pair = ensure(world, a.state, b.state)
@@ -151,7 +151,7 @@ export function stepDiplomacy(world: World) {
         rich.food -= 6
         poor.food += 6
         record(world, `${stateName(rich.state)} отправил союзникам продовольствие.`, 'trade', 'diplomacy', [{ kind: 'village', id: rich.id }, { kind: 'village', id: poor.id }], rich.center, { food: 6 })
-      } else if (pair.stance === 'neutral' && separation(a.center, b.center) <= 38) {
+      } else if (pair.stance === 'neutral' && separation(a.center, b.center, world.size) <= 38) {
         pair.trust = Math.max(-100, pair.trust - 18)
       }
       if (pair.stance === 'neutral' && pair.trust >= 60) setStance(world, pair.a, pair.b, 'alliance', 'Совместная торговля укрепила доверие.')

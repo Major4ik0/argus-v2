@@ -1,3 +1,4 @@
+import type { GenerationSettings, Landscape, mapKinds } from './landscape.ts'
 import type {
   buildingNames, eventTypes, fauna, laws, missionNames, powers, professions,
   resourceNames, stances, toolNames, traditions, traits, voyageStates,
@@ -59,9 +60,9 @@ export type GameEvent = {
   importance: typeof eventTypes[EventType]['importance']; source: string; entities: EntityRef[]
   at: number | null; data: EventData; label: string
 }
-export type MapKind = 'archipelago' | 'continents' | 'island'
+export type MapKind = keyof typeof mapKinds
 export type World = {
-  kind: MapKind; fire: number[]; events: string[]; history: GameEvent[]; nextEventId: number
+  kind: MapKind; size: number; generation: GenerationSettings | null; layers: Landscape; fire: number[]; events: string[]; history: GameEvent[]; nextEventId: number
   seed: number; tick: number; nextId: number; nextObjectId: number; terrain: Uint8Array
   villages: Village[]; people: Settler[]; houses: Building[]; deposits: Deposit[]
   ships: Vessel[]; voyages: VoyageLog[]; seaSurvey: SurveyProgress

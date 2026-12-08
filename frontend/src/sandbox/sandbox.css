@@ -188,3 +188,11 @@
 .li-graphics { display: grid; gap: .45rem; }
 .li-graphics label { display: inline-flex; gap: .4rem; margin: .25rem .75rem .25rem 0; align-items: center; }
 .li-graphics output { margin-right: .9rem; color: var(--muted); }
+
+.li-generation { grid-column: 1 / -1; }
+.li-generation label { display: inline-flex; gap: .25rem; align-items: center; margin: .25rem .5rem .25rem 0; }
+.li-generation input { width: 4.5rem; }
+.li-map-view { position: absolute; z-index: 1; top: .55rem; right: .6rem; padding: .25rem .4rem; border-radius: .25rem; background: #182b2be8; }
+.li-cell-inspect { padding: .65rem .8rem; background: #21322d; border: 1px solid var(--line); line-height: 1.4; }
+.li-land-tools label { display: block; margin: .45rem 0; }
+.li-land-tools input, .li-land-tools select { max-width: 100%; }

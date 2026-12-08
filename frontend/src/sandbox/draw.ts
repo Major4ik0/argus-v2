@@ -1,8 +1,10 @@
-import { surfaces } from './registries.ts'
+import { influenceRadius } from './cellView.ts'
+import type { MapView } from './cellView.ts'
+import { biomeAt, surfaces } from './registries.ts'
 import type { Graphics } from './graphics.ts'
 import { personName } from './industry.ts'
 import { isAdult } from './society.ts'
-import { cells, shade, size, stateColors } from './world.ts'
+import { shade, stateColors } from './world.ts'
 import type { World } from './world.ts'
 
 const shirts = ['#fae3aa', '#d78161', '#f3bb64', '#b4d7bd']
@@ -10,12 +12,51 @@ const shirts = ['#fae3aa', '#d78161', '#f3bb64', '#b4d7bd']
 export function renderer(canvas: HTMLCanvasElement) {
   const view = canvas.getContext('2d')!
   const layer = document.createElement('canvas')
-  layer.width = layer.height = size
+  let size = 0, cells = 0
   const map = layer.getContext('2d')!
-  const pixels = map.createImageData(size, size)
+  let pixels: ImageData
   const dirty = new Set<number>()
   const chunkSize = 16
-  const rowChunks = size / chunkSize
+  let rowChunks = 0
+  let mode: MapView = 'normal'
+  let territory: Uint8Array | undefined
+  let influenceKey = ''
+  let depositKey = ''
+  let resourceTiles = new Set<number>()
+  const full = () => { for (let i = 0; i < rowChunks ** 2; i++) dirty.add(i) }
+
+  function overlays(world: World) {
+    if (mode === 'resources') {
+      const tiles = world.deposits.filter(d => d.revealed && d.remaining).map(d => d.at)
+      const key = tiles.join(',')
+      if (key !== depositKey) {
+        const previous = resourceTiles
+        resourceTiles = new Set(tiles)
+        for (const at of previous) if (!resourceTiles.has(at)) mark(at)
+        for (const at of resourceTiles) if (!previous.has(at)) mark(at)
+        depositKey = key
+      }
+    }
+    if (mode !== 'territory') return
+    const key = world.villages.map(v => `${v.center}:${v.state}`).join(',')
+    if (key === influenceKey && territory) return
+    influenceKey = key
+    territory = new Uint8Array(cells)
+    const distances = new Uint16Array(cells)
+    distances.fill(influenceRadius ** 2 + 1)
+    for (const town of world.villages) {
+      const cx = town.center % size, cy = town.center / size | 0
+      for (let dy = -influenceRadius; dy <= influenceRadius; dy++) for (let dx = -influenceRadius; dx <= influenceRadius; dx++) {
+        const x = cx + dx, y = cy + dy
+        if (x < 0 || y < 0 || x >= size || y >= size) continue
+        const squared = dx * dx + dy * dy, at = y * size + x
+        if (squared >= distances[at]) continue
+        distances[at] = squared
+        territory[at] = 1 + town.state % stateColors.length
+      }
+    }
+    full()
+  }
 
   function pixel(world: World, at: number) {
     const x = at % size, y = at / size | 0
@@ -29,7 +70,25 @@ export function renderer(canvas: HTMLCanvasElement) {
     if (tile === 3 && spot > .94) tone += 23
     if (tile === 4) tone += north === 4 ? -9 : 18
     if (tile === 5 && north !== 5) tone += 30
-    const rgb = surfaces[tile as keyof typeof surfaces].color
+    const surface = surfaces[tile as keyof typeof surfaces]
+    let rgb = surface.color
+    const layers = world.layers, biome = biomeAt(layers.biome[at])
+    if (mode === 'biome') rgb = biome.color
+    else if (mode === 'height') rgb = [layers.height[at], layers.height[at], layers.height[at]]
+    else if (mode === 'temperature') rgb = [layers.temperature[at], 75, 255 - layers.temperature[at]]
+    else if (mode === 'moisture') rgb = [235 - layers.moisture[at] * .75, 105, layers.moisture[at]]
+    else if (mode === 'fertility') rgb = [120 - layers.fertility[at] * .32, layers.fertility[at], 54]
+    else if (mode === 'resources') rgb = resourceTiles.has(at) ? [255, 215, 100] : rgb.map(n => n * .53) as [number, number, number]
+    else if (mode === 'territory' && territory?.[at] && surface.walkable) {
+      const color = parseInt(stateColors[territory[at] - 1].slice(1), 16)
+      rgb = [color >> 16, color >> 8 & 255, color & 255]
+    } else if (mode === 'normal' && world.generation) {
+      if (surface.growth > 0) {
+        const shade = layers.vegetation[at] >= 160 ? .74 : 1
+        rgb = [(rgb[0] * .55 + biome.color[0] * .45) * shade, (rgb[1] * .55 + biome.color[1] * .45) * shade,
+          (rgb[2] * .55 + biome.color[2] * .45) * shade]
+      } else if (layers.water[at] >= 2 && tile === 1) rgb = [49, 118, 142]
+    }
     const offset = at * 4
     pixels.data[offset] = rgb[0] + tone
     pixels.data[offset + 1] = rgb[1] + tone
@@ -38,9 +97,14 @@ export function renderer(canvas: HTMLCanvasElement) {
   }
 
   function reset(world: World) {
-    for (let at = 0; at < cells; at++) pixel(world, at)
-    map.putImageData(pixels, 0, 0)
+    size = world.size
+    cells = size * size
+    rowChunks = size / chunkSize
+    layer.width = layer.height = size
+    pixels = map.createImageData(size, size)
     dirty.clear()
+    influenceKey = ''; territory = undefined; depositKey = ''; resourceTiles.clear()
+    full()
   }
 
   function mark(at: number) {
@@ -52,15 +116,18 @@ export function renderer(canvas: HTMLCanvasElement) {
   }
 
   function draw(world: World, x: number, y: number, scale: number, selected: number | undefined, hover: { x: number; y: number; radius: number } | undefined, graphics: Graphics) {
+    overlays(world)
+    let budget = 1024
     for (const chunk of dirty) {
+      if (!budget--) break
       const left = chunk % rowChunks * chunkSize
       const top = (chunk / rowChunks | 0) * chunkSize
       for (let cy = top; cy < top + chunkSize; cy++) {
         for (let cx = left; cx < left + chunkSize; cx++) pixel(world, cy * size + cx)
       }
       map.putImageData(pixels, 0, 0, left, top, chunkSize, chunkSize)
+      dirty.delete(chunk)
     }
-    dirty.clear()
 
     const dpr = Math.min(window.devicePixelRatio || 1, graphics.dpr)
     const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr)
@@ -103,9 +170,10 @@ export function renderer(canvas: HTMLCanvasElement) {
     }
 
     for (const deposit of world.deposits) {
-      if (!deposit.revealed || !deposit.remaining || scale < 2.5 || world.terrain[deposit.at] < 2) continue
+      if (!deposit.revealed || !deposit.remaining || scale < 2.5) continue
       const left = x + (deposit.at % size + .5) * scale
       const top = y + ((deposit.at / size | 0) + .5) * scale
+      if (left < -8 || top < -8 || left > w / dpr + 8 || top > h / dpr + 8) continue
       const pixel = Math.max(1, scale * .25)
       view.fillStyle = '#30342c'
       view.fillRect(left - 2 * pixel, top - pixel, 4 * pixel, 3 * pixel)
@@ -166,6 +234,7 @@ export function renderer(canvas: HTMLCanvasElement) {
     for (const animal of world.animals) {
       const left = x + (animal.at % size + .5) * scale
       const top = y + ((animal.at / size | 0) + .5) * scale
+      if (left < -8 || top < -8 || left > w / dpr + 8 || top > h / dpr + 8) continue
       const unit = Math.max(.85, scale * .24)
       view.fillStyle = animal.kind === 'fox' ? '#dc864b' : '#cbb17c'
       view.fillRect(left - 2 * unit, top, unit * 4, unit * 2)
@@ -237,5 +306,5 @@ export function renderer(canvas: HTMLCanvasElement) {
     }
   }
 
-  return { reset, mark, draw }
+  return { reset, mark, draw, get pending() { return dirty.size > 0 }, view(next: MapView) { mode = next; full() } }
 }

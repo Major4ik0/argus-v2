@@ -5,7 +5,7 @@ import type { Tradition } from './society.ts'
 import { portLabel } from './sailing.ts'
 import { buildingName, capacity, improvement, personName, phase, professions, resourceNames, toolLabel, traitEffects, traits } from './industry.ts'
 import type { Building, Profession, Trait } from './industry.ts'
-import { size, stateName, villageName } from './world.ts'
+import { stateName, villageName } from './world.ts'
 import type { Settler, Village, World } from './world.ts'
 
 export function date(tick: number) {
@@ -95,7 +95,7 @@ export function inspector(panel: HTMLElement, editor: HTMLDialogElement, dispatc
       workplace.replaceChildren(new Option('По профессии или автовыбор', ''))
       for (const building of world.houses) {
         if (building.village === p.village && assignable(building)) {
-          workplace.add(new Option(`${buildingName(building)} · ${building.at % size}, ${Math.floor(building.at / size)}`, String(building.at)))
+          workplace.add(new Option(`${buildingName(building)} · ${building.at % world.size}, ${Math.floor(building.at / world.size)}`, String(building.at)))
         }
       }
       workplace.value = p.assigned === null ? '' : String(p.assigned)

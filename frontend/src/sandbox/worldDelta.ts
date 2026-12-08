@@ -1,6 +1,6 @@
-import type { Settler, World } from './model.ts'
+import type { Deposit, Settler, World } from './model.ts'
 
-const sections = ['villages', 'houses', 'deposits', 'animals', 'ships', 'voyages', 'campaigns', 'relations',
+const sections = ['villages', 'houses', 'animals', 'ships', 'voyages', 'campaigns', 'relations',
   'laws', 'fever', 'fire', 'events', 'seaSurvey', 'nextId', 'nextObjectId', 'nextEventId'] as const satisfies readonly (keyof World)[]
 
 export type WorldDelta = {
@@ -8,6 +8,8 @@ export type WorldDelta = {
   people: World['people']
   motion: Float64Array
   removed: number[]
+  deposits: Deposit[]
+  removedDeposits: number[]
 }
 
 function equal(a: unknown, b: unknown): boolean {
@@ -29,6 +31,7 @@ function sameResident(a: Settler, b: Settler) {
 type View = { fields: Record<string, unknown>; people: Map<number, Settler> }
 export function projectWorld(world: World) {
   const view: View = { fields: {}, people: new Map(world.people.map(person => [person.id, structuredClone(person)])) }
+  const previousDeposits = new Map(world.deposits.map(deposit => [deposit.at, { ...deposit }]))
   for (const key of sections) view.fields[key] = structuredClone(world[key])
   return (): WorldDelta => {
     const changed: WorldDelta['people'] = []
@@ -56,13 +59,34 @@ export function projectWorld(world: World) {
     for (const key of sections) {
       if (!equal(world[key], view.fields[key])) fields[key] = view.fields[key] = structuredClone(world[key])
     }
-    return { fields, people: changed, motion: Float64Array.from(motion), removed }
+    const deposits: Deposit[] = []
+    const removedDeposits: number[] = []
+    const depositTiles = new Set<number>()
+    for (const deposit of world.deposits) {
+      depositTiles.add(deposit.at)
+      const before = previousDeposits.get(deposit.at)
+      if (before?.kind === deposit.kind && before.remaining === deposit.remaining && before.revealed === deposit.revealed &&
+          before.objectId === deposit.objectId) continue
+      const copy = { ...deposit }
+      previousDeposits.set(deposit.at, copy)
+      deposits.push(copy)
+    }
+    for (const at of previousDeposits.keys()) {
+      if (!depositTiles.has(at)) { previousDeposits.delete(at); removedDeposits.push(at) }
+    }
+    return { fields, people: changed, motion: Float64Array.from(motion), removed, deposits, removedDeposits }
   }
 }
 
 const index = new WeakMap<World, Map<number, Settler>>()
 export function applyWorldDelta(world: World, delta: WorldDelta) {
   Object.assign(world, delta.fields)
+  if (delta.deposits.length || delta.removedDeposits.length) {
+    const deposits = new Map(world.deposits.map(deposit => [deposit.at, deposit]))
+    for (const at of delta.removedDeposits) deposits.delete(at)
+    for (const deposit of delta.deposits) deposits.set(deposit.at, deposit)
+    world.deposits = [...deposits.values()]
+  }
   let people = index.get(world)
   if (!people) {
     people = new Map(world.people.map(person => [person.id, person]))

@@ -1,24 +1,62 @@
+import { flowTarget } from './generation.ts'
+import { layerKeys, legacyLandscape, mapKinds, mapSizes, validSettings } from './landscape.ts'
+import type { Landscape } from './landscape.ts'
 import { assignObjectIds, objectSequence, validObjectIds } from './entities.ts'
 import { migrateHistory, recentHistoryLimit } from './events.ts'
 import { animalLimit, buildingLimit, villageLimit } from './model.ts'
-import { buildingDefinitions, eventTypes, resources } from './registries.ts'
+import { buildingDefinitions, eventTypes, resources, deposits as depositRules, surfaceAt } from './registries.ts'
 import type { GameEvent } from './model.ts'
 import { cultureDefaults, familyDefaults, traditions } from './society.ts'
 import { campaignLimit, diplomacyDefaults, stances } from './diplomacy.ts'
 import { missionNames, shipLimit, surveyDefaults, voyageStates } from './sailing.ts'
 import { ecologyDefaults, fauna, populateFauna } from './ecology.ts'
-import { cells, land, neighbors, populationLimit, reach } from './world.ts'
+import { land, neighbors, populationLimit, reach } from './world.ts'
 import type { World } from './world.ts'
 
 import { buildingNames, newBuilding, professions, resourceNames, seedDeposits, settlerDefaults, toolNames, traits, villageDefaults } from './industry.ts'
 import type { Tool } from './industry.ts'
 
-export const saveVersion = 10
+export const saveVersion = 11
 
 export function snapshot(world: World) {
   const copy = structuredClone(world)
   assignObjectIds(copy)
   return { ...copy, version: saveVersion }
+}
+
+function pack(bytes: Uint8Array) {
+  let binary = ''
+  for (let from = 0; from < bytes.length; from += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(from, from + 8192))
+  }
+  return btoa(binary)
+}
+
+function unpack(text: string, count: number) {
+  if (!mapSizes.some(width => width * width === count) || text.length !== Math.ceil(count / 3) * 4) {
+    throw new Error('Неверная длина слоя')
+  }
+  const binary = atob(text)
+  if (binary.length !== count) throw new Error('Неверная длина слоя')
+  const bytes = new Uint8Array(count)
+  for (let index = 0; index < count; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+export function portableWorld(world: World) {
+  return { ...world, version: saveVersion, terrain: pack(world.terrain),
+    layers: Object.fromEntries(layerKeys.map(key => [key, pack(world.layers[key])])) }
+}
+
+function readLayers(value: unknown, count: number) {
+  if (!value || typeof value !== 'object') throw new Error('Нет слоёв ландшафта')
+  const layers = value as Record<string, unknown>
+  return Object.fromEntries(layerKeys.map(key => {
+    const layer = layers[key]
+    if (typeof layer === 'string') return [key, unpack(layer, count)]
+    if (!(layer instanceof Uint8Array) || layer.length !== count) throw new Error('Неверный слой ландшафта')
+    return [key, layer.slice()]
+  })) as Landscape
 }
 
 export function readWorld(input: unknown): World {
@@ -38,25 +76,42 @@ export function readWorld(input: unknown): World {
   } : legacy
   const integer = (value: number, min: number, max: number) =>
     Number.isSafeInteger(value) && value >= min && value <= max
+  const size = legacy.version >= 11 ? legacy.size : 512
+  const cells = size * size
   const point = (at: number) => integer(at, 0, cells - 1)
-  if ((!needsHistory && data.version !== 9 && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
+  const packedTerrain = typeof data.terrain === 'string' && data.version === saveVersion ? unpack(data.terrain, cells) : data.terrain
+  if (!mapSizes.some(width => width === size) || (!needsHistory && data.version !== 9 && data.version !== 10 && data.version !== saveVersion) || !integer(data.seed, 0, 999999) ||
       !integer(data.tick, 0, Number.MAX_SAFE_INTEGER - 1) ||
       !integer(data.nextId, 1, Number.MAX_SAFE_INTEGER - populationLimit) ||
-      !(data.terrain instanceof Uint8Array || Array.isArray(data.terrain)) ||
-      data.terrain.length !== cells || !data.terrain.every(value => integer(value, 0, 5)) ||
+      !(packedTerrain instanceof Uint8Array || Array.isArray(packedTerrain)) ||
+      packedTerrain.length !== cells || !packedTerrain.every(value => integer(value, 0, data.version < 11 ? 5 : 12)) ||
       !Array.isArray(data.villages) || data.villages.length > villageLimit ||
       !Array.isArray(data.people) || data.people.length > populationLimit ||
       !Array.isArray(data.houses) || data.houses.length > buildingLimit) throw new Error('Неверный формат мира')
 
-  if (!['archipelago', 'continents', 'island'].includes(data.kind) ||
+  if (!Object.hasOwn(mapKinds, data.kind) ||
       !Array.isArray(data.fire) || data.fire.length > 512 || !data.fire.every(point) ||
       !Array.isArray(data.events) || data.events.length > 20 ||
       !data.events.every(line => typeof line === 'string' && line.length <= 240)) throw new Error('Неверные данные мира')
-  const terrain = Uint8Array.from(data.terrain as ArrayLike<number>)
+  const terrain = packedTerrain instanceof Uint8Array ? packedTerrain.slice() : Uint8Array.from(packedTerrain)
+  const generation = data.version < 11 ? null : data.generation
+  if (generation === null ? size !== 512 : (!validSettings(generation) || generation.size !== size)) throw new Error('Неверные настройки генерации')
+  const layers = data.version < 11 ? legacyLandscape(terrain, size, data.seed) : readLayers(data.layers, cells)
+  if (data.version === saveVersion) for (let at = 0; at < cells; at++) {
+    if (layers.biome[at] > 15 || layers.water[at] > 5 || layers.flow[at] > 4 ||
+      (generation && (layers.water[at] > 0) !== (surfaceAt(terrain[at]).navigable || terrain[at] === 11))) {
+      throw new Error('Неверные слои клетки')
+    }
+    if (generation && layers.flow[at]) {
+      const next = flowTarget(at, layers.flow[at], size)
+      if (!neighbors(at, size).includes(next) || !layers.water[at] || !layers.water[next] ||
+          layers.height[next] >= layers.height[at]) throw new Error('Неверное течение реки')
+    }
+  }
   const savedFarms = new Map<number, number>()
   const ecology = needsEcology ? ecologyDefaults() : {}
   const world = old ? {
-    ...data, ...ecology, ...fleet, ...diplomacy, version: saveVersion, terrain, deposits: seedDeposits(terrain, data.seed),
+    ...data, ...ecology, ...fleet, ...diplomacy, version: saveVersion, terrain, size, generation, layers, deposits: seedDeposits(terrain, data.seed),
     houses: data.houses.map(b => b && newBuilding(b.at, b.village, 'house', 0)),
     people: data.people.map(p => p && ({ ...p, ...settlerDefaults(0) })),
     villages: data.villages.map(v => {
@@ -67,7 +122,7 @@ export function readWorld(input: unknown): World {
       const { farms: _farms, ...settlement } = v as typeof v & { farms?: number }
       return { ...settlement, ...villageDefaults(), state: legacy.version === 1 ? v.id : v.state }
     }),
-  } : { ...data, ...ecology, ...fleet, ...diplomacy, version: saveVersion, terrain }
+  } : { ...data, ...ecology, ...fleet, ...diplomacy, version: saveVersion, terrain, size, generation, layers }
   if (needsSociety) {
     world.people = world.people.map(p => p && ({ ...p, ...familyDefaults() }))
     world.villages = world.villages.map(v => v && ({ ...v, ...cultureDefaults() }))
@@ -97,10 +152,10 @@ export function readWorld(input: unknown): World {
     integer(tool.durability, 1, 100)
 
   const depositsByTile = new Set<number>()
-  if (!Array.isArray(world.deposits) || world.deposits.length > 1500) throw new Error('Неверные залежи')
+  if (!Array.isArray(world.deposits) || world.deposits.length > (data.version < 11 ? 1500 : 10000)) throw new Error('Неверные залежи')
   for (const d of world.deposits) {
     if (!d || !point(d.at) || depositsByTile.has(d.at) || !Object.hasOwn(resourceNames, d.kind) ||
-        !integer(d.remaining, 0, 60) || typeof d.revealed !== 'boolean') throw new Error('Неверная залежь')
+        !integer(d.remaining, 0, (data.version < 11 || !generation ? 60 : depositRules[d.kind].stock)) || typeof d.revealed !== 'boolean') throw new Error('Неверная залежь')
     depositsByTile.add(d.at)
   }
   const ids = new Set<number>()
@@ -140,7 +195,7 @@ export function readWorld(input: unknown): World {
     let at = p.at
     for (let i = p.route.length - 1; i >= 0; i--) {
       const next = p.route[i]
-      if (!point(next) || !neighbors(at).includes(next)) throw new Error('Неверный маршрут жителя')
+      if (!point(next) || !neighbors(at, size).includes(next)) throw new Error('Неверный маршрут жителя')
       at = next
     }
   }
@@ -198,7 +253,7 @@ export function readWorld(input: unknown): World {
     let at = ship.at
     for (let i = ship.route.length - 1; i >= 0; i--) {
       const next = ship.route[i]
-      if (!point(next) || !neighbors(at).includes(next)) throw new Error('Неверный морской маршрут')
+      if (!point(next) || !neighbors(at, size).includes(next)) throw new Error('Неверный морской маршрут')
       at = next
     }
     for (const id of ship.passengers) {
@@ -244,7 +299,7 @@ export function readWorld(input: unknown): World {
     let at = c.at
     for (let i = c.route.length - 1; i >= 0; i--) {
       const next = c.route[i]
-      if (!point(next) || !neighbors(at).includes(next)) throw new Error('Неверный маршрут ополчения')
+      if (!point(next) || !neighbors(at, size).includes(next)) throw new Error('Неверный маршрут ополчения')
       at = next
     }
   }

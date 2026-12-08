@@ -1,3 +1,11 @@
+import { inspectCell, mapViews } from './cellView.ts'
+import type { MapView } from './cellView.ts'
+import { editorTools } from './editor.ts'
+import type { EditorTool } from './editor.ts'
+import { generationKeys, mapKinds, mapSizes, settingsDefault, validSettings } from './landscape.ts'
+import type { GenerationSettings } from './landscape.ts'
+import { biomes, resourceNames } from './registries.ts'
+import type { Resource } from './registries.ts'
 import { generateWorld } from './workerClient.ts'
 import type { Command } from './commands.ts'
 import type { Surface } from './registries.ts'
@@ -7,17 +15,23 @@ import type { Stance } from './diplomacy.ts'
 import { fauna, powers, season } from './ecology.ts'
 import type { Power, Species } from './ecology.ts'
 import { date, inspector } from './inspection.ts'
-import { size, terrainNames, separation, stateName, villageName, stateColors } from './world.ts'
+import { terrainNames, separation, stateName, villageName, stateColors } from './world.ts'
 import { graphicsSettings } from './graphics.ts'
 import type { Graphics, Profile } from './graphics.ts'
 import { renderer } from './draw.ts'
-import { readWorld, saveVersion, snapshot } from './storage.ts'
+import { portableWorld, readWorld, saveVersion } from './storage.ts'
 import { importLimit, openStorage, saveError, worldStore } from './worldStore.ts'
 import type { WorldInfo, WorldStore } from './worldStore.ts'
 import { saveController } from './saveController.ts'
 import { liveRuntime } from './runtime.ts'
 import type { World, MapKind } from './world.ts'
 
+const generationLabels = {
+  land: 'Доля суши', islands: 'Число островов', sea: 'Уровень моря', mountains: 'Высота гор', rivers: 'Реки',
+  lakes: 'Озёра', humidity: 'Влажность', temperature: 'Температура', plants: 'Растительность', resources: 'Ресурсы',
+}
+const options = (values: Record<string, string>) => Object.entries(values).map(([id, name]) =>
+  `<option value="${id}">${name}</option>`).join('')
 const brushes = ['#20556e', '#388e8b', '#dabb79', '#88a853', '#4b7552', '#8e938a']
 const shell = `
   <section class="li-front">
@@ -29,9 +43,16 @@ const shell = `
     </div>
     <form class="li-settings" hidden>
       <label>Название <input name="name" maxlength="60" placeholder="Новый мир"></label>
-      <label>Тип карты <select name="kind"><option value="archipelago">Архипелаг</option><option value="continents">Континенты</option><option value="island">Большой остров</option></select></label>
+      <label>Тип карты <select name="kind">${options(mapKinds)}</select></label>
       <label>Сид <input name="seed" type="number" step="1" min="0" max="999999" placeholder="Случайный"></label>
-      <button class="li-primary" disabled>Создать мир</button><small>512 × 512 клеток</small>
+      <label>Размер карты <select name="worldSize">${mapSizes.map(size =>
+        `<option value="${size}" ${size === 512 ? 'selected' : ''}>${size} × ${size}${size === 1024 ? ' (эксперимент)' : ''}</option>`).join('')}</select></label>
+      <details class="li-generation"><summary>Параметры генерации</summary>
+        ${generationKeys.map(key => `<label>${generationLabels[key]} <input name="${key}" type="number" min="0" max="100" step="1" value="${settingsDefault[key]}" required></label>`).join('')}
+      </details>
+      <button class="li-primary" type="submit" disabled>Создать мир</button>
+      <progress data-generation max="100" value="0" hidden aria-label="Генерация мира"></progress>
+      <button type="button" data-action="cancel-generation" hidden>Отменить генерацию</button>
     </form>
     <p class="li-front-note" role="status"></p>
     <section class="li-worlds" aria-label="Сохранённые миры"></section>
@@ -74,8 +95,17 @@ const shell = `
       </details>
       <h2>Ландшафт</h2>
       <div class="li-brushes" aria-label="Кисти">
-        ${terrainNames.map((name, tile) => `<button data-tool="${tile}" aria-pressed="false"><i style="--swatch:${brushes[tile]}"></i>${name}</button>`).join('')}
+        ${terrainNames.map((name, tile) => `<button data-tool="${tile}" aria-pressed="false"><i style="--swatch:${brushes[tile] ?? '#b1ae9b'}"></i>${name}</button>`).join('')}
       </div>
+      <details class="li-report li-land-tools"><summary>Слои и ресурсы</summary>
+        <div class="li-tools">${Object.entries(editorTools).filter(([id]) => id !== 'surface').map(([id, name]) =>
+          `<button data-tool="edit:${id}">${name}</button>`).join('')}</div>
+        <label data-for-editor="biome" hidden>Биом <select data-edit-biome>${options(Object.fromEntries(Object.entries(biomes).map(([id, data]) => [id, data.name])))}</select></label>
+        <label data-for-editor="deposit" hidden>Ресурс <select data-edit-resource>${options(resourceNames)}</select></label>
+        <label data-for-editor="climate" hidden>Значение (0–255) <input data-edit-value type="number" min="0" max="255" value="128"></label>
+        <div class="li-segment"><button data-action="undo" title="Ctrl+Z">Отменить правку</button>
+          <button data-action="redo" title="Ctrl+Y">Повторить правку</button></div>
+      </details>
       <h2>Размер кисти</h2>
       <div class="li-segment li-sizes" aria-label="Размер кисти">
         <button data-radius="1" aria-pressed="false">Малая</button>
@@ -87,6 +117,7 @@ const shell = `
     <main class="li-stage">
       <div class="li-map">
         <canvas tabindex="0" aria-label="Карта живых островов"></canvas>
+        <label class="li-map-view">Слой карты <select data-map-view>${options(mapViews)}</select></label>
         <div class="li-map-label"><i></i> <b class="li-map-kind">Мир</b> <span class="li-map-seed"></span><span data-value="season"></span></div>
         <div class="li-zoom" aria-label="Управление камерой">
           <button data-action="plus" aria-label="Приблизить">＋</button>
@@ -95,6 +126,7 @@ const shell = `
           <button data-action="fit" aria-label="Показать весь мир">⌂</button>
         </div>
       </div>
+      <section class="li-cell-inspect" aria-label="Клетка мира" hidden></section>
       <section class="li-inspect" aria-label="Обзор" hidden></section>
       <div class="li-under">
         <div class="li-clock">
@@ -245,6 +277,37 @@ export function mountSandbox(root: HTMLElement) {
   let visualRevision = 0
   let readoutDirty = true
   let zoom = 1
+  let size = 512
+  let chosenCell: number | undefined
+  let generationAbort: AbortController | undefined
+  const generationProgress = get<HTMLProgressElement>('[data-generation]')
+  const cancelGeneration = get<HTMLButtonElement>('[data-action=cancel-generation]')
+  const cellPanel = get('.li-cell-inspect')
+
+  function updateCell() {
+    if (!world || chosenCell === undefined) { cellPanel.hidden = true; return }
+    const info = inspectCell(world, chosenCell)
+    const title = document.createElement('strong')
+    title.textContent = info.title
+    cellPanel.replaceChildren(title, ...info.detail.map(line => {
+      const row = document.createElement('div')
+      row.textContent = line
+      return row
+    }))
+    cellPanel.hidden = false
+  }
+
+  function editPoints(points: number[]) {
+    const id = tool.slice(5) as EditorTool
+    const value = id === 'biome' ? Number(get<HTMLSelectElement>('[data-edit-biome]').value) :
+      id === 'deposit' ? get<HTMLSelectElement>('[data-edit-resource]').value as Resource :
+      Number(get<HTMLInputElement>('[data-edit-value]').value)
+    for (let from = 0; from < points.length; from += 64) {
+      const batch = points.slice(from, from + 64)
+      if (tool.startsWith('edit:')) void dispatch({ type: 'edit', tool: id, value, points: batch, radius })
+      else void dispatch({ type: 'terrain', points: batch, radius, surface: Number(tool) as Surface })
+    }
+  }
   let center: CameraPoint = { x: size / 2, y: size / 2 }
   let hover: CameraPoint | undefined
   let stroke: Stroke | undefined
@@ -333,11 +396,13 @@ export function mountSandbox(root: HTMLElement) {
       return
     }
     if (tool === 'look') {
-      const match = spatialGrid(world.houses, b => b.at).nearest(at, Math.max(1, 6 / camera().scale))
-      const building = match && { at: match.at, distance: separation(match.at, at) }
-      const village = spatialGrid(world.villages, v => v.center).nearest(at, Math.max(2, 8 / camera().scale))
-      const person = spatialGrid(world.people, p => p.at).nearest(at, Math.max(1, 6 / camera().scale))
-      const best = person ? separation(person.at, at) : Infinity
+      chosenCell = at
+      updateCell()
+      const match = spatialGrid(world.houses, b => b.at, world.size).nearest(at, Math.max(1, 6 / camera().scale))
+      const building = match && { at: match.at, distance: separation(match.at, at, size) }
+      const village = spatialGrid(world.villages, v => v.center, world.size).nearest(at, Math.max(2, 8 / camera().scale))
+      const person = spatialGrid(world.people, p => p.at, world.size).nearest(at, Math.max(1, 6 / camera().scale))
+      const best = person ? separation(person.at, at, size) : Infinity
       selected = person?.id
 
       if (building && (selected === undefined || building.distance <= best)) {
@@ -350,7 +415,7 @@ export function mountSandbox(root: HTMLElement) {
       return
     }
     if (tool !== 'move') {
-      dispatch({ type: 'terrain', points: [at], radius, surface: Number(tool) as Surface })
+      editPoints([at])
     }
   }
 
@@ -424,20 +489,23 @@ export function mountSandbox(root: HTMLElement) {
       }))
     }
     inspect.render(world)
+    updateCell()
     updateDiplomacy()
   }
 
   function replace(next: World) {
     world = next
+    size = next.size
     engine?.stop()
     delete root.dataset.runtime
     engine = liveRuntime(next, draw.mark, changed, message, mode => { root.dataset.runtime = mode })
     for (const input of root.querySelectorAll<HTMLInputElement>('[data-law]')) {
       input.checked = next.laws[input.dataset.law as keyof World['laws']]
     }
-    get('.li-map-kind').textContent = { archipelago: 'Архипелаг', continents: 'Континенты', island: 'Большой остров' }[next.kind]
-    get('.li-map-seed').textContent = `512 × 512 · сид ${next.seed}`
+    get('.li-map-kind').textContent = mapKinds[next.kind]
+    get('.li-map-seed').textContent = `${size} × ${size} · сид ${next.seed}`
     selected = undefined
+    chosenCell = undefined
     inspect.select()
     engine?.resetClock()
     zoom = 1
@@ -463,7 +531,7 @@ export function mountSandbox(root: HTMLElement) {
       const view = camera()
       const cursor = hover && (isBrush(tool) || Object.hasOwn(powers, tool)) && !touches.size ? { ...hover, radius } : undefined
       const key = `${visualRevision}:${view.x}:${view.y}:${view.scale}:${canvas.clientWidth}:${canvas.clientHeight}:${window.devicePixelRatio}:${selected}:${cursor?.x}:${cursor?.y}:${cursor?.radius}`
-      if (drawn !== key && now - lastDraw >= 1000 / renderOptions.fps - 1) {
+      if ((drawn !== key || draw.pending) && now - lastDraw >= 1000 / renderOptions.fps - 1) {
         draw.draw(world, view.x, view.y, view.scale, selected, cursor, renderOptions)
         lastDraw = now
         drawn = key
@@ -599,11 +667,10 @@ export function mountSandbox(root: HTMLElement) {
   }
 
   function exportFile(next: World) {
-    const saved = snapshot(next)
-    downloadJson(`living-islands-${next.seed}.json`, { ...saved, terrain: Array.from(saved.terrain) })
+    downloadJson(`living-islands-${next.seed}.json`, portableWorld(next))
   }
 
-  function isBrush(value: string) { return /^\d$/.test(value) || value === 'fire' || value === 'rain' }
+  function isBrush(value: string) { return /^\d+$/.test(value) || value.startsWith('edit:') || value === 'fire' || value === 'rain' }
 
   function showGame() {
     playing = true
@@ -620,8 +687,33 @@ export function mountSandbox(root: HTMLElement) {
       const fields = new FormData(settings)
       const seed = String(fields.get('seed') ?? '')
       const title = String(fields.get('name') ?? '').trim() || 'Новый мир'
-      await newWorld(title, await generateWorld(seed ? Number(seed) : undefined, fields.get('kind') as MapKind, events.signal))
-      settings.reset()
+      const options = Object.fromEntries(generationKeys.map(key => [key, Number(fields.get(key))])) as GenerationSettings
+      options.size = Number(fields.get('worldSize')) as GenerationSettings['size']
+      if (!validSettings(options)) throw new Error('Проверь размер и параметры генерации.')
+      const controller = new AbortController()
+      generationAbort = controller
+      const abort = () => controller.abort()
+      events.signal.addEventListener('abort', abort, { once: true })
+      const submit = settings.querySelector<HTMLButtonElement>('button[type=submit]')!
+      submit.disabled = true
+      generationProgress.hidden = cancelGeneration.hidden = false
+      generationProgress.value = 0
+      try {
+        const next = await generateWorld(seed ? Number(seed) : undefined, fields.get('kind') as MapKind, options,
+          controller.signal, progress => { generationProgress.value = progress })
+        if (!controller.signal.aborted) {
+          await newWorld(title, next)
+          settings.reset()
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) throw error
+        message('Генерация отменена.')
+      } finally {
+        events.signal.removeEventListener('abort', abort)
+        generationAbort = undefined
+        generationProgress.hidden = cancelGeneration.hidden = true
+        submit.disabled = false
+      }
     })
   }, listen)
 
@@ -629,6 +721,10 @@ export function mountSandbox(root: HTMLElement) {
     refreshReadout()
     const input = event.target as HTMLInputElement
     if (input === (graphicsForm as HTMLElement)) { graphics.update(graphicsForm.value as Profile | 'auto'); updateGraphics() }
+    if (input.hasAttribute('data-map-view')) {
+      draw.view(input.value as MapView)
+      drawn = ''
+    }
     const key = input.dataset.graphics
     if (key) {
       graphics.update(graphics.selected, { [key]: key === 'names' ? input.checked : Number(input.value) })
@@ -646,6 +742,8 @@ export function mountSandbox(root: HTMLElement) {
     if (!button) return
     const { action, radius: brushSize, speed: rate, tool: nextTool } = button.dataset
     if (button.dataset.amount) { amount = Number(button.dataset.amount); pressed('amount', button.dataset.amount) }
+    if (action === 'cancel-generation') generationAbort?.abort()
+    if (action === 'undo' || action === 'redo') void dispatch({ type: action })
     if (action === 'settings') settings.hidden = !settings.hidden
     if (action === 'continue' && worlds.length) void perform(() => loadWorld(worlds[0]))
     const entry = button.dataset.world && worlds.find(item => item.id === button.dataset.world)
@@ -700,6 +798,12 @@ export function mountSandbox(root: HTMLElement) {
     refreshReadout()
     if (nextTool !== undefined) {
       tool = nextTool
+      const id = tool.slice(5)
+      for (const field of root.querySelectorAll<HTMLElement>('[data-for-editor]')) {
+        field.hidden = field.dataset.forEditor === 'climate' ? !['temperature', 'moisture', 'fertility'].includes(id) :
+          field.dataset.forEditor !== id
+      }
+      if (tool !== 'look') { chosenCell = undefined; updateCell() }
       if (tool !== 'look') { selected = undefined; inspect.select() }
       canvas.dataset.tool = tool
       pressed('tool', tool)
@@ -742,7 +846,7 @@ export function mountSandbox(root: HTMLElement) {
     file.value = ''
     if (!picked) return
     void perform(async () => {
-      if (picked.size > importLimit) throw new Error('Файл превышает 16 МБ')
+      if (picked.size > importLimit) throw new Error('Файл превышает 24 МБ')
       const next = readWorld(JSON.parse(await picked.text()))
       if (events.signal.aborted || !await save(performance.now())) return
       await newWorld(picked.name.replace(/\.json$/i, '').slice(0, 60).trim() || 'Импортированный мир', next)
@@ -781,18 +885,16 @@ export function mountSandbox(root: HTMLElement) {
     if (tool === 'move' || (event.buttons & 6)) pan(point.x - stroke.screen.x, point.y - stroke.screen.y)
     else if (isBrush(tool)) {
       const dx = next.x - stroke.cell.x, dy = next.y - stroke.cell.y
-      const steps = Math.max(Math.abs(dx), Math.abs(dy), 1)
+      const steps = Math.max(Math.abs(dx), Math.abs(dy))
       const points: number[] = []
-      for (let i = 0; i <= steps; i++) {
+      for (let i = 1; i <= steps; i++) {
         const x = Math.round(stroke.cell.x + dx * i / steps)
         const y = Math.round(stroke.cell.y + dy * i / steps)
         if (x < 0 || y < 0 || x >= size || y >= size) continue
-        if (/^\d$/.test(tool)) points.push(y * size + x)
+        if (/^\d+$/.test(tool) || tool.startsWith('edit:')) points.push(y * size + x)
         else apply({ x, y })
       }
-      for (let from = 0; from < points.length; from += 64) {
-        dispatch({ type: 'terrain', points: points.slice(from, from + 64), radius, surface: Number(tool) as Surface })
-      }
+      editPoints(points)
     }
     stroke.screen = point
     stroke.cell = next
@@ -800,7 +902,7 @@ export function mountSandbox(root: HTMLElement) {
 
   function end(event: PointerEvent) {
     if (stroke?.id === event.pointerId) {
-      if (event.type === 'pointerup' && event.button === 0 && tool !== 'move') apply(cell(screen(event)))
+      if (event.type === 'pointerup' && event.button === 0 && tool !== 'move' && (!isBrush(tool) || event.pointerType === 'touch')) apply(cell(screen(event)))
       stroke = undefined
     }
     touches.delete(event.pointerId)
@@ -815,7 +917,9 @@ export function mountSandbox(root: HTMLElement) {
   canvas.addEventListener('pointerleave', () => { hover = undefined }, listen)
   canvas.addEventListener('keydown', event => {
     const key = event.key
-    if (key === ' ') void dispatch({ type: engine?.speed ? 'pause' : 'resume' })
+    if (event.ctrlKey && (key.toLowerCase() === 'z' || key.toLowerCase() === 'y')) {
+      void dispatch({ type: key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo' })
+    } else if (key === ' ') void dispatch({ type: engine?.speed ? 'pause' : 'resume' })
     else if (key === '+' || key === '=') magnify(1.5)
     else if (key === '-') magnify(1 / 1.5)
     else if (key === 'ArrowLeft') pan(50, 0)

@@ -2,8 +2,9 @@ import { record } from './events.ts'
 import { cast, addAnimal } from './ecology.ts'
 import { setStance } from './diplomacy.ts'
 import { chooseTradition, isAdult } from './society.ts'
-import { land, paint, reach, settle, stepWorld, weather } from './world.ts'
-import { cells, size } from './navigation.ts'
+import { land, reach, settle, stepWorld, weather } from './world.ts'
+import { editorSession, editorTools, isEditorValue } from './editor.ts'
+import type { Edit } from './editor.ts'
 import { attributes, fauna, laws, powers, professions, stances, surfaces, traditions, traits } from './registries.ts'
 import type { Building, EntityRef, EventData, Law, Power, Profession, Species, Stance, Trait, Tradition, World } from './model.ts'
 import type { Surface } from './registries.ts'
@@ -14,6 +15,8 @@ export type Command =
   | { type: 'spawn'; species: Species | 'human'; at: number; count: number }
   | { type: 'found'; at: number; count: number }
   | { type: 'terrain'; points: number[]; surface: Surface; radius: number }
+  | ({ type: 'edit' } & Edit)
+  | { type: 'undo' | 'redo' }
   | { type: 'ability'; power: Ability; at: number; radius: number }
   | { type: 'law'; law: Law; enabled: boolean }
   | { type: 'attributes'; id: number; profession: Profession; trait: Trait; health: number; workplace: number | null }
@@ -26,12 +29,12 @@ export type Command =
 
 const integer = (value: unknown, min: number, max: number) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
-const point = (value: unknown) => integer(value, 0, cells - 1)
 const id = (value: unknown) => integer(value, 1, Number.MAX_SAFE_INTEGER)
 const isKey = (object: object, key: unknown) => typeof key === 'string' && Object.hasOwn(object, key)
 
-export function validCommand(input: unknown): input is Command {
+export function validCommand(input: unknown, size = 1024): input is Command {
   if (!input || typeof input !== 'object') return false
+  const point = (value: unknown) => integer(value, 0, size * size - 1)
   const cmd = input as Partial<Command>
   switch (cmd.type) {
     case 'spawn': return point(cmd.at) && (cmd.species === 'human' ? integer(cmd.count, 1, 4) :
@@ -39,6 +42,9 @@ export function validCommand(input: unknown): input is Command {
     case 'found': return point(cmd.at) && integer(cmd.count, 1, 4)
     case 'terrain': return Array.isArray(cmd.points) && cmd.points.length > 0 && cmd.points.length <= 64 &&
       cmd.points.every(point) && integer(cmd.surface, 0, 255) && Object.hasOwn(surfaces, cmd.surface!) && integer(cmd.radius, 0, 9)
+    case 'edit': return isKey(editorTools, cmd.tool) && Array.isArray(cmd.points) && cmd.points.length > 0 &&
+      cmd.points.length <= 64 && cmd.points.every(point) && integer(cmd.radius, 0, 9) && isEditorValue(cmd.tool!, cmd.value!)
+    case 'undo': case 'redo': return true
     case 'ability': return point(cmd.at) && integer(cmd.radius, 0, 9) &&
       (cmd.power === 'fire' || cmd.power === 'rain' || isKey(powers, cmd.power))
     case 'law': return isKey(laws, cmd.law) && typeof cmd.enabled === 'boolean'
@@ -61,13 +67,15 @@ type Result = { ok: true; changed: boolean; speed: Speed | 0 } | { ok: false; re
 export type CommandFrame = { tick: number; command: Command }
 
 export function simulationSession(world: World, onTile: (at: number) => void = () => {}) {
+  const editor = editorSession(world, onTile)
+  const { size } = world
   let speed: Speed | 0 = 0
   let chosen: Speed = 1
   let revision = 0
   const invalid = (reason = 'Недопустимая команда.'): Result => ({ ok: false, reason })
 
   function dispatch(input: unknown): Result {
-    if (!validCommand(input)) return invalid()
+    if (!validCommand(input, size)) return invalid()
     switch (input.type) {
       case 'speed': chosen = speed = input.speed; return { ok: true, changed: false, speed }
       case 'pause': speed = 0; return { ok: true, changed: false, speed }
@@ -95,12 +103,17 @@ export function simulationSession(world: World, onTile: (at: number) => void = (
         break
       }
       case 'terrain':
-        changed = false
-        for (const point of input.points) {
-          if (paint(world, point % size, Math.floor(point / size), input.radius, input.surface, onTile)) changed = true
-        }
+      case 'edit': {
+        const edit = input.type === 'terrain' ? { ...input, tool: 'surface' as const, value: input.surface } : input
+        changed = editor.edit(edit, speed === 0)
         at = input.points[0]
-        detail = { surface: input.surface, radius: input.radius, points: input.points.length }
+        detail = { tool: edit.tool, value: edit.value, radius: edit.radius, points: edit.points.length }
+        break
+      }
+      case 'undo': case 'redo':
+        if (speed !== 0) return invalid('Для отмены поставь симуляцию на паузу.')
+        changed = editor.move(input.type === 'redo')
+        if (!changed) return invalid('Нет безопасных изменений в истории кистей.')
         break
       case 'ability': {
         const { power, at, radius } = input
@@ -158,7 +171,9 @@ export function simulationSession(world: World, onTile: (at: number) => void = (
     }
     if (changed) {
       revision++
+      if (!['terrain', 'edit', 'undo', 'redo'].includes(input.type)) editor.clear()
       const labels = { spawn: 'Созданы существа', found: 'Основано поселение', terrain: 'Изменён рельеф',
+        edit: 'Ландшафт отредактирован', undo: 'Действие отменено', redo: 'Действие повторено',
         ability: 'Применена способность', law: 'Изменён закон мира', attributes: 'Изменён житель',
         tradition: 'Выбрана традиция', buildingPriority: 'Изменён приоритет стройки', diplomacy: 'Изменена дипломатия' }
       // Preserve the short feed for older consumers; player commands live in paged history.
@@ -174,6 +189,7 @@ export function simulationSession(world: World, onTile: (at: number) => void = (
     dispatch,
     advance(steps: number) {
       if (!integer(steps, 0, 100_000)) throw new Error('Недопустимое число шагов.')
+      if (steps) editor.clear()
       for (let index = 0; index < steps; index++) stepWorld(world, onTile)
       revision += steps
     },

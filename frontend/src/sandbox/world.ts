@@ -1,3 +1,8 @@
+import { generateLandscape } from './generation.ts'
+import { editorSession } from './editor.ts'
+import { depositAt } from './spatial.ts'
+import { canBuild, forage, legacyLandscape, setSurface, settingsDefault, trees } from './landscape.ts'
+import type { GenerationSettings, Landscape } from './landscape.ts'
 import { assignObjectIds } from './entities.ts'
 import { groupedByVillage, spatialGrid } from './spatial.ts'
 import { cells, neighbors, size } from './navigation.ts'
@@ -5,8 +10,8 @@ import { land, reach, searchLand, separation, shade, stateName, villageName } fr
 import { record } from './events.ts'
 import { reconcile } from './reconcile.ts'
 import { populationLimit, villageLimit } from './model.ts'
-import { effects } from './registries.ts'
-import type { MapKind, Settler, Village, World } from './model.ts'
+import { biomeAt, effects, surfaceAt } from './registries.ts'
+import type { Deposit, MapKind, Settler, Village, World } from './model.ts'
 export { land, reach, searchLand, separation, shade, stateName, villageName, terrainNames, weather, stateColors } from './worldPrimitives.ts'
 export { populationLimit } from './model.ts'
 export type { Job, MapKind, Settler, Village, World } from './model.ts'
@@ -14,7 +19,7 @@ export { reconcile } from './reconcile.ts'
 export { cells, neighbors, size } from './navigation.ts'
 import { agePopulation, evolveCulture, familyDefaults, findParents, inheritTrait, inheritedCulture, isAdult } from './society.ts'
 import { diplomacyDefaults, stepDiplomacy } from './diplomacy.ts'
-import { invalidateWater, rerouteSailing, stepSailing, surveyDefaults } from './sailing.ts'
+import { stepSailing, surveyDefaults } from './sailing.ts'
 import { ecologyDefaults, populateFauna, stepEcology } from './ecology.ts'
 import { capacity, chooseIndustry, performIndustry, planBuildings, seedDeposits, settlerDefaults, updateHealth, villageDefaults, workBonus } from './industry.ts'
 
@@ -27,7 +32,13 @@ function noise(x: number, y: number, span: number, seed: number) {
   return a * (1 - v) + b * v
 }
 
-export function makeWorld(seed = Math.floor(Math.random() * 1_000_000), kind: MapKind = 'archipelago'): World {
+export function makeWorld(seed = Math.floor(Math.random() * 1_000_000), kind: MapKind = 'archipelago', options?: GenerationSettings): World {
+  if (options || !['archipelago', 'continents', 'island'].includes(kind)) {
+    const generation = buildWorld(seed, kind, options ?? { ...settingsDefault, size })
+    let step = generation.next()
+    while (!step.done) step = generation.next()
+    return step.value
+  }
   const terrain = new Uint8Array(cells)
   const archipelago = [
     [205, 244, 139, 102, -.43], [362, 318, 83, 105, .52],
@@ -59,11 +70,34 @@ export function makeWorld(seed = Math.floor(Math.random() * 1_000_000), kind: Ma
     }
   }
 
-  const world: World = { kind, fire: [], events: [], history: [], nextEventId: 1, seed, tick: 0, nextId: 1, nextObjectId: 1, terrain, villages: [], people: [],
-    houses: [], ships: [], voyages: [], seaSurvey: surveyDefaults(), deposits: seedDeposits(terrain, seed), ...ecologyDefaults(), ...diplomacyDefaults() }
-  populateFauna(world)
+  return assembleWorld(seed, kind, size, terrain, legacyLandscape(terrain, size, seed), seedDeposits(terrain, seed), null)
+}
+
+function assembleWorld(seed: number, kind: MapKind, size: number, terrain: Uint8Array, layers: Landscape,
+  deposits: Deposit[], generation: GenerationSettings | null): World {
+  const world: World = { kind, size, generation, layers, fire: [], events: [], history: [], nextEventId: 1, seed, tick: 0,
+    nextId: 1, nextObjectId: 1, terrain, villages: [], people: [], houses: [], ships: [], voyages: [], seaSurvey: surveyDefaults(),
+    deposits, ...ecologyDefaults(), ...diplomacyDefaults() }
+  if (kind !== 'blank') populateFauna(world)
   assignObjectIds(world)
   return world
+}
+
+export function* buildWorld(seed: number, kind: MapKind, options: GenerationSettings): Generator<number, World> {
+  const map = yield* generateLandscape(seed, kind, options)
+  return assembleWorld(seed, kind, map.size, map.terrain, map.layers, map.deposits, { ...options })
+}
+
+export async function makeWorldAsync(seed: number, kind: MapKind, options: GenerationSettings,
+  signal: AbortSignal, progress: (value: number) => void) {
+  const generation = buildWorld(seed, kind, options)
+  for (;;) {
+    if (signal.aborted) throw new DOMException('Генерация отменена.', 'AbortError')
+    const step = generation.next()
+    if (step.done) { progress(100); return step.value }
+    progress(step.value)
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
 }
 
 
@@ -94,11 +128,11 @@ export function settle(world: World, at: number, amount = 4, independent = false
     for (let i = 0; i < amount && world.people.length < populationLimit; i++) addPerson(world, village, at)
     return village
   }
-  if (world.villages.length >= villageLimit) return
+  if (world.villages.length >= villageLimit || (world.generation && !canBuild(world, at))) return
   const founded = { id: world.nextId, state: world.nextId++, ...villageDefaults(), center: at, wood: 0, food: 12 }
   world.villages.push(founded)
   for (let i = 0; i < amount && world.people.length < populationLimit; i++) {
-    const nearby = [at, ...neighbors(at)].filter(cell => land(world, cell))
+    const nearby = [at, ...neighbors(at, world.size)].filter(cell => land(world, cell))
     addPerson(world, founded, nearby[i % nearby.length])
   }
   record(world, `Основано ${villageName(founded.id).toLowerCase()}.`, 'settlement', 'world', [{ kind: 'village', id: founded.id }], at, { state: founded.state })
@@ -107,26 +141,8 @@ export function settle(world: World, at: number, amount = 4, independent = false
 
 
 export function paint(world: World, x: number, y: number, radius: number, tile: number, changed: (at: number) => void) {
-  let topologyChanged = false
-  let edited = false
-  for (let dy = -radius; dy <= radius; dy++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      if (dx * dx + dy * dy > radius * radius) continue
-      const cx = x + dx, cy = y + dy
-      if (cx < 0 || cx >= size || cy < 0 || cy >= size) continue
-      const at = cy * size + cx
-      if (world.terrain[at] === tile) continue
-      topologyChanged ||= tile < 2 || tile === 5 || world.terrain[at] < 2 || world.terrain[at] === 5
-      world.terrain[at] = tile
-      edited = true
-      changed(at)
-    }
-  }
-  if (!topologyChanged) return edited
-  invalidateWater(world)
-  if (tile < 2 || tile === 5) reconcile(world)
-  else if (world.ships.length) rerouteSailing(world)
-  return edited
+  if (x < 0 || y < 0 || x >= world.size || y >= world.size || !surfaceAt(tile)) return false
+  return editorSession(world, changed).edit({ tool: 'surface', value: tile, points: [y * world.size + x], radius }, false)
 }
 
 export function stepWorld(world: World, changed: (at: number) => void) {
@@ -155,6 +171,10 @@ export function stepWorld(world: World, changed: (at: number) => void) {
     const village = villages.get(p.village) ?? world.villages.find(v => v.id === p.village)!
     const local = buildings.get(village.id) ?? []
     if (world.fever[p.id] > 0 && (world.tick + p.id) % 8 >= 4) continue
+    if (world.generation && p.route.length) {
+      const cost = surfaceAt(world.terrain[p.at]).cost
+      if (cost > 1 && (world.tick + p.id) % cost !== 0) continue
+    }
     const next = p.route.pop()
     if (next !== undefined && !land(world, next)) {
       if (searchesLeft <= 0) { p.route.push(next); continue }
@@ -169,15 +189,21 @@ export function stepWorld(world: World, changed: (at: number) => void) {
       if (p.route.length) continue
     }
     if (p.work !== null && p.work === p.at && (world.tick + p.id) % 4 === 0) {
-      if (p.job === 'wood' && world.terrain[p.at] === 4) {
+      if (p.job === 'wood' && trees(world, p.at)) {
         const limit = local.some(b => b.kind === 'store' && b.level) ? 120 : 38
         village.wood = Math.min(limit, village.wood + 3 + Number(p.skills.wood >= 20) + workBonus(p, village, 'axe'))
-        world.terrain[p.at] = 3
+        const timber = depositAt(world, p.at)
+        if (timber?.kind === 'wood') timber.remaining = Math.max(0, timber.remaining - 3)
+        if (world.terrain[p.at] === 4) setSurface(world, p.at, 3, true)
+        world.layers.vegetation[p.at] = Math.min(world.layers.vegetation[p.at], 130)
         changed(p.at)
         p.skills.wood = Math.min(100, p.skills.wood + 1)
-      } else if (p.job === 'food' && world.terrain[p.at] === 3) {
+      } else if (p.job === 'food' && forage(world, p.at)) {
         const limit = local.some(b => b.kind === 'store' && b.level) ? 240 : 65
-        village.food = Math.min(limit, village.food + 2 + Number(p.skills.food >= 20))
+        const plants = depositAt(world, p.at)
+        const extra = plants?.kind === 'food' && plants.remaining > 0
+        if (extra) plants.remaining--
+        village.food = Math.min(limit, village.food + 2 + Number(extra) + Number(p.skills.food >= 20))
         p.skills.food = Math.min(100, p.skills.food + 1)
       } else performIndustry(world, p, village, local)
       p.work = null
@@ -190,8 +216,8 @@ export function stepWorld(world: World, changed: (at: number) => void) {
     const timber = reachWood(p, village, wood)
     const focus = chooseIndustry(world, p, village, local, Boolean(timber))
     const target = focus ?? timber ?? (() => {
-      const food = reach(world, p.at, 32, at => world.terrain[at] === 3 && at !== p.at &&
-        separation(at, village.center) <= 18 && shade(at, world.tick, world.seed) > .81)
+      const food = reach(world, p.at, 32, at => forage(world, at) && at !== p.at &&
+        separation(at, village.center, world.size) <= 18 && shade(at, world.tick, world.seed) > .81)
       return food && { ...food, job: 'food' as const }
     })()
     if (target) {
@@ -210,6 +236,11 @@ export function stepWorld(world: World, changed: (at: number) => void) {
     const housing = (buildings.get(village.id) ?? []).reduce((total, b) => total + capacity(b), 0)
     village.food = Math.max(0, village.food - Math.ceil(people.length / 2))
     updateHealth(village, people)
+    if (world.generation) for (const person of people) {
+      const heat = world.layers.temperature[person.at]
+      const exposure = biomeAt(world.layers.biome[person.at]).adaptation + Number(heat < 42 || heat > 228)
+      if (exposure > 1) person.health = Math.max(1, person.health - exposure + 1)
+    }
     evolveCulture(world, village)
     if (people.length < housing && village.food >= 10 && world.people.length < populationLimit) {
       const parents = findParents(world, people, embarked)
@@ -223,7 +254,7 @@ export function stepWorld(world: World, changed: (at: number) => void) {
 
   function reachWood(p: Settler, village: Village, wanted: boolean) {
     if (p.profession !== 'wood' && (!wanted || p.profession !== 'auto')) return
-    const to = reach(world, p.at, 32, at => world.terrain[at] === 4 && separation(at, village.center) <= 30)
+    const to = reach(world, p.at, 32, at => trees(world, at) && separation(at, village.center, world.size) <= 30)
     return to && { ...to, job: 'wood' as const }
   }
 }
@@ -234,9 +265,13 @@ function advanceFire(world: World, changed: (at: number) => void) {
   const buildings = new Set(world.houses.map(h => h.at))
   const next = new Set<number>()
   for (const at of burning) {
-    if (world.terrain[at] === 4) { world.terrain[at] = 3; changed(at) }
-    for (const cell of neighbors(at)) {
-      if (next.size < 512 && !burning.has(cell) && (world.terrain[cell] === 4 || buildings.has(cell))) next.add(cell)
+    if (trees(world, at)) {
+      if (world.terrain[at] === 4) setSurface(world, at, 3, true)
+      world.layers.vegetation[at] = 0
+      changed(at)
+    }
+    for (const cell of neighbors(at, world.size)) {
+      if (next.size < 512 && !burning.has(cell) && (trees(world, cell) || buildings.has(cell))) next.add(cell)
     }
   }
   world.houses = world.houses.filter(h => !burning.has(h.at))
@@ -246,15 +281,15 @@ function advanceFire(world: World, changed: (at: number) => void) {
 
 function civilizations(world: World) {
   if (world.villages.length >= 24) return
-  const towns = spatialGrid(world.villages, v => v.center)
+  const towns = spatialGrid(world.villages, v => v.center, world.size)
   const byTown = groupedByVillage(world.people)
   const embarked = new Set(world.ships.flatMap(s => s.passengers))
   for (const village of world.villages) {
     const residents = (byTown.get(village.id) ?? []).filter(p => isAdult(world, p) && !embarked.has(p.id))
     if (residents.length < 10 || village.food < 24 || world.villages.length >= 24) continue
-    const site = reach(world, village.center, 38, at => world.terrain[at] === 3 &&
-      towns.within(at, 28).every(v => separation(v.center, at) >= 28) &&
-      neighbors(at).some(tile => world.terrain[tile] === 4))
+    const site = reach(world, village.center, 38, at => (world.generation ? canBuild(world, at) : world.terrain[at] === 3) &&
+      towns.within(at, 28).every(v => separation(v.center, at, world.size) >= 28) &&
+      neighbors(at, world.size).some(tile => trees(world, tile)))
     if (!site) continue
     village.food -= 16
     const colony = { id: world.nextId++, center: site.at, state: village.state, ...villageDefaults(), culture: inheritedCulture(village), food: 16, wood: 0 }
