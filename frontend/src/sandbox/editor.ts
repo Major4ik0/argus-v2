@@ -156,4 +156,3 @@ export function editorSession(world: World, mark: (at: number) => void) {
     },
   }
 }
-
