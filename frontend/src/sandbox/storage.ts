@@ -228,35 +228,3 @@ export function readWorld(input: unknown): World {
   }
   return world
 }
-
-const key = 'current'
-
-export function openStorage() {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('argus-living-islands', 1)
-    req.onupgradeneeded = () => req.result.createObjectStore('worlds')
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
-    req.onblocked = () => reject(new Error('Хранилище занято'))
-  })
-}
-
-export function restore(db: IDBDatabase) {
-  return new Promise<World | undefined>((resolve, reject) => {
-    const req = db.transaction('worlds').objectStore('worlds').get(key)
-    req.onsuccess = () => {
-      try { resolve(req.result === undefined ? undefined : readWorld(req.result)) }
-      catch (error) { reject(error) }
-    }
-    req.onerror = () => reject(req.error)
-  })
-}
-
-export function persist(db: IDBDatabase, world: World) {
-  return new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction('worlds', 'readwrite')
-    transaction.oncomplete = () => resolve()
-    transaction.onabort = () => reject(transaction.error)
-    transaction.objectStore('worlds').put({ ...world, version: saveVersion }, key)
-  })
-}

@@ -5,7 +5,11 @@ import type { Power, Species } from './ecology.ts'
 import { date, inspector } from './inspection.ts'
 import { land, makeWorld, paint, settle, size, stepWorld, terrainNames, weather, separation, stateName, villageName, stateColors } from './world.ts'
 import { renderer } from './draw.ts'
-import { openStorage, persist, readWorld, restore, snapshot } from './storage.ts'
+import { readWorld, snapshot } from './storage.ts'
+import { importLimit, openStorage, saveError, worldStore } from './worldStore.ts'
+import type { WorldInfo, WorldStore } from './worldStore.ts'
+import { saveController } from './saveController.ts'
+import { simulationClock } from './clock.ts'
 import type { World, MapKind } from './world.ts'
 
 const brushes = ['#20556e', '#388e8b', '#dabb79', '#88a853', '#4b7552', '#8e938a']
@@ -18,11 +22,13 @@ const shell = `
       <button data-action="import">Импорт мира</button>
     </div>
     <form class="li-settings" hidden>
+      <label>Название <input name="name" maxlength="60" placeholder="Новый мир"></label>
       <label>Тип карты <select name="kind"><option value="archipelago">Архипелаг</option><option value="continents">Континенты</option><option value="island">Большой остров</option></select></label>
       <label>Сид <input name="seed" type="number" step="1" min="0" max="999999" placeholder="Случайный"></label>
-      <button class="li-primary">Создать мир</button><small>512 × 512 клеток</small>
+      <button class="li-primary" disabled>Создать мир</button><small>512 × 512 клеток</small>
     </form>
-    <p class="li-front-note"></p>
+    <p class="li-front-note" role="status"></p>
+    <section class="li-worlds" aria-label="Сохранённые миры"></section>
   </section>
   <div class="li-world" hidden>
   <header class="li-header">
@@ -34,6 +40,8 @@ const shell = `
       <a href="/">← АРГУС</a>
       <button data-action="import">Импорт</button>
       <button data-action="export">Экспорт</button>
+      <button data-action="save">Сохранить</button>
+      <button data-action="save-copy" hidden>Сохранить как копию</button>
       <button data-action="menu">В меню</button>
     </div>
   </header>
@@ -145,6 +153,8 @@ export function mountSandbox(root: HTMLElement) {
   const settings = get<HTMLFormElement>('.li-settings')
   const proceed = get<HTMLButtonElement>('[data-action=continue]')
   const menuNote = get('.li-front-note')
+  const worldList = get('.li-worlds')
+  const conflictCopy = get('[data-action=save-copy]')
   const villageList = get('.li-villages')
   const journal = get('.li-log')
   const firstState = get<HTMLSelectElement>('[data-state=first]')
@@ -155,14 +165,18 @@ export function mountSandbox(root: HTMLElement) {
   let campaignKey = ''
   const status = get('.li-save')
   const editor = get<HTMLDialogElement>('.li-editor')
-  const inspect = inspector(get('.li-inspect'), editor, () => { needsSave = true })
+  const inspect = inspector(get('.li-inspect'), editor, changed)
   const readouts = new Map(Array.from(root.querySelectorAll<HTMLElement>('[data-value]'),
     item => [item.dataset.value, item]))
   const draw = renderer(canvas)
   const events = new AbortController()
   const listen = { signal: events.signal }
   let world: World | undefined
-  let db: IDBDatabase | undefined
+  let store: WorldStore | undefined
+  let saves: ReturnType<typeof saveController> | undefined
+  let worlds: WorldInfo[] = []
+  let busy = false
+  let refreshRevision = 0
   let selected: number | undefined
   let tool = 'look'
   let radius = 4
@@ -173,12 +187,12 @@ export function mountSandbox(root: HTMLElement) {
   let villageKey = ''
   let logKey = ''
   let frame = 0
-  let previous = 0
-  let elapsed = 0
-  let needsSave = false
-  let saving = false
+  const clock = simulationClock()
   let lastSave = 0
-  let statusUntil = 0
+  let lastReadout = 0
+  let drawn = ''
+  let visualRevision = 0
+  let readoutDirty = true
   let zoom = 1
   let center: CameraPoint = { x: size / 2, y: size / 2 }
   let hover: CameraPoint | undefined
@@ -186,10 +200,17 @@ export function mountSandbox(root: HTMLElement) {
   let pinchDistance = 0
   const touches = new Map<number, CameraPoint>()
 
-  function message(text: string, hold = 0) {
+  function changed() {
+    saves?.change()
+    visualRevision++
+    readoutDirty = true
+  }
+
+  function refreshReadout() { readoutDirty = true }
+
+  function message(text: string) {
     status.textContent = text
     if (!playing) menuNote.textContent = text
-    statusUntil = performance.now() + hold
   }
 
   function pressed(group: string, value: string) {
@@ -240,23 +261,23 @@ export function mountSandbox(root: HTMLElement) {
     if (!world || point.x < 0 || point.y < 0 || point.x >= size || point.y >= size) return
     const at = point.y * size + point.x
     if (Object.hasOwn(fauna, tool)) {
-      if (addAnimal(world, at, tool as Species)) needsSave = true
-      else if (!land(world, at)) message('Животным нужна суша', 2600)
+      if (addAnimal(world, at, tool as Species)) changed()
+      else if (!land(world, at)) message('Животным нужна суша')
       return
     }
     if (Object.hasOwn(powers, tool)) {
-      if (cast(world, tool as Power, at, radius, draw.mark)) needsSave = true
+      if (cast(world, tool as Power, at, radius, draw.mark)) changed()
       return
     }
     if (tool === 'people') {
-      if (settle(world, at, amount)) needsSave = true
-      else if (!land(world, at)) message('Выбери песок, траву или лес', 2600)
-      else message('Достигнут предел населения', 2600)
+      if (settle(world, at, amount)) changed()
+      else if (!land(world, at)) message('Выбери песок, траву или лес')
+      else message('Достигнут предел населения')
       return
     }
     if (tool === 'fire' || tool === 'rain') {
       weather(world, point.x, point.y, radius, tool === 'fire')
-      needsSave = true
+      changed()
       return
     }
     if (tool === 'look') {
@@ -279,11 +300,12 @@ export function mountSandbox(root: HTMLElement) {
       } else if (selected !== undefined) inspect.select({ kind: 'person', id: selected })
       else if (village) inspect.select({ kind: 'village', id: village.id })
       else inspect.select()
+      refreshReadout()
       return
     }
     if (tool !== 'move') {
       paint(world, point.x, point.y, radius, Number(tool), draw.mark)
-      needsSave = true
+      changed()
     }
   }
 
@@ -369,48 +391,125 @@ export function mountSandbox(root: HTMLElement) {
     get('.li-map-seed').textContent = `512 × 512 · сид ${next.seed}`
     selected = undefined
     inspect.select()
-    elapsed = 0
+    clock.reset()
     zoom = 1
     center = { x: size / 2, y: size / 2 }
     hover = undefined
-    needsSave = true
+    visualRevision++
+    readoutDirty = true
     draw.reset(world)
     updateReadouts()
   }
 
-  async function save(now: number) {
-    if (!world || !db || !needsSave || saving) return
-    needsSave = false
-    saving = true
+  function save(now: number) {
     lastSave = now
-    try {
-      await persist(db, world)
-      if (!events.signal.aborted && performance.now() > statusUntil) message('Мир сохранён на устройстве')
-    } catch {
-      needsSave = true
-      if (!events.signal.aborted) message('Ошибка сохранения · доступен экспорт', 4000)
-    } finally {
-      saving = false
-    }
+    return saves?.flush() ?? Promise.resolve(true)
   }
 
   function loop(now: number) {
-    const delta = previous ? Math.min(now - previous, 250) : 0
-    previous = now
-    if (world && playing) {
-      if (!editor.open) elapsed += delta * speed
-      while (speed > 0 && elapsed >= 250) {
-        stepWorld(world, draw.mark)
-        elapsed -= 250
-        needsSave = true
-      }
+    if (world && playing && !document.hidden) {
+      const steps = clock.frame(now, editor.open || busy ? 0 : speed)
+      for (let i = 0; i < steps; i++) stepWorld(world, draw.mark)
+      if (steps) changed()
       const view = camera()
       const cursor = hover && (isBrush(tool) || Object.hasOwn(powers, tool)) && !touches.size ? { ...hover, radius } : undefined
-      draw.draw(world, view.x, view.y, view.scale, selected, cursor)
-      updateReadouts()
+      const key = `${visualRevision}:${view.x}:${view.y}:${view.scale}:${canvas.clientWidth}:${canvas.clientHeight}:${window.devicePixelRatio}:${selected}:${cursor?.x}:${cursor?.y}:${cursor?.radius}`
+      if (drawn !== key) {
+        draw.draw(world, view.x, view.y, view.scale, selected, cursor)
+        drawn = key
+      }
+      if (readoutDirty && now - lastReadout >= 100) {
+        updateReadouts()
+        readoutDirty = false
+        lastReadout = now
+      }
     }
-    if (now - lastSave >= 1200) void save(now)
+    if (saves?.dirty && !saves.conflict && now - lastSave >= 900) void save(now)
     frame = requestAnimationFrame(loop)
+  }
+
+  function attach(info: WorldInfo, next: World) {
+    if (!store) return
+    replace(next)
+    saves = saveController(store, info, next, error => {
+      if (events.signal.aborted) return
+      conflictCopy.hidden = !saves?.conflict
+      message(error ? saveError(error) : 'Мир сохранён на устройстве')
+    })
+    conflictCopy.hidden = true
+  }
+
+  async function refreshWorlds() {
+    if (!store) return
+    const revision = ++refreshRevision
+    const listed = await store.list()
+    if (events.signal.aborted || revision !== refreshRevision) return
+    worlds = listed
+    proceed.disabled = !worlds.length
+    const nodes = worlds.map(info => {
+      const card = document.createElement('article')
+      const title = document.createElement('strong')
+      title.textContent = info.name
+      const meta = document.createElement('p')
+      const timestamp = (ms: number) => new Date(ms).toLocaleString('ru')
+      meta.textContent = `Сид ${info.seed} · ${date(info.tick)} · v${info.version} · создан ${timestamp(info.created)} · изменён ${timestamp(info.updated)}`
+      const actions = document.createElement('div')
+      actions.className = 'li-front-actions'
+      for (const [action, label] of [['load', 'Загрузить'], ['rename', 'Переименовать'],
+        ['duplicate', 'Дублировать'], ['export-world', 'Экспорт'], ['recover', 'Восстановить копию'], ['delete', 'Удалить']]) {
+        if (action === 'recover' && !info.hasBackup) continue
+        const button = document.createElement('button')
+        button.dataset.action = action
+        button.dataset.world = info.id
+        button.textContent = label
+        actions.append(button)
+      }
+      card.append(title, meta, actions)
+      return card
+    })
+    worldList.replaceChildren(...nodes)
+  }
+
+  async function perform(task: () => Promise<void>) {
+    if (busy) return
+    busy = true
+    try { await task() }
+    catch (error) {
+      if (!events.signal.aborted) message(saveError(error))
+    } finally { busy = false }
+  }
+
+  async function loadWorld(info: WorldInfo, backup = false) {
+    if (!store || !await save(performance.now())) return
+    const loaded = await store.load(info.id, backup)
+    if (events.signal.aborted) return
+    attach(loaded.info, loaded.world)
+    if (loaded.recovered) {
+      changed()
+      if (!await save(performance.now())) return
+    }
+    showGame()
+    message(loaded.recovered ? 'Восстановлена резервная копия.' : 'Мир загружен.')
+  }
+
+  async function newWorld(name: string, next: World) {
+    if (!store) return
+    const info = await store.create(name, next)
+    if (events.signal.aborted) return
+    attach(info, next)
+    showGame()
+    message('Мир сохранён на устройстве')
+  }
+
+  function exportFile(next: World) {
+    const saved = snapshot(next)
+    const blob = new Blob([JSON.stringify({ ...saved, terrain: Array.from(saved.terrain) })], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `living-islands-${next.seed}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   function isBrush(value: string) { return /^\d$/.test(value) || value === 'fire' || value === 'rain' }
@@ -420,26 +519,30 @@ export function mountSandbox(root: HTMLElement) {
     front.hidden = true
     worldScreen.hidden = false
     speed = 0
-    elapsed = 0
+    clock.reset()
     pressed('speed', '0')
   }
 
   settings.addEventListener('submit', event => {
     event.preventDefault()
-    if (!ready || (world && !window.confirm('Заменить текущий мир?'))) return
-    const fields = new FormData(settings)
-    const seed = String(fields.get('seed') ?? '')
-    replace(makeWorld(seed ? Number(seed) : undefined, fields.get('kind') as MapKind))
-    showGame()
-    void save(performance.now())
+    if (!ready) return
+    void perform(async () => {
+      if (!await save(performance.now())) return
+      const fields = new FormData(settings)
+      const seed = String(fields.get('seed') ?? '')
+      const title = String(fields.get('name') ?? '').trim() || 'Новый мир'
+      await newWorld(title, makeWorld(seed ? Number(seed) : undefined, fields.get('kind') as MapKind))
+      settings.reset()
+    })
   }, listen)
 
   root.addEventListener('change', event => {
+    refreshReadout()
     const input = event.target as HTMLInputElement
     const law = input.dataset.law as keyof World['laws'] | undefined
     if (world && law && Object.hasOwn(world.laws, law)) {
       world.laws[law] = input.checked
-      needsSave = true
+      changed()
       void save(performance.now())
     }
   }, listen)
@@ -450,17 +553,54 @@ export function mountSandbox(root: HTMLElement) {
     const { action, radius: brushSize, speed: rate, tool: nextTool } = button.dataset
     if (button.dataset.amount) { amount = Number(button.dataset.amount); pressed('amount', button.dataset.amount) }
     if (action === 'settings') settings.hidden = !settings.hidden
-    if (action === 'continue' && world) showGame()
-    if (action === 'import' && ready) file.click()
-    if (action === 'menu') {
-      playing = false
-      front.hidden = false
-      worldScreen.hidden = true
-      settings.hidden = true
-      proceed.disabled = !world
-      void save(performance.now())
+    if (action === 'continue' && worlds.length) void perform(() => loadWorld(worlds[0]))
+    const entry = button.dataset.world && worlds.find(item => item.id === button.dataset.world)
+    if (entry && store) {
+      const repository = store
+      void perform(async () => {
+        if (action === 'load') return loadWorld(entry)
+        if (action === 'recover' && window.confirm('Восстановить предыдущую копию этого мира?')) return loadWorld(entry, true)
+        if (action === 'rename') {
+          const name = window.prompt('Название мира', entry.name)
+          if (name !== null) await repository.rename(entry, name)
+        }
+        if (action === 'duplicate') {
+          const loaded = await repository.load(entry.id)
+          await repository.create(`${entry.name.slice(0, 52)} · копия`, loaded.world)
+        }
+        if (action === 'export-world') exportFile((await repository.load(entry.id)).world)
+        if (action === 'delete' && window.confirm(`Удалить мир «${entry.name}» и его резервную копию?`)) {
+          await repository.remove(entry)
+          if (saves?.info.id === entry.id) { saves = undefined; world = undefined }
+        }
+        await refreshWorlds()
+      })
       return
     }
+    if (action === 'import' && ready) file.click()
+    if (action === 'menu') {
+      void perform(async () => {
+        speed = 0
+        pressed('speed', '0')
+        clock.reset()
+        if (!await save(performance.now()) && !window.confirm('Изменения не сохранены. Вернуться в меню?')) return
+        saves = undefined
+        world = undefined
+        playing = false
+        front.hidden = false
+        worldScreen.hidden = true
+        settings.hidden = true
+        await refreshWorlds()
+      })
+      return
+    }
+    if (action === 'save') void save(performance.now())
+    if (action === 'save-copy' && world) {
+      const next = world
+      const title = saves?.info.name ?? 'Новый мир'
+      void perform(() => newWorld(`${title.slice(0, 52)} · копия`, next))
+    }
+    refreshReadout()
     if (nextTool !== undefined) {
       tool = nextTool
       if (tool !== 'look') { selected = undefined; inspect.select() }
@@ -468,20 +608,20 @@ export function mountSandbox(root: HTMLElement) {
       pressed('tool', tool)
     }
     if (brushSize) { radius = Number(brushSize); pressed('radius', brushSize) }
-    if (rate !== undefined) { speed = Number(rate); elapsed = 0; pressed('speed', rate) }
+    if (rate !== undefined) { speed = Number(rate); clock.reset(); pressed('speed', rate) }
     if (action === 'plus') magnify(1.5)
     if (action === 'minus') magnify(1 / 1.5)
     if (action === 'fit') { zoom = 1; center = { x: size / 2, y: size / 2 } }
     if (!world) return
     if (button.dataset.stance && Object.hasOwn(stances, button.dataset.stance)) {
       if (setStance(world, Number(firstState.value), Number(secondState.value), button.dataset.stance as Stance, 'Вмешательство игрока.')) {
-        needsSave = true
+        changed()
         void save(performance.now())
       }
     }
     if (action === 'village' || button.dataset.village) {
       const firstVillage = button.dataset.village ? world.villages.find(v => v.id === Number(button.dataset.village)) : world.villages[0]
-      if (!firstVillage) message('Сначала посели людей на суше', 2600)
+      if (!firstVillage) message('Сначала посели людей на суше')
       else {
         selected = undefined
         inspect.select({ kind: 'village', id: firstVillage.id })
@@ -490,35 +630,19 @@ export function mountSandbox(root: HTMLElement) {
         zoom = Math.max(zoom, Math.min(20, 7 * size / Math.min(canvas.clientWidth, canvas.clientHeight)))
       }
     }
-    if (action === 'export') {
-      const saved = snapshot(world)
-      const blob = new Blob([JSON.stringify({ ...saved, terrain: Array.from(saved.terrain) })],
-        { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `living-islands-${world.seed}.json`
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }
+    if (action === 'export') exportFile(world)
   }, listen)
 
-  file.addEventListener('change', async () => {
+  file.addEventListener('change', () => {
     const picked = file.files?.[0]
     file.value = ''
     if (!picked) return
-    try {
-      if (picked.size > 4_000_000) throw new Error('Файл превышает 4 МБ')
+    void perform(async () => {
+      if (picked.size > importLimit) throw new Error('Файл превышает 4 МБ')
       const next = readWorld(JSON.parse(await picked.text()))
-      if (events.signal.aborted) return
-      if (world && !window.confirm('Заменить текущий мир импортированным?')) return
-      replace(next)
-      showGame()
-      message('Мир импортирован', 3000)
-      void save(performance.now())
-    } catch (error) {
-      if (!events.signal.aborted) message(`Импорт не удался: ${error instanceof Error ? error.message : 'неверный файл'}`, 6500)
-    }
+      if (events.signal.aborted || !await save(performance.now())) return
+      await newWorld(picked.name.replace(/\.json$/i, '').slice(0, 60).trim() || 'Импортированный мир', next)
+    })
   }, listen)
 
   canvas.addEventListener('wheel', event => {
@@ -589,35 +713,41 @@ export function mountSandbox(root: HTMLElement) {
     event.preventDefault()
   }, listen)
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void save(performance.now())
+    clock.reset()
+    if (document.hidden) void save(performance.now())
+    else { drawn = ''; refreshReadout() }
   }, listen)
+  window.addEventListener('pagehide', () => { void save(performance.now()) }, listen)
+  window.addEventListener('focus', () => {
+    if (!playing) void refreshWorlds().catch(error => message(saveError(error)))
+  }, listen)
+  root.addEventListener('click', refreshReadout, listen)
 
   async function start() {
-    let saved: World | undefined
     try {
-      const connection = await openStorage()
-      if (events.signal.aborted) { connection.close(); return }
-      db = connection
-      saved = await restore(connection)
-      if (!events.signal.aborted) message(saved ? 'Сохранённый мир доступен' : 'Создай первый мир', 1900)
-    } catch {
-      if (!events.signal.aborted) message(db ? 'Сохранение не прочитано · открыт новый мир' :
-        'Локальное хранилище недоступно · доступен экспорт', 5000)
+      const db = await openStorage()
+      if (events.signal.aborted) { db.close(); return }
+      store = worldStore(db)
+      try { await store.migrate() }
+      catch (error) { message(`Прежнее сохранение не изменено. ${saveError(error)}`) }
+      await refreshWorlds()
+      const estimate = await navigator.storage?.estimate?.().catch(() => undefined)
+      if (estimate?.quota && (estimate.usage ?? 0) / estimate.quota >= .8) message('Хранилище почти заполнено. Экспортируй старые миры.')
+    } catch (error) {
+      if (!events.signal.aborted) message(saveError(error))
     }
     if (events.signal.aborted) return
-    if (saved) replace(saved)
-    needsSave = false
-    ready = true
-    proceed.disabled = !saved
+    ready = Boolean(store)
+    get<HTMLButtonElement>('.li-settings button').disabled = !ready
     frame = requestAnimationFrame(loop)
   }
   void start()
 
   return () => {
-    void save(performance.now())
+    const pending = save(performance.now())
     events.abort()
     cancelAnimationFrame(frame)
-    db?.close()
+    void pending.finally(() => store?.close())
     root.replaceChildren()
   }
 }

@@ -179,3 +179,6 @@
 .li-diplomacy p, .li-diplomacy ul { flex-basis: 100%; margin: 0; }
 .li-diplomacy ul:empty { display: none; }
 .li-diplomacy .li-segment { flex-wrap: wrap; }
+.li-worlds { display: grid; width: 100%; gap: 8px; }
+.li-worlds article { border: 1px solid var(--line); padding: 10px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
+.li-worlds article p { margin: 4px 0 8px; }
