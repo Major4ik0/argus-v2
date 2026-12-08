@@ -36,6 +36,13 @@ npm run dev
 | [PERFORMANCE.md](PERFORMANCE.md) | Сравнительные замеры |
 | [TESTING.md](TESTING.md) | Команды прогона и CI |
 | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | Реестр дефектов и ограничений |
+| [ENGINE.md](ENGINE.md) | Контракт и порядок симуляции |
+| [ENTITY_SYSTEM.md](ENTITY_SYSTEM.md) | Сущности и стабильные идентификаторы |
+| [REGISTRIES.md](REGISTRIES.md) | Определения контента и расширение |
+| [COMMANDS.md](COMMANDS.md) | Команды, валидация и replay |
+| [EVENTS.md](EVENTS.md) | История и её жизненный цикл |
+| [WORKERS.md](WORKERS.md) | Генерация в Worker и прототип живой сессии |
+| [SCALABILITY.md](SCALABILITY.md) | Пределы, индексы и бюджеты |
 
 ## Рабочий процесс
 

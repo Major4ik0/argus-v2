@@ -1,6 +1,22 @@
 # Пакет для независимого ревью
 
-## SANDBOX-002 · открытое ревью
+## SANDBOX-003 · передано на независимое ревью
+
+| Область | Изменения |
+|---|---|
+| Ядро и сущности | [model](../../frontend/src/sandbox/model.ts), [entities](../../frontend/src/sandbox/entities.ts), [worldPrimitives](../../frontend/src/sandbox/worldPrimitives.ts), [registries](../../frontend/src/sandbox/registries.ts), [spatial](../../frontend/src/sandbox/spatial.ts), [reconcile](../../frontend/src/sandbox/reconcile.ts) и существующие игровые системы |
+| Команды и интерфейс | [commands](../../frontend/src/sandbox/commands.ts), [game](../../frontend/src/sandbox/game.ts), [inspection](../../frontend/src/sandbox/inspection.ts), [draw](../../frontend/src/sandbox/draw.ts), [CSS](../../frontend/src/sandbox/sandbox.css) |
+| История и хранение | [events](../../frontend/src/sandbox/events.ts), [storage](../../frontend/src/sandbox/storage.ts), [worldStore](../../frontend/src/sandbox/worldStore.ts) |
+| Worker | [Протокол, клиент и сценарии](WORKERS.md) |
+| Проверки и документация | [tests/sandbox](../../frontend/tests/sandbox), [команды](TESTING.md), [отчёт](TEST_REPORT.md), [профили](PERFORMANCE.md), [индекс документов](README.md) |
+
+Существующая типизированная модель и пространственные индексы сохраняют поведение и избегают дорогостоящей миграции на ECS. Команды и сообщения Worker используют ревизии для упорядочивания. Новый формат v9 хранит ID и ограниченный хвост событий. Архив атомарен со снимком. При ротации проверяется способность декодировать предыдущую копию, включая её внутренние ссылки. Скрытый маршрут, ленивый пакет и полностью клиентская схема сохранены. Основной Argus и деплой не менялись.
+
+Закрыты зависимость модели от 96 жителей, цикл импорта систем, отсутствие проверяемых команд и структурированной истории. Выполнены production build, целевой lint, Node, Chromium, Playwright WebKit и стресс до 5000. Полный Worker жизненного цикла оставлен открытым. Редкие длинные шаги и задержки сериализации/записи требуют дальнейшего профилирования. Крайний профиль 5000 жителей обеспечивает фактическую симуляцию, но редкие задачи до сотен миллисекунд ухудшают отклик Chromium. Физический iPhone и измерение GPU-памяти не проверены.
+
+Для независимого ревью: исследовать корректность миграции по собственным пользовательским файлам v1–v8, деградацию большого IndexedDB-снимка, и полноту контрактов дельт. Следующий этап согласует владелец. [Нерешённые вопросы](KNOWN_ISSUES.md) · [PR #13](https://github.com/Major4ik0/argus-v2/pull/13)
+
+## SANDBOX-002 · принят с замечаниями
 
 **Результат:** исправления охватывают навигацию, рейсы, локальное хранение и игровой цикл. Сохранены прямой скрытый URL, ленивый пакет и существующий дизайн Argus. `App.tsx`, сервер, WebSocket Argus, workflow деплоя и основная ветка не изменены. [PR #13](https://github.com/Major4ik0/argus-v2/pull/13)
 

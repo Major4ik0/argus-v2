@@ -243,8 +243,8 @@
 
 | ID | Название механики | Категория | Статус | Приоритет | Файлы реализации | Наличие тестов | Критерии готовности | Комментарии |
 |---|---|---|---|---|---|---|---|---|
-| SB-33.1 | Журнал недавних событий | История мира | VERIFIED | P1 | [world](../../frontend/src/sandbox/world.ts) · [game](../../frontend/src/sandbox/game.ts) | D1, S1, E1 | Значимые действия создают строки, которые читаются в UI и переживают загрузку. | Максимум 20 строк, без ID и времени. |
-| SB-33.2 | Хронология, причины, сохранение истории и навигация | История мира | NOT_STARTED | P1 | — | нет | Event log типизирован, события имеют время и ссылки на сущности, есть фильтр и экспорт. | — |
+| SB-33.1 | Журнал недавних событий | История мира | VERIFIED | P1 | [world](../../frontend/src/sandbox/world.ts) · [game](../../frontend/src/sandbox/game.ts) | D1, S1, E1 | Значимые действия создают строки, которые читаются в UI и переживают загрузку. | Оперативная сводка 20 строк; структурированная история вынесена отдельно. |
+| SB-33.2 | Хронология, причины, сохранение истории и навигация | История мира | VERIFIED | P1 | [events](../../frontend/src/sandbox/events.ts) · [worldStore](../../frontend/src/sandbox/worldStore.ts) | SANDBOX-003 unit, Chromium | События имеют тип, время и ссылки, есть фильтр, пагинация и экспорт. | 256 в снимке и 2048 в архиве на мир. |
 
 ## 34. Редактор карты
 
@@ -280,8 +280,8 @@
 
 | ID | Название механики | Категория | Статус | Приоритет | Файлы реализации | Наличие тестов | Критерии готовности | Комментарии |
 |---|---|---|---|---|---|---|---|---|
-| SB-38.1 | Dirty chunks и неподвижная пауза | Производительность | VERIFIED | P0 | [world](../../frontend/src/sandbox/world.ts) · [draw](../../frontend/src/sandbox/draw.ts) · [navigation](../../frontend/src/sandbox/navigation.ts) · [clock](../../frontend/src/sandbox/clock.ts) · [game](../../frontend/src/sandbox/game.ts) | SANDBOX-002 browser, benchmark | На неподвижной паузе нет Canvas draw; время шага и кадра измерены при 96 жителях. | 100 и более жителей не поддерживаются текущей моделью. |
-| SB-38.2 | Адаптивные бюджеты, пространственный индекс, Worker | Производительность | NOT_STARTED | P1 | — | нет | Целевой объём устойчив на iPhone и десктопе, критерии проверяются в CI. | Сначала измерения, затем решение об архитектуре. |
+| SB-38.1 | Dirty chunks и неподвижная пауза | Производительность | VERIFIED | P0 | [world](../../frontend/src/sandbox/world.ts) · [draw](../../frontend/src/sandbox/draw.ts) · [navigation](../../frontend/src/sandbox/navigation.ts) · [clock](../../frontend/src/sandbox/clock.ts) · [game](../../frontend/src/sandbox/game.ts) | SANDBOX-002 browser, benchmark | На неподвижной паузе нет Canvas draw; время шага и кадра измерены при 96 жителях. | Сценарии до 5000 измерены на Chromium; см. PERFORMANCE.md. |
+| SB-38.2 | Адаптивные бюджеты, пространственный индекс, Worker | Производительность | PARTIAL | P1 | [spatial](../../frontend/src/sandbox/spatial.ts) · [workerProtocol](../../frontend/src/sandbox/workerProtocol.ts) | SANDBOX-003 unit, Chromium, benchmark | Целевой объём устойчив на iPhone и десктопе, критерии проверяются в CI. | Индекс и Worker-генерация работают, живой цикл на главном потоке. |
 
 ## 39. Достижения
 
@@ -295,3 +295,5 @@
 |---|---|---|---|---|---|---|---|---|
 | SB-40.1 | Реестры правил, ресурсов и биомов | Расширяемость и пользовательский контент | PARTIAL | P1 | [world](../../frontend/src/sandbox/world.ts) · [ecology](../../frontend/src/sandbox/ecology.ts) · [industry](../../frontend/src/sandbox/industry.ts) · [storage](../../frontend/src/sandbox/storage.ts) | нет | Механика добавляется через версионированный реестр и тестовый контракт. | Есть модули, но определения распределены и импорты образуют циклы. |
 | SB-40.2 | Пользовательские карты, сценарии, моды и обмен | Расширяемость и пользовательский контент | PARTIAL | P3 | [game](../../frontend/src/sandbox/game.ts) · [storage](../../frontend/src/sandbox/storage.ts) | M1 частично | Импортируются безопасные декларативные наборы, есть совместимость и обмен с редактором. | Только обмен JSON миров. Нет SDK, каталога и Workshop. |
+
+Дополнительные инженерные проверки SANDBOX-003 описаны в [TEST_REPORT.md](TEST_REPORT.md).
