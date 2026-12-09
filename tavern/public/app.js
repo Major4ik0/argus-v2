@@ -651,3 +651,7 @@ function renderTimewarp(){const t=state.me.timewarp;if(!t?.active)return;openMod
 
 function seasonCatalogButtons(){return `<button data-cmd="catalog-mode" data-mode="buddies" class="${collectionMode==='buddies'?'active':''}">Компаньоны · 114</button><button data-cmd="catalog-mode" data-mode="timewarp" class="${collectionMode==='timewarp'?'active':''}">Хрономалии · 156</button>`;}
 function seasonCatalogTabs(){return `<div class="catalog-filters"><button data-cmd="catalog-mode" data-mode="creatures">Существа</button><button data-cmd="catalog-mode" data-mode="heroes">Герои</button><button data-cmd="catalog-mode" data-mode="spells">Заклинания</button>${seasonCatalogButtons()}</div>`;}
+
+if (window.location.pathname === "/tavern" || window.location.pathname.startsWith("/tavern/")) {
+  import("/tavern/access-ui/access-watch.js").catch(() => {})
+}

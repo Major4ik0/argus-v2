@@ -13,11 +13,13 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from starlette.responses import RedirectResponse, Response, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from .core import database
 from .core.security import ARGUS_SESSION_COOKIE, extract_argus_token
+from .game_hub_ui import ASSETS as STATUS_ASSETS, game_page
 from .services.admin_service import token_digest
+from .services.game_restrictions import active_restriction
 
 router = APIRouter(prefix="/tavern", include_in_schema=False)
 GRANT_COOKIE = "argus_tavern"
@@ -25,6 +27,10 @@ GRANT_SECONDS = 12 * 60 * 60
 ENTRY_PHRASE = b"Hearstone top 123"
 GRANT_KEY = secrets.token_bytes(32)
 GAME_PORT = 3210
+STATUS_HEADERS = {
+    "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex",
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -83,13 +89,13 @@ class Activation(BaseModel):
     phrase: str = Field(max_length=64)
 
 
-async def require_active_game_session(session_hash: str) -> str:
+async def game_session(request: Request, session_hash: str, *, check_restrictions: bool = True):
     if database.pool is None:
-        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
+        raise HTTPException(404, headers=STATUS_HEADERS)
     async with database.pool.acquire() as conn:
-        role = await conn.fetchval(
+        account = await conn.fetchrow(
             """
-            SELECT account.role
+            SELECT account.role, LOWER(account.username) AS username
             FROM public.argus_sessions AS session
             JOIN public.argus_users AS account ON LOWER(account.username) = LOWER(session.username)
             WHERE session.token_hash = $1 AND session.expires_at > NOW()
@@ -97,32 +103,69 @@ async def require_active_game_session(session_hash: str) -> str:
             """,
             session_hash,
         )
-    if role is None:
-        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
-    return role
-
-
-async def _tavern_session(request: Request) -> tuple[str, str]:
-    token = request.cookies.get(ARGUS_SESSION_COOKIE)
-    if not token:
-        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
-    return token, await require_active_game_session(token_digest(token))
+        if account is None:
+            raise HTTPException(404, headers=STATUS_HEADERS)
+        restriction = await active_restriction(conn, account["username"], request) if check_restrictions else None
+        return account["role"], restriction
 
 
 def _signature(token: str, expires: str) -> str:
     return hmac.new(GRANT_KEY, f"{expires}:{token}".encode(), hashlib.sha256).hexdigest()
 
 
-async def require_tavern_access(request: Request) -> str:
-    token, role = await _tavern_session(request)
+def _validated_grant_hash(request: Request) -> str:
+    token = request.cookies.get(ARGUS_SESSION_COOKIE)
     expires, _, signature = request.cookies.get(GRANT_COOKIE, "").partition(".")
     if not (
-        expires.isascii() and expires.isdecimal() and len(expires) <= 12
+        token and expires.isascii() and expires.isdecimal() and len(expires) <= 12
         and int(expires) > time.time()
         and hmac.compare_digest(_signature(token, expires).encode(), signature.encode())
     ):
-        raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
+        raise HTTPException(404, headers=STATUS_HEADERS)
+    return token_digest(token)
+
+
+async def require_tavern_manager_session(request: Request) -> None:
+    role, _ = await game_session(request, _validated_grant_hash(request), check_restrictions=False)
+    if role != "root":
+        raise HTTPException(403, "Недостаточно прав для управления играми", headers=STATUS_HEADERS)
+
+
+async def require_tavern_access(request: Request) -> str:
+    role, restriction = await game_session(request, _validated_grant_hash(request))
+    if restriction:
+        destination = request.headers.get("sec-fetch-dest")
+        if request.method == "GET" and (
+            destination == "document" or (destination is None and "text/html" in request.headers.get("accept", ""))
+        ):
+            raise HTTPException(307, headers={**STATUS_HEADERS, "Location": "/tavern/restricted"})
+        raise HTTPException(423, {"code": "games_restricted", **restriction}, headers=STATUS_HEADERS)
     return role
+
+
+@router.get("/access-status")
+async def access_status(request: Request):
+    _, restriction = await game_session(request, _validated_grant_hash(request))
+    return JSONResponse(restriction or {"blocked": False}, headers=STATUS_HEADERS)
+
+
+@router.get("/restricted")
+async def restriction_page(request: Request):
+    role, restriction = await game_session(request, _validated_grant_hash(request))
+    if not restriction:
+        return RedirectResponse("/tavern/hub/", headers=STATUS_HEADERS)
+    return game_page("restricted.html", STATUS_HEADERS, manager=role == "root")
+
+
+@router.get("/access-ui/{asset}")
+async def access_ui(request: Request, asset: str):
+    if asset in ("hub.css", "hub.js"):
+        await require_tavern_manager_session(request)
+    elif asset in ("restricted.css", "restricted.js", "access-watch.js"):
+        await game_session(request, _validated_grant_hash(request), check_restrictions=False)
+    else:
+        raise HTTPException(404, headers=STATUS_HEADERS)
+    return FileResponse(STATUS_ASSETS / asset, headers=STATUS_HEADERS)
 
 
 def _check_post(request: Request) -> None:
@@ -132,17 +175,20 @@ def _check_post(request: Request) -> None:
         raise HTTPException(415)
 
 
-@router.post("/activate", status_code=204)
+@router.post("/activate", status_code=204, responses={423: {"description": "Игры временно закрыты"}})
 async def activate(body: Activation, request: Request):
     _check_post(request)
     token = extract_argus_token(request)
     if not token:
         raise HTTPException(404, headers={"Cache-Control": "private, no-store"})
-    await require_active_game_session(token_digest(token))
     if not hmac.compare_digest(body.phrase.encode(), ENTRY_PHRASE):
-        raise HTTPException(404)
+        raise HTTPException(404, headers=STATUS_HEADERS)
+    _, restriction = await game_session(request, token_digest(token))
     expires = str(int(time.time()) + GRANT_SECONDS)
-    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response = (
+        JSONResponse({"detail": {"code": "games_restricted", **restriction}}, status_code=423, headers=STATUS_HEADERS)
+        if restriction else Response(status_code=204, headers=STATUS_HEADERS)
+    )
     if not request.cookies.get(ARGUS_SESSION_COOKIE):
         # A normal page navigation cannot send the API authorization header.
         response.set_cookie(

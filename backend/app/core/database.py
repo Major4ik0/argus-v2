@@ -152,11 +152,13 @@ async def init_auth_tables() -> None:
         return
     try:
         from ..services.admin_service import AdminService
+        from ..services.game_restrictions import ensure_game_restrictions
         from ..services.notification_service import ensure_notification_tables
         from ..services.schedule_meta_service import ensure_stage2_tables, sync_variant_calendar
         async with pool.acquire() as conn:
             service = AdminService(conn)
             await service.init_tables_and_seed()
+            await ensure_game_restrictions(conn)
             await ensure_notification_tables(conn)
             await ensure_stage2_tables(conn)
             await sync_variant_calendar(conn)

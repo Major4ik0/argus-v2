@@ -82,6 +82,7 @@ const AdminSyncTab = lazy(() => import('../components/admin/AdminSyncTab'))
 const AdminLogsTab = lazy(() => import('../components/admin/AdminLogsTab'))
 const AdminAuditTab = lazy(() => import('../components/admin/AdminAuditTab'))
 const AdminMonitoringTab = lazy(() => import('../components/admin/AdminMonitoringTab'))
+const AdminGameRestrictionsTab = lazy(() => import('../components/admin/AdminGameRestrictionsTab'))
 const AdminSecurityTab = lazy(() => import('../components/admin/AdminSecurityTab'))
 
 interface AdminPanelProps {
@@ -379,6 +380,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const effectiveRole = (currentUserRole || 'user').toLowerCase()
   const isRootUser = effectiveRole === 'root'
+  const [verifiedRoot, setVerifiedRoot] = useState<string | null>(null)
+  const canManageGameRestrictions = isRootUser && verifiedRoot === _currentUser
+
+  useEffect(() => {
+    if (!isRootUser) return
+    const request = new AbortController()
+    axios.get('/api/v1/admin/me/permissions', {
+      params: { include_missed_errors: false },
+      signal: request.signal,
+    }).then(({ data }) => {
+      if (!request.signal.aborted) setVerifiedRoot(data?.authenticated === true && data?.role === 'root' ? _currentUser : null)
+    }).catch(() => {
+      if (!request.signal.aborted) setVerifiedRoot(null)
+    })
+    return () => request.abort()
+  }, [isRootUser, _currentUser])
 
   const sidebarGroups = useMemo(() => {
     const canShow = (tabKey: keyof AdminPermissions, legacyKey?: keyof AdminPermissions): boolean => {
@@ -420,6 +437,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         title: 'Администрирование',
         items: [
           { key: 'security', label: 'Пользователи и доступ', icon: Shield, visible: canShow('tab_security', 'can_view_admin') },
+          { key: 'gameRestrictions', label: 'Запреты', icon: Shield, visible: canManageGameRestrictions },
         ],
       },
     ]
@@ -427,7 +445,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return groups
       .map((g) => ({ ...g, items: g.items.filter((it) => it.visible) }))
       .filter((g) => g.items.length > 0)
-  }, [isRootUser, effectiveRole, userPermissions])
+  }, [isRootUser, effectiveRole, userPermissions, canManageGameRestrictions])
 
   const allowedTabKeys = useMemo(
     () => sidebarGroups.flatMap((g) => g.items.map((it) => it.key)),
@@ -1926,6 +1944,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             )}
 
             {activeTab === 'monitoring' && allowedTabKeys.includes('monitoring') && <AdminMonitoringTab />}
+
+            {activeTab === 'gameRestrictions' && canManageGameRestrictions && <AdminGameRestrictionsTab />}
 
             {activeTab === 'security' && allowedTabKeys.includes('security') && (
               <AdminSecurityTab

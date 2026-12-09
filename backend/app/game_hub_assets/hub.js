@@ -1,5 +1,6 @@
-const root = "/tavern/hub"
 const byId = id => document.getElementById(id)
+const restrictionScreen = byId("restriction-screen")
+const root = restrictionScreen ? "/tavern/hub/manage" : "/tavern/hub"
 const catalogStatus = byId("catalog-status")
 const uploadStatus = byId("upload-status")
 const uploadErrors = byId("upload-errors")
@@ -20,6 +21,49 @@ const editFile = byId("edit-file")
 const editStatus = byId("edit-status")
 let lastPlayButton
 let editing
+let activeZip
+let zipConnection
+let requestedGame = new URLSearchParams(location.search).get("play")
+
+function closeZip() {
+  activeZip = undefined
+  zipConnection?.controller.abort()
+  zipConnection?.port.close()
+  zipConnection = undefined
+}
+
+if (frame) window.addEventListener("message", (event) => {
+  const revision = event.data?.revision
+  if (!activeZip || zipConnection || event.source !== frame.contentWindow || event.origin !== "null" ||
+      event.data?.type !== "argus-zip-ready" || event.data.view !== activeZip.view ||
+      typeof revision !== "string" || !/^[a-f0-9]{32}$/.test(revision)) return
+
+  const { port1, port2 } = new MessageChannel()
+  const controller = new AbortController()
+  zipConnection = { port: port1, controller }
+  const prefix = "/tavern/hub/zip-files/" + encodeURIComponent(activeZip.gameId) + "/" + revision + "/"
+  port1.onmessage = async ({ data }) => {
+    if (!data || !Number.isSafeInteger(data.id) || typeof data.path !== "string") return
+    const parts = data.path.split("/")
+    if (parts.some(part => !part || part === "." || part === ".." || part.includes("\\"))) {
+      port1.postMessage({ id: data.id, status: 404 })
+      return
+    }
+
+    try {
+      const response = await fetch(prefix + parts.map(encodeURIComponent).join("/"), {
+        cache: "no-store", signal: controller.signal,
+      })
+      const body = response.ok ? await response.arrayBuffer() : null
+      port1.postMessage({
+        id: data.id, status: response.status, type: response.headers.get("content-type"), body,
+      }, body ? [body] : [])
+    } catch {
+      if (!controller.signal.aborted) port1.postMessage({ id: data.id, status: 503 })
+    }
+  }
+  event.source.postMessage({ type: "argus-zip-connected" }, "*", [port2])
+})
 
 async function request(path, options) {
   const response = await fetch(root + path, options)
@@ -49,26 +93,37 @@ function action(text, handler, className = "secondary") {
 
 function show(view) {
   document.body.classList.toggle("is-playing", view === "player")
-  for (const id of ["library", "manager", "player"]) byId(id).hidden = id !== view
+  document.body.classList.toggle("is-managing", view === "manager")
+  for (const id of ["library", "manager", "player", "restriction-screen"]) {
+    const section = byId(id)
+    if (section) section.hidden = id !== view
+  }
 }
 
 function play(game, button) {
+  closeZip()
+  if (game.kind === "zip") {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    const view = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
+    activeZip = { gameId: game.id, view }
+  }
   lastPlayButton = button
   gameTitle.textContent = game.title
   frame.title = game.title
-  frame.src = root + "/play/" + encodeURIComponent(game.id)
+  frame.src = root + "/play/" + encodeURIComponent(game.id) + (activeZip ? "?view=" + activeZip.view : "")
   show("player")
   gameTitle.focus()
 }
 
-byId("back").addEventListener("click", async () => {
+byId("back")?.addEventListener("click", async () => {
   if (document.fullscreenElement === player) await document.exitFullscreen().catch(() => {})
+  closeZip()
   frame.removeAttribute("src")
   show("library")
   lastPlayButton?.focus()
 })
 
-if (document.fullscreenEnabled && player.requestFullscreen) {
+if (document.fullscreenEnabled && player?.requestFullscreen) {
   fullscreenButton.hidden = false
   fullscreenButton.addEventListener("click", () => {
     const change = document.fullscreenElement === player
@@ -84,11 +139,13 @@ if (document.fullscreenEnabled && player.requestFullscreen) {
 manageButton.addEventListener("click", () => {
   show("manager")
   byId("manager-title").focus()
+  if (restrictionScreen) void refresh()
 })
 
 byId("library-link").addEventListener("click", () => {
-  show("library")
+  show(restrictionScreen ? "restriction-screen" : "library")
   manageButton.focus()
+  if (restrictionScreen) window.dispatchEvent(new Event("game-manager-closed"))
 })
 
 function openEdit(game) {
@@ -146,22 +203,28 @@ function managementRow(game) {
 
 async function loadCatalog() {
   const catalog = await request("/catalog")
-  byId("games").replaceChildren(...catalog.games.map(gameCard))
   manageGames.replaceChildren(...(catalog.can_manage ? catalog.games.map(managementRow) : []))
   manageButton.hidden = !catalog.can_manage
+  manageStatus.textContent = catalog.games.length ? "" : "Пока нет загруженных игр."
+  if (restrictionScreen) return
+  byId("games").replaceChildren(...catalog.games.map(gameCard))
   if (!catalog.can_manage && !byId("manager").hidden) show("library")
   catalogStatus.textContent = catalog.games.length ? "" : "Загруженные игры появятся здесь."
-  manageStatus.textContent = catalog.games.length ? "" : "Пока нет загруженных игр."
   const version = byId("tavern-version")
   version.textContent = catalog.builtin_version || ""
   version.hidden = !catalog.builtin_version
+  if (requestedGame) {
+    const index = catalog.games.findIndex(game => game.id === requestedGame)
+    requestedGame = null
+    if (index >= 0) play(catalog.games[index], byId("games").children[index].querySelector("button"))
+  }
 }
 
 async function refresh() {
   try {
     await loadCatalog()
   } catch (error) {
-    catalogStatus.textContent = error.message
+    if (catalogStatus) catalogStatus.textContent = error.message
     manageStatus.textContent = error.message
   }
 }
@@ -233,4 +296,4 @@ editForm.addEventListener("submit", async event => {
   }
 })
 
-refresh()
+if (!restrictionScreen) void refresh()

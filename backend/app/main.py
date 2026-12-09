@@ -5,7 +5,7 @@ import logging
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -371,11 +371,20 @@ except Exception as e:
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "static_dist")
 
 
+def frontend_file(relative_path: str) -> str:
+    static_root = os.path.realpath(STATIC_DIR)
+    file_path = os.path.realpath(os.path.join(static_root, relative_path))
+    if os.path.commonpath((static_root, file_path)) != static_root:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return file_path
+
+
 @app.get("/", include_in_schema=False)
 async def root():
     """Перенаправление с корня на React-приложение (в Docker) или Swagger /docs (в разработке)."""
-    if os.path.exists(STATIC_DIR) and os.path.isfile(os.path.join(STATIC_DIR, "index.html")):
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    index = frontend_file("index.html")
+    if os.path.isfile(index):
+        return FileResponse(index)
     return RedirectResponse(url="/docs")
 
 
@@ -399,11 +408,14 @@ async def api_admin_health_status_alias(
 
 
 if os.path.exists(STATIC_DIR):
-    app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
+    app.mount("/assets", StaticFiles(directory=frontend_file("assets")), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_react_app(full_path: str):
-        file_path = os.path.join(STATIC_DIR, full_path)
+        file_path = frontend_file(full_path)
         if os.path.isfile(file_path):
             return FileResponse(file_path)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+        index = frontend_file("index.html")
+        if not os.path.isfile(index):
+            raise HTTPException(status_code=404, detail="Файл не найден")
+        return FileResponse(index)

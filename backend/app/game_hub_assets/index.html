@@ -7,6 +7,7 @@
   <title>Игры · АРГУС</title>
   <link rel="stylesheet" href="/tavern/hub/assets/hub.css">
   <script defer src="/tavern/hub/assets/hub.js"></script>
+  <script defer src="/tavern/access-ui/access-watch.js"></script>
 </head>
 <body>
   <header class="top">
@@ -41,31 +42,7 @@
       <ul class="games" id="games"></ul>
     </section>
 
-    <section id="manager" aria-labelledby="manager-title" hidden>
-      <button id="library-link" class="secondary" type="button">← К играм</button>
-      <h1 id="manager-title" tabindex="-1">Управление играми</h1>
-
-      <div class="manager-grid">
-        <form id="upload" class="panel">
-          <h2>Добавить игры</h2>
-          <label for="file">HTML-файлы или ZIP-архивы</label>
-          <input id="file" type="file" accept=".html,.zip" multiple required aria-describedby="file-help">
-          <p id="file-help" class="help">HTML до 10 МБ, ZIP до 50 МБ. Для ZIP положите <code>index.html</code> в корень архива или в одну папку верхнего уровня.</p>
-          <label for="upload-version">Версия</label>
-          <input id="upload-version" type="text" maxlength="64" placeholder="Определить автоматически" aria-describedby="version-help">
-          <p id="version-help" class="help">Заполните, чтобы присвоить эту версию всем файлам при загрузке.</p>
-          <button class="primary" type="submit">Загрузить</button>
-          <p id="upload-status" role="status"></p>
-          <ul id="upload-errors" class="danger" hidden></ul>
-        </form>
-
-        <div class="panel">
-          <h2>Загруженные игры</h2>
-          <p id="manage-status" role="status"></p>
-          <ul id="manage-games" class="manage-games"></ul>
-        </div>
-      </div>
-    </section>
+    <!-- game-manager -->
 
     <section id="player" aria-labelledby="game-title" hidden>
       <div class="player-bar">
@@ -77,23 +54,5 @@
     </section>
   </main>
 
-  <dialog id="edit-dialog" aria-labelledby="edit-heading">
-    <form id="edit-form">
-      <div class="dialog-header">
-        <h2 id="edit-heading">Настройки игры</h2>
-        <button id="edit-close" class="secondary" type="button">Закрыть</button>
-      </div>
-      <label for="edit-title">Название</label>
-      <input id="edit-title" type="text" maxlength="120" required>
-      <label for="edit-version">Версия</label>
-      <input id="edit-version" type="text" maxlength="64" placeholder="Определить автоматически" aria-describedby="edit-version-help">
-      <p id="edit-version-help" class="help"></p>
-      <label for="edit-file">Заменить файл игры</label>
-      <input id="edit-file" type="file" accept=".html,.zip" aria-describedby="edit-file-help">
-      <p id="edit-file-help" class="help">Выберите новый HTML или ZIP, если нужно обновить саму игру.</p>
-      <button class="primary" type="submit">Сохранить</button>
-      <p id="edit-status" role="status"></p>
-    </form>
-  </dialog>
 </body>
 </html>

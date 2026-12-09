@@ -7,6 +7,7 @@ from .recommendations import router as recommendations_router
 from .excel import router as excel_router
 from .colors import router as colors_router
 from .admin import router as admin_router
+from .game_restrictions import router as game_restrictions_router
 from .kiosk import router as kiosk_router
 from .sync import router as sync_router
 from .db_manager import router as db_manager_router
@@ -22,6 +23,7 @@ api_router.include_router(recommendations_router, prefix="/recommendations", tag
 api_router.include_router(excel_router, prefix="/excel", tags=["Excel интеграция"])
 api_router.include_router(colors_router, prefix="/colors", tags=["Цветовая схема"])
 api_router.include_router(admin_router, prefix="/admin", tags=["admin"])
+api_router.include_router(game_restrictions_router, prefix="/admin/game-restrictions")
 api_router.include_router(kiosk_router, prefix="/kiosk", tags=["Информационное табло и биометрия"])
 api_router.include_router(teachers_router, prefix="/teachers", tags=["Галерея и биометрия преподавателей"])
 api_router.include_router(notifications_router, prefix="/notifications", tags=["Уведомления преподавателей"])

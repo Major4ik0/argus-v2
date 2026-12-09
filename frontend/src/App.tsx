@@ -968,7 +968,11 @@ export function App() {
         setGameHubUnlocked(true)
         setIsProfileMenuOpen(true)
         return true
-      } catch {
+      } catch (error) {
+        if (!controller.signal.aborted && axios.isAxiosError(error) &&
+          error.response?.status === 423 && error.response.data?.detail?.code === 'games_restricted') {
+          window.location.assign('/tavern/restricted')
+        }
         return false
       } finally {
         activating = false
