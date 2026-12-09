@@ -107,6 +107,45 @@
 .golden .generated-card-shell{border-color:#e7bb55}
 .generated-card-name{position:absolute;left:-3%;right:-3%;top:49%;padding:7px 2px;border:2px ridge #bba275;background:linear-gradient(#dfcaa2,#816044);font:bold 12px Georgia,serif;color:#fff5d7;text-shadow:1px 1px #392412}
 .pending-card{position:absolute;bottom:1%;left:7%;right:7%;font:9px 'Segoe UI',sans-serif;background:#514b43;color:#ebe4d6;border:1px solid #b8a993;padding:4px;border-radius:5px}.pending-note{border:1px solid #a99472;padding:10px}.hs-card:has(.pending-card){filter:saturate(.65)}
+/* The Amber Tavern frame uses the same shell and stat badges as generated cards. */
+.amber-portrait-card .generated-card-shell{
+  inset:5% 7% 5%;border-width:3px;border-radius:14px;
+  background:linear-gradient(#493626 0 56%,#b49a72 56% 100%) padding-box,
+    linear-gradient(160deg,#d9ba84,var(--frame-left) 32%,#695039 52%,var(--frame-right) 76%,#d1a96c) border-box;
+  border-style:solid;border-color:transparent;
+  box-shadow:inset 0 0 0 2px #4e3728,0 4px 8px #0008
+}
+.amber-portrait-card.golden .generated-card-shell{
+  border-color:#e7bb55;
+  box-shadow:inset 2px 0 var(--frame-left),inset -2px 0 var(--frame-right),0 0 7px #dca549a8
+}
+.amber-portrait-card .amber-art-window{
+  position:absolute;inset:1% 3% auto;width:94%;height:57%;overflow:hidden;
+  border-radius:11px 11px 6px 6px
+}
+.amber-art-window img{width:100%;height:100%;display:block;object-fit:cover;pointer-events:none}
+.legacy-art-window img{
+  position:absolute;width:225%;height:auto;max-width:none;left:-62.5%;top:-31%
+}
+.amber-portrait-card.spell-hs .card-type{border-color:var(--frame-left);max-width:76%}
+.amber-portrait-card.spell-hs .spell-cost{z-index:5;top:82%;left:8%;width:17%;height:12%;font-size:clamp(12px,11cqw,30px)}
+.amber-portrait-card.spell-hs .purchase-label{bottom:-2%;left:26%;right:9%;font-size:9px;padding:1px 2px}
+.amber-portrait-card .generated-card-name{
+  inset:49% 1% auto;padding:2px 4px;border-radius:5px;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+  font-size:clamp(8px,1vw,12px);line-height:1.04
+}
+.hs-card.amber-portrait-card .card-description{
+  top:64%;left:13%;width:74%;height:19%;border-radius:5px
+}
+.hs-card.amber-portrait-card .card-type{
+  bottom:6%;max-width:49%;padding-inline:3px;
+  border-color:var(--frame-left) var(--frame-right) var(--frame-right) var(--frame-left)
+}
+.hs-card.amber-portrait-card .live-stat{top:84%;width:18%}
+.hs-card.amber-portrait-card .live-attack{left:7%}
+.hs-card.amber-portrait-card .live-health{right:7%}
+.battlefield .amber-portrait-card .generated-card-name{font-size:8px}
 @media(max-width:700px){.shop-panel>.card-row,.hand-panel>.card-row{justify-content:flex-start}.hs-card.card{flex-basis:172px;width:172px}.hs-card .card-description{font-size:11px}.battlefield .card-row,.combat-zone .card-row{overflow-x:auto;justify-content:flex-start}.battlefield .hs-card.card,.combat-zone .hs-card.card,.battlefield .card-empty{width:118px;min-width:118px;flex:0 0 118px}.hero-vitals{width:130px}.hero-portrait{width:75px;height:88px}.catalog-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}.modal .catalog-grid .card-description{font-size:10px}.modal .catalog-grid .hs-card.card{width:100%;min-width:0}.discovery-options{overflow-x:auto;justify-content:flex-start}.discovery-options .hs-card.card{width:185px;flex:0 0 185px}#card-preview{display:none}.inspect-card .card-description{font-size:18px}}
 
 @media(max-width:600px){.topbar{padding:10px 12px;gap:10px}.topbar .brand{font-size:11px;letter-spacing:1px;gap:8px}.topbar .brand small{font-size:7px;letter-spacing:1px}.topbar nav{gap:10px}#collection-button{display:inline-block!important;max-width:66px;white-space:normal;font-size:10px;line-height:1.2}.topbar nav .text-button{font-size:10px}.catalog-grid{grid-template-columns:1fr}.modal .catalog-grid .hs-card.card{width:225px;max-width:100%}}
@@ -123,3 +162,15 @@
 @media(max-width:1050px){.game-layout.recruit-layout{grid-template-columns:minmax(0,1fr) 208px;gap:12px}.recruit-layout>.standings{display:none}.recruit-layout .battlefield .card-row{overflow-x:auto;justify-content:safe center;padding-block:6px}}
 @media(max-width:700px){.game-layout.recruit-layout{grid-template-columns:minmax(0,1fr);padding:14px 8px}.recruit-layout>.hero-sidebar{position:static;display:grid;grid-template-columns:78px minmax(0,1fr);gap:12px;max-height:none;overflow:visible;padding:15px}.hero-sidebar .hero-portrait{grid-column:1;grid-row:1 / 3;width:72px;height:86px;margin:0}.hero-sidebar .hero-info{grid-column:2;grid-row:1;text-align:left}.hero-sidebar .hero-info strong{font-size:16px}.hero-sidebar .hero-info p{font-size:11px;margin-top:5px}.hero-sidebar .hero-vitals{grid-column:2;grid-row:2;text-align:left;padding:7px 0}.hero-sidebar .gold-counter{grid-column:1;grid-row:3;font-size:22px;gap:4px}.hero-sidebar .hero-power,.hero-sidebar>.hint{grid-column:2;grid-row:3}.hero-sidebar>.primary{grid-column:1 / -1;grid-row:4}.hero-sidebar .gold-counter small{font-size:11px}}
 @media(max-width:700px){.hero-sidebar .hero-modifiers{grid-column:1 / -1;grid-row:3}.hero-sidebar .gold-counter,.hero-sidebar .hero-power,.hero-sidebar>.hint{grid-row:4}.hero-sidebar>.primary{grid-row:5}}
+
+.tutorial-entry{width:100%;margin:0 0 12px}
+.tutorial-progress{font-size:13px;font-weight:650;color:#644b33}
+.tutorial-stage{
+  display:grid;grid-template-columns:52px minmax(0,1fr);column-gap:12px;align-items:center;
+  padding:10px 12px;margin:12px 0 16px;border:1px solid #a68b69;border-radius:10px;
+  background:#ead5b1;color:#322319
+}
+.tutorial-zone{grid-column:1/-1;color:#654a2e;font-size:12px;font-weight:700}
+.tutorial-stage img{width:52px;height:52px;object-fit:cover;border-radius:6px;grid-row:span 2}
+.tutorial-stage span:last-child{font-size:12px}
+.tutorial-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}

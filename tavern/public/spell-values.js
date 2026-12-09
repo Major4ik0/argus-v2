@@ -39,7 +39,9 @@
       case 'craft':value=[number(spell.a),number(spell.h)];break;
       case 'gem':{
         const count=targeted*(1+board.filter(u=>u.ruleId===113152).reduce((sum,u)=>sum+(u.golden?2:1),0));
-        return count===1?'Ваше существо получает '+stats(b.gemAttack,b.gemHealth)+'.':'Применяет '+count+' кровавых самоцвета: по '+pair(b.gemAttack,b.gemHealth)+', всего '+pair(count*b.gemAttack,count*b.gemHealth)+'.';
+        const values=count===1?'Ваше существо получает '+stats(b.gemAttack,b.gemHealth)+'.':'Применяет '+count+' кровавых самоцвета: по '+pair(b.gemAttack,b.gemHealth)+', всего '+pair(count*b.gemAttack,count*b.gemHealth)+'.';
+        const keyword={taunt:'Провокация',shield:'Божественный щит',reborn:'Перерождение'}[spell.gemKeyword];
+        return values+(keyword?' Свинобраз также получает «'+keyword+'».':'');
       }
       case 'stealGems':return finish('Применяет 2 самоцвета по '+pair(b.gemAttack,b.gemHealth)+' (всего '+pair(2*b.gemAttack,2*b.gemHealth)+'). Крадёт все усиления от самоцветов у соседних существ.');
       case 'barrage':return 'После каждого обновления таверны применяет ещё по два самоцвета ('+pair(2*b.gemAttack,2*b.gemHealth)+') к её существам до конца матча.';

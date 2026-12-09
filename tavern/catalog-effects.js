@@ -28,6 +28,7 @@ exports.create=(H,M)=>{
   const scale=(k,a,h)=>{buff(u,a-(u.extraScaled[k+'A']||0),h-(u.extraScaled[k+'H']||0));u.extraScaled[k+'A']=a;u.extraScaled[k+'H']=h;u.passiveScaledA=(u.passiveScaledA||0)+a;u.passiveScaledH=(u.passiveScaledH||0)+h;};
   if(id(u)===132764)scale('gold',P(u,'a',3)*n(u)*(s.goldenPlayed||0),P(u,'h',3)*n(u)*(s.goldenPlayed||0));
   {const count=([126822,126824,126826].includes(id(u))?1:0)+(u.attachments||[]).filter(t=>[126822,126824,126826].includes(t.ruleId)).length;if(count)scale('blueTuner',0,(s.blueTunerH||0)*count);}
+  if(u.rule==='relicScaling'){const count=Math.max(0,(p.seasonState?.relicSummons||0)-(u.relicSummoned?1:0));scale('relic',2*n(u)*count,2*n(u)*count);}
   if(hasTribe(u,'beast'))scale('beastBlessing',s.beastBlessingA||0,s.beastBlessingH||0);
   if(id(u)===95271)scale('gnoll',n(u)*(u.inCombat?(s.combatDeaths||0):0),0);
   if(id(u)===129269){if(u.keywords.includes('shield'))key(u,'taunt');else u.keywords=u.keywords.filter(k=>k!=='taunt');}

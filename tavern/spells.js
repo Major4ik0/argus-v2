@@ -77,6 +77,7 @@ exports.create=H=>{
       case 'chamber':H.Ab().deityBuff(r,p,...SpellValues.buff(s,context,s.a,s.h));break;
       case 'corruptedCoin':p.gold+=2;break;
       case 'buff':boost(u,s.a,s.h);break;
+      case 'reefGathering':boost(u,s.a,s.h);for(const t of board.filter(t=>hasTribe(t,'murloc')))boost(t,1,2);break;
       case 'beastBlessing':{
         const state=M.hs(p);
         state.beastBlessingA=(state.beastBlessingA||0)+1;
@@ -154,7 +155,7 @@ exports.create=H=>{
       case 'goldenShop':{const t=pick(r,p.shop.filter(t=>t&&!t.golden));t.attack+=catalog[t.id]?.attack||t.attack;t.health+=catalog[t.id]?.health||t.health;t.golden=true;t.rewarded=true;break;}
       case 'demonConsume':for(let i=0;i<3;i++){const t=pick(r,p.shop.filter(Boolean));if(t){buff(u,t.attack,t.health);release(r,t);p.shop[p.shop.indexOf(t)]=null;}}break;
       case 'spellShop':releaseShop(r,p);p.shop=[];p.spellOnlyShop=true;fill(r,p);break;
-      case 'battlecryDiscover':discover(r,p,s,c=>battlecries.includes(c.effect));break;
+      case 'battlecryDiscover':discover(r,p,s,c=>c.battlecry||battlecries.includes(c.effect));break;
       case 'lockbox':{const t=draw(r,6);if(t){if(!t.golden){t.attack*=2;t.health*=2;}t.golden=true;t.rewarded=true;give(r,p,t);}break;}
       case 'gemDay':M.gemBonus(p,args.choice==='first'||args.choice==='both'?1:0,args.choice==='second'||args.choice==='both'?1:0);break;
       case 'teaSet':{const used=new Set(),selected=[];for(const t of shuffle(r,board).sort((a,b)=>(a.tribe==='all')-(b.tribe==='all'))){const types=t.tribe==='all'?Object.keys(H.tribes):(t.tribes||[t.tribe]);const tribe=types.find(k=>k!=='neutral'&&!used.has(k));if(tribe){used.add(tribe);selected.push(t);}}selected.forEach(t=>boost(t,s.a,s.h));break;}
@@ -166,7 +167,7 @@ exports.create=H=>{
       case 'meditation':M.spellBonus(p,s.a,s.h);break;
       case 'conflagration':{const n=4+(p.elementsThisRound||0)*require('./RULE_SETTINGS.json').conflagrationPerElemental;boost(u,n,n);break;}
       case 'barrage':M.hs(p).barrage=(M.hs(p).barrage||0)+1;break;
-      case 'gem':{const n=fromHand?1+board.filter(t=>t.ruleId===113152).reduce((n,t)=>n+(t.golden?2:1),0):1;M.gem(p,u,n);break;}
+      case 'gem':{const n=fromHand?1+board.filter(t=>t.ruleId===113152).reduce((n,t)=>n+(t.golden?2:1),0):1;M.gem(p,u,n);if(s.gemKeyword&&u&&hasTribe(u,'quilboar')&&!u.keywords.includes(s.gemKeyword))u.keywords.push(s.gemKeyword);break;}
       case 'craft':{if(!u)break;const permanent=s.permanent||u.ruleId===80747&&!(u.vashjPermanent>= (u.golden?2:1));boost(u,s.a,s.h);const added=[];if(s.grant&&(s.grant!=='windfury'||hasTribe(u,'naga'))&&!u.keywords.includes(s.grant)){u.keywords.push(s.grant);added.push(s.grant);}if(permanent)u.vashjPermanent=(u.vashjPermanent||0)+1;else{u.spellTemp||={a:0,h:0,keywords:[]};u.spellTemp.a+=s.a;u.spellTemp.h+=s.h;u.spellTemp.keywords.push(...added);}break;}
       case 'consumeKeywords':if(u)M.consume(r,p,u,2,true);break;
       case 'naturalBlessing':if(u)board.filter(t=>hasTribe(t,u.tribe)||u.tribe==='all').forEach(t=>boost(t,2,1));break;

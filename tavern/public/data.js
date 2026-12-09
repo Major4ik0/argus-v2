@@ -31,6 +31,7 @@
   generatedMinions.push(...season.minions);spells.push(...season.spells);
   const season15=typeof module!=='undefined'?require('./season15'):root.TAVERN_SEASON15;
   season15.apply({cards,spells,timewarps:season.timewarps,generatedMinions,heroes});
+  neutralCards.push(...cards.filter(card=>card.seasonCard&&card.tribe==='neutral'));
   const heroContent=typeof module!=='undefined'?require('./hero-content'):root.HERO_CONTENT;generatedMinions.push(...heroContent.minions);spells.push(...heroContent.spells);
   keywords.resilient='Стойкость';
   keywords.stealth='Маскировка';keywords.poisonous='Ядовитость';
@@ -53,7 +54,19 @@
     'amber_time_drake', 'amber_time_forge', 'amber_rift_keeper',
   ];
   const creatureArt = Object.fromEntries(illustratedCreatures.map(id=>[id,'assets/amber-creatures/'+id+'.jpg']));
-  const data = { creatureArt, version: '0.31.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
+  const artwork=typeof module!=='undefined'?require('./art-refresh'):root.AMBER_ARTWORK;
+  for(const card of [...cards,...generatedMinions]){
+    if(artwork[card.id])creatureArt[card.id]=artwork[card.id];
+  }
+  for(const hero of heroes){
+    if(artwork[hero.id]){
+      hero.image=artwork[hero.id];
+      hero.cardImage=hero.image;
+    }
+  }
+  const spellArt=Object.fromEntries(spells.filter(spell=>artwork[spell.id]).map(spell=>[spell.id,artwork[spell.id]]));
+  const deityArt=Object.fromEntries(generatedMinions.filter(card=>card.deity&&creatureArt[card.id]).map(card=>[card.ruleId,creatureArt[card.id]]));
+  const data = { creatureArt, spellArt, deityArt, version: '0.32.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
   if (typeof module !== 'undefined') module.exports = data;
   else root.GAME_DATA = data;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

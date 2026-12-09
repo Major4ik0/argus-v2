@@ -275,6 +275,61 @@
       {rule: 'buffEachTypeAndGrow', triggers: ['endTurn'], normalParams: {attack: 2, health: 2}, goldParams: {attack: 4, health: 4}}]
   ];
 
+
+  // Returning season mechanics are represented by Amber Tavern creatures.
+  const returningMinions = [
+    ['alley_mouser','Мышелов Старого квартала','beast',1,1,2,'При розыгрыше выводит в армию котёнка 1/1.', 'recruitCat',['battlecry']],
+    ['clockwork_relic','Реликтовый механизм','mech',2,2,4,'Получает +2/+2 за каждый другой реликтовый механизм, призванный вами в этом матче.', 'relicScaling',[]],
+    ['shoal_initiate','Ученик рифовой школы','murloc',4,4,5,'В конце хода получает +2/+1 и случайное бонусное свойство.', 'growAndKeywords',['endTurn'],{attack:2,health:1,keywords:1}],
+    ['relic_assembler','Сборщик реликвий','mech',4,2,3,'Магнетизм. После гибели призывает реликтовый механизм.', 'summonRelic',['deathrattle'],{count:1},{keywords:['magnetic']}],
+    ['cavern_tamer','Укротитель пещер','demon',6,5,4,'После заклинания таверны случайный другой союзный демон поглощает существо из таверны.', 'feedOtherDemon',['castTavernSpell']],
+    ['thorn_guard','Страж колючей изгороди','quilboar',2,2,3,'Провокация. После гибели выдаёт самоцвет, который даёт свинобразу провокацию.', 'giveKeywordGem',['deathrattle'],{keyword:'taunt',count:1},{keywords:['taunt']}],
+    ['junkyard_artificer','Мастер со свалки','mech',4,4,3,'Боевой клич: найдите механизм с магнетизмом и прикрепите его к другому союзному механизму.', 'discoverMagneticPart',['battlecry'],{}, {playTarget:'mech',playSelf:false}],
+    ['reef_warden','Страж подводного рифа','murloc',4,4,2,'При розыгрыше и гибели выдаёт «Сбор рифа».', 'giveSeasonSpell',['battlecry','deathrattle'],{id:'amber_reef_gathering',count:1}],
+    ['spark_guard','Искровой дозорный','mech',3,2,3,'Щит. При призыве другого механизма в бою получает +1 к атаке и восстанавливает щит.', 'renewShieldOnMech',['summonInCombat'],{attack:1},{keywords:['shield']}],
+    ['gem_chanter','Певец каменной рощи','quilboar',6,5,6,'Неистовство ветра. В конце хода применяет по одному самоцвету к союзникам за каждое своё бонусное свойство.', 'gemBoardByKeywords',['endTurn'],{gems:1},{keywords:['windfury']}],
+    ['kiln_dragon','Дракон горна','dragon',6,7,7,'В начале боя даёт драконам +1/+2. Заклинания таверны, разыгранные за матч, увеличивают бонус к атаке.', 'growDragonsFromSpells',['startCombat'],{attack:1,health:2}],
+    ['gem_guardian','Хранитель щитового самоцвета','neutral',5,4,6,'При розыгрыше выдаёт самоцвет, который даёт свинобразу божественный щит.', 'giveKeywordGem',['battlecry'],{keyword:'shield',count:1}],
+    ['scrapyard_restorer','Реставратор механизмов','neutral',5,4,5,'После гибели возвращает обычную копию первого вашего механизма, погибшего в этом бою.', 'restoreEarlyMechs',['deathrattle'],{count:1}],
+    ['crystal_cook','Повар кристальной кухни','quilboar',2,3,2,'При розыгрыше навсегда усиливает здоровье от ваших самоцветов на 1.', 'improveBloodGems',['battlecry'],{attack:0,health:1}],
+    ['thorn_flutist','Флейтист терновника','quilboar',3,4,2,'После гибели навсегда усиливает атаку от ваших самоцветов на 1.', 'improveBloodGems',['deathrattle'],{attack:1,health:0}],
+    ['seed_of_return','Сеятель нового круга','quilboar',4,4,6,'В конце хода выдаёт самоцвет, который даёт свинобразу перерождение.', 'giveKeywordGem',['endTurn'],{keyword:'reborn',count:1}],
+    ['tidal_wayfinder','Путеводитель отмелей','neutral',4,4,4,'При розыгрыше раскапывает существо типа, которого пока нет на вашем поле.', 'discoverMissingType',['battlecry']],
+    ['echo_drake','Дракончик отголосков','dragon',3,3,2,'При розыгрыше применяет «Долгий жар» к другому случайному вашему дракону.', 'emberOtherDragon',['battlecry']],
+    ['scrap_forager','Искатель шестерёнок','mech',5,5,6,'После гибели выдаёт случайный механизм с магнетизмом.', 'getMagneticMechs',['deathrattle'],{count:1}],
+    ['canal_otter','Выдра из канала','beast',2,2,3,'После гибели призывает черепаху 1/4 с провокацией.', 'summonAmberBeast',['deathrattle'],{name:'Панцирная черепаха',tokenAttack:1,tokenHealth:4,count:1}],
+    ['porcupine_trio','Три игольчатых брата','quilboar',5,4,4,'После гибели применяет по два кровавых самоцвета к вашим свинобразам.', 'gemFriendlyQuilboar',['deathrattle'],{gems:2}],
+    ['rift_hound_keeper','Смотритель гончих разлома','demon',5,6,8,'При розыгрыше этой карты существа таверны уровней 1–3 получают +2/+3 до конца матча.', 'improveLowTierTavern',['battlecry'],{attack:2,health:3}],
+    ['frost_crypt_guard','Страж морозного склепа','undead',5,4,6,'После гибели выдаёт «Руны костяной стражи».', 'giveSeasonSpell',['deathrattle'],{id:'amber_guard_runes',count:1}],
+    ['marsh_mantis','Богомол Туманного болота','neutral',6,6,4,'Токсичность. В начале боя получает +3/+4 и случайное бонусное свойство за каждый тип в вашей армии.', 'growByTypes',['startCombat'],{attack:3,health:4},{keywords:['venom']}],
+    ['moon_cat','Кошка лунной тропы','beast',1,3,2,'После гибели призывает двух котят 0/1 с провокацией.', 'summonAmberBeast',['deathrattle'],{name:'Лунный котёнок',tokenAttack:0,tokenHealth:1,count:2}],
+    ['crag_parrot','Попугай каменного уступа','beast',3,3,4,'Боевой раж: запускает предсмертный хрип первого другого союзника с этой способностью.', 'triggerLeftDeathrattle',['rally']],
+    ['cinder_dancer','Танцовщик у тлеющих углей','demon',4,3,4,'Провокация. После гибели выдаёт «Сбор рифа» для усиления выбранного существа.', 'giveSeasonSpell',['deathrattle'],{id:'amber_reef_gathering',count:1},{keywords:['taunt']}],
+    ['ember_inquisitor','Дознаватель угольной башни','demon',5,6,4,'После заклинания таверны наносит вам 1 урон и даёт демонам +1/+2.', 'demonSpellSacrifice',['castTavernSpell'],{attack:1,health:2}],
+    ['jade_whelp','Нефритовый птенец','dragon',1,1,2,'В конце хода получает +1/+1.', 'buffSelf',['endTurn'],{attack:1,health:1}],
+    ['clocktower_dragon','Дракон-часовщик','dragon',5,4,7,'Активация (1): запускает эффект конца хода у другого выбранного союзника.', 'repeatFriendlyEnd',['activate'],{}, {activationCost:1,activationTarget:'board'}],
+    ['twilight_drake','Дракон над вечерней башней','dragon',5,4,10,'В конце хода даёт вашим драконам +1/+2. Бонус растёт после каждого срабатывания.', 'growDragonsEachTurn',['endTurn'],{attack:1,health:2}],
+    ['flame_archivist','Архивариус пламени','dragon',5,7,7,'В конце хода выдаёт два случайных заклинания таверны.', 'getRandomTavernSpell',['endTurn'],{count:2}],
+    ['mist_spirit','Хранитель туманного источника','elemental',5,4,7,'Провокация. После гибели выдаёт случайного элементаля не выше уровня таверны.', 'giveRandomReturningElemental',['deathrattle'],{count:1},{keywords:['taunt']}],
+    ['sacred_spark','Освящённая искра','mech',4,3,2,'Провокация, щит. После гибели выдаёт «Резонанс щитов».', 'giveSeasonSpell',['deathrattle'],{id:'amber_shield_resonance',count:1},{keywords:['taunt','shield']}],
+    ['forge_jouster','Копейщик кузницы','mech',5,5,6,'После магнетизма даёт вашей армии +3/+4.', 'buffFriendlyBoard',['magnetizedMech'],{attack:3,health:4}],
+    ['shell_painter','Художник по раковинам','murloc',6,4,6,'После розыгрыша существа 1–3 уровня ваши мурлоки получают +3/+4.', 'boostReturningMurlocs',['playedCardTierAtMost3'],{attack:3,health:4}],
+    ['deck_scribe','Палубный писарь','pirate',3,3,2,'Когда вы получаете карту в руку, другой случайный пират получает +1/+2.', 'buffOtherPirate',['cardAddedToHand'],{attack:1,health:2}],
+    ['deep_sea_captain','Капитан дальних вод','pirate',6,6,7,'После заклинания таверны даёт вашим пиратам +2/+3.', 'buffFriendlyPirates',['castTavernSpell'],{attack:2,health:3}],
+    ['rally_boar','Вепрь боевого сбора','quilboar',6,5,6,'Когда союзник с боевым ражем атакует, применяет по два самоцвета к вашей армии.', 'gemBoardOnRallyAttack',['friendlyAttack'],{gems:2}],
+    ['crypt_colossus','Колосс из гробницы','undead',5,3,5,'Когда вы призываете нежить в бою, навсегда получает +2/+1. Если нежить не помещается, получает +4/+2.', 'growFromUndeadSummons',['summonInCombat','summonOverflow'],{attack:2,health:1}],
+    ['vault_breaker','Проломщик склепа','undead',6,5,9,'Когда призванное существо не помещается на поле, союзники навсегда получают +1/+2.', 'buffBoardPermanently',['summonOverflow'],{attack:1,health:2}]
+  ];
+
+  function returningMinion([id,name,tribe,tier,attack,health,text,rule,triggers,params={},options={}]) {
+    const golden = {...params};
+    for (const key of ['attack','health','count','gems','keywords']) {
+      if (typeof golden[key] === 'number') golden[key] *= 2;
+    }
+    return seasonalMinion(id,name,tribe,tier,attack,health,text,
+      {rule,triggers,normalParams:params,goldParams:golden,...options});
+  }
+
   const timewarpAdditions = [
     ['time_lantern', 'Фонарь часовой башни', 'neutral', 3, 4, 5,
       'Активация (2): удваивает характеристики двух других ваших существ с наименьшей атакой.',
@@ -300,7 +355,7 @@
   ];
 
   function apply({ cards, spells, timewarps, generatedMinions, heroes }) {
-    cards.push(...minionAdditions.map(definition => seasonalMinion(...definition)));
+    cards.push(...minionAdditions.map(definition => seasonalMinion(...definition)), ...returningMinions.map(returningMinion));
     for (const definition of timewarpAdditions) {
       const card = seasonalMinion(...definition);
       card.timewarp = true;
@@ -361,6 +416,12 @@
         spellEffect: 'shieldAttack', a: 4, text: 'Ваши существа с божественным щитом получают +4 к атаке.'}
     );
     spells.push(
+      {id: 'amber_reef_gathering', name: 'Сбор рифа', tier: 4, cost: 2, requiresTribe: 'murloc',
+        kind: 'spell', subtype: 'tavern', target: 'board', copies: 0, spellEffect: 'reefGathering', a: 2, h: 2,
+        text: 'Выбранное существо получает +2/+2. Ваши мурлоки дополнительно получают +1/+2.'},
+      {id: 'amber_honed_bolt', name: 'Точёный болт', tier: 1, cost: 1,
+        kind: 'spell', subtype: 'tavern', target: 'friendly', copies: 0, spellEffect: 'buff', a: 1, h: 2,
+        text: 'Выбранное существо получает +1/+2.'},
       {id: 'amber_wild_pact', name: 'Договор со стаей', tier: 4, cost: 1, requiresTribe: 'beast',
         kind: 'spell', subtype: 'tavern', target: '', copies: 0, spellEffect: 'beastBlessing',
         text: 'Ваши звери получают +1/+1 до конца матча, где бы они ни находились.'},
@@ -383,7 +444,7 @@
       applyBalance(card, minionBalance[card.id] || timewarpBalance[card.id]);
     }
     for (const spell of spells) {
-      if (removedSpells.has(spell.id)) spell.shopEligible = false;
+      if (removedSpells.has(spell.id)) {spell.shopEligible = false;spell.season15Rotated = true;}
     }
     for (const [id, name, tier, stats, invocationKeyword, keywordName] of invocations) {
       spells.push({
