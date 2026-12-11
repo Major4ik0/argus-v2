@@ -4,6 +4,7 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from ...core.config import settings
 from .constants import logger
 from .geometry import is_valid_face_geometry
 
@@ -40,6 +41,10 @@ class InsightFaceVision:
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         opts.log_severity_level = 3
+        if settings.VISION_LOW_MEMORY:
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
+            logger.info("[InsightFace] Включён режим пониженного потребления памяти")
         try:
             opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
             opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
