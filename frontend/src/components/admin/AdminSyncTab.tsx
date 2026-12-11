@@ -193,6 +193,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
             <button
               key={eItem.id}
               type="button"
+              disabled={previewLoading || executingSync}
               onClick={() => {
                 setSyncEntity(eItem.id as any)
                 setSyncPreviewData(null)
@@ -233,7 +234,12 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                 type="number"
                 placeholder="Все недели"
                 value={syncShVarId ?? ''}
-                onChange={(e) => setSyncShVarId(e.target.value ? Number(e.target.value) : undefined)}
+                disabled={previewLoading || executingSync}
+                onChange={(e) => {
+                  setSyncShVarId(e.target.value ? Number(e.target.value) : undefined)
+                  setSyncPreviewData(null)
+                  setSelectedSyncIds(new Set())
+                }}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
               />
             </div>
@@ -244,7 +250,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
           <button
             type="button"
             onClick={handleRunSyncPreview}
-            disabled={previewLoading}
+            disabled={previewLoading || executingSync}
             className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
           >
             {previewLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <GitPullRequest className="w-4 h-4" />}

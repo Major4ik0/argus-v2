@@ -8,6 +8,7 @@ export type AdminTabKey =
   | 'audit'
   | 'monitoring'
   | 'security'
+  | 'settings'
   | 'gameRestrictions'
 
 export type UserRoleType = 'root' | 'admin' | 'laborant' | 'user'

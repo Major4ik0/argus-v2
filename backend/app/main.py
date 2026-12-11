@@ -246,7 +246,7 @@ app.add_middleware(
 # Подключение роутера API v1
 @app.get(settings.API_V1_STR + "/time")
 async def server_time():
-    return JSONResponse(time_snapshot(), headers={"Cache-Control": "no-store"})
+    return JSONResponse({**time_snapshot(), "version": app.version}, headers={"Cache-Control": "no-store"})
 
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
