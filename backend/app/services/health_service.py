@@ -162,20 +162,21 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
     # 4. Статус камеры / RTSP и Vision Worker
     vision_mode = os.environ.get("VISION_MODE", "embedded").strip().lower()
     worker_row = None
-    try:
-        await ensure_worker_status_table(conn)
-        worker_row = await conn.fetchrow(
-            """
-            SELECT worker_name, is_active, is_running, camera_connected,
-                   camera_error, camera_source, recognition_threshold, detector_model,
-                   recognizer_model, enrolled_teachers_count, active_teacher_id, updated_at,
-                   EXTRACT(EPOCH FROM (NOW() - updated_at)) AS age_seconds
-            FROM public.argus_worker_status
-            WHERE worker_name = 'vision_worker';
-            """
-        )
-    except Exception:
-        worker_row = None
+    if vision_mode == "worker":
+        try:
+            await ensure_worker_status_table(conn)
+            worker_row = await conn.fetchrow(
+                """
+                SELECT worker_name, is_active, is_running, camera_connected,
+                       camera_error, camera_source, recognition_threshold, detector_model,
+                       recognizer_model, enrolled_teachers_count, active_teacher_id, updated_at,
+                       EXTRACT(EPOCH FROM (NOW() - updated_at)) AS age_seconds
+                FROM public.argus_worker_status
+                WHERE worker_name = 'vision_worker';
+                """
+            )
+        except Exception:
+            worker_row = None
 
     if vision_mode == "worker" and worker_row:
         age_sec = float(worker_row["age_seconds"] or 9999.0)

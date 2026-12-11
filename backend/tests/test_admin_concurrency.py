@@ -83,3 +83,64 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         record = await self.first.fetchrow("SELECT * FROM historical_clock")
         self.assertEqual(record["legacy"], datetime(2021, 12, 11, 21, 5))
         self.assertEqual(record["instant"], datetime(2021, 12, 11, 21, 5, tzinfo=timezone.utc))
+
+    async def test_revocation_is_authoritative_even_with_cached_session(self):
+        from fastapi import HTTPException, Request
+
+        from backend.app.core.security import get_current_user, require_admin_tab, require_user_manager
+        from backend.app.services.admin_service import get_cached_user
+
+        await self.admin1.remember_session("review-token", "admin-b")
+        request = Request({
+            "type": "http",
+            "method": "GET",
+            "headers": [(b"authorization", b"Bearer review-token")],
+        })
+        actor = await get_current_user(request, self.second)
+        await require_admin_tab("tab_logs")(actor)
+        require_user_manager(actor)
+
+        await self.admin1.update_user_permissions(
+            "admin-b", {"tab_logs": False, "tab_security": False}, merge_permissions=True,
+            actor_username="root-a", actor_role="root",
+        )
+        self.assertFalse(get_cached_user("admin-b")["permissions"]["tab_logs"])
+        actor = await get_current_user(request, self.second)
+        self.assertTrue(actor.permissions["can_view_admin"])
+        with self.assertRaises(HTTPException) as no_logs:
+            await require_admin_tab("tab_logs")(actor)
+        self.assertEqual(no_logs.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as no_users:
+            require_user_manager(actor)
+        self.assertEqual(no_users.exception.status_code, 403)
+
+        # Simulate another worker deleting the session without touching this
+        # process's cache. The existing bearer token must lose access.
+        await self.first.execute("DELETE FROM public.argus_sessions WHERE username='admin-b'")
+        with self.assertRaises(HTTPException) as no_session:
+            await get_current_user(request, self.second)
+        self.assertEqual(no_session.exception.status_code, 401)
+
+    async def test_commit_failure_leaves_cached_permissions_unchanged(self):
+        import asyncpg
+
+        from backend.app.services.admin_service import get_cached_user
+
+        await self.admin1.get_user_by_username("subject")
+        before = get_cached_user("subject")
+        await self.first.execute("""
+            CREATE FUNCTION reject_test_update() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'fixture commit failure';
+            END;
+            $$;
+            CREATE CONSTRAINT TRIGGER reject_test_update AFTER UPDATE ON public.argus_users
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_test_update();
+        """)
+        with self.assertRaisesRegex(asyncpg.RaiseError, "fixture commit failure"):
+            await self.admin1.update_user_permissions(
+                "subject", {"tab_audit": True}, merge_permissions=True,
+                actor_username="admin-a", actor_role="admin",
+            )
+        self.assertEqual(get_cached_user("subject"), before)
+        self.assertFalse((await self.admin2.get_user_by_username("subject"))["permissions"]["tab_audit"])

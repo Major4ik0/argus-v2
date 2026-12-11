@@ -38,6 +38,7 @@ from ...core.security import (
     ARGUS_SESSION_COOKIE,
     AuthenticatedUser,
     extract_argus_token,
+    require_admin_tab,
     require_owner,
     require_permission,
     require_root,
@@ -364,58 +365,44 @@ async def get_my_permissions(
         }
 
     db_user = await service.get_user_by_username(username)
-    if db_user:
-        if not db_user.get("is_active", True):
-            return {
-                "authenticated": False,
-                "username": "",
-                "full_name": "",
-                "role": "user",
-                "is_admin": False,
-                "is_superadmin": False,
-                "permissions": _default_permissions_dict(False),
-                "missed_errors_count": 0,
-                "missed_errors": [],
-            }
-        perms = dict(db_user["permissions"])
-        user_role = db_user["role"]
-        user_is_root = user_role == "root"
-        user_is_admin = user_role in ("root", "admin") or any(
-            bool(perms.get(k, False)) for k in ADMIN_ROLE_KEYS
-        )
-        missed_errors: List[Dict[str, Any]] = []
-        if include_missed_errors and user_role in ("root", "admin"):
-            since = db_user.get("last_seen_errors_at") or db_user.get("last_login_at")
-            missed_errors = await AuditService(conn).query_missed_errors(since=since, limit=15)
+    if not db_user or not db_user["is_active"]:
         return {
-            "authenticated": True,
-            "username": username,
-            "full_name": db_user.get("full_name") or username,
-            "role": user_role,
-            "is_admin": user_is_admin,
-            "is_superadmin": user_is_root,
-            "permissions": perms,
-            "missed_errors_count": len(missed_errors),
-            "missed_errors": missed_errors,
+            "authenticated": False,
+            "username": "",
+            "full_name": "",
+            "role": "user",
+            "is_admin": False,
+            "is_superadmin": False,
+            "permissions": _default_permissions_dict(False),
+            "missed_errors_count": 0,
+            "missed_errors": [],
         }
-
-    is_sa = username.strip().lower() in ROOT_LOGINS
+    perms = dict(db_user["permissions"])
+    user_role = db_user["role"]
+    user_is_root = user_role == "root"
+    user_is_admin = user_role in ("root", "admin") or any(
+        bool(perms.get(k, False)) for k in ADMIN_ROLE_KEYS
+    )
+    missed_errors: List[Dict[str, Any]] = []
+    if include_missed_errors and user_role in ("root", "admin"):
+        since = db_user.get("last_seen_errors_at") or db_user.get("last_login_at")
+        missed_errors = await AuditService(conn).query_missed_errors(since=since, limit=15)
     return {
         "authenticated": True,
         "username": username,
-        "full_name": username,
-        "role": "root" if is_sa else "user",
-        "is_admin": is_sa,
-        "is_superadmin": is_sa,
-        "permissions": _default_permissions_dict(is_sa),
-        "missed_errors_count": 0,
-        "missed_errors": [],
+        "full_name": db_user.get("full_name") or username,
+        "role": user_role,
+        "is_admin": user_is_admin,
+        "is_superadmin": user_is_root,
+        "permissions": perms,
+        "missed_errors_count": len(missed_errors),
+        "missed_errors": missed_errors,
     }
 
 
 @router.get("/missed-errors", summary="Пропущенные ошибки системы для root/admin")
 async def get_missed_errors(
-    actor: AuthenticatedUser = Depends(require_user_manager),
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_security")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     if actor.role not in ("root", "admin"):
@@ -429,7 +416,7 @@ async def get_missed_errors(
 
 @router.post("/missed-errors/ack", summary="Отметить ошибки просмотренными")
 async def ack_missed_errors(
-    actor: AuthenticatedUser = Depends(require_user_manager),
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_security")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     await AdminService(conn).mark_errors_seen(actor.username)
@@ -895,7 +882,7 @@ async def get_kiosk_client_count(
 
 @router.get("/monitoring", summary="Сводный мониторинг работы сайта, БД и камеры")
 async def get_system_monitoring(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_monitoring", "tab_logs")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -1035,7 +1022,7 @@ class DatabaseConfigPayload(BaseModel):
 
 @router.get("/health-status", summary="Мониторинг состояния служб АРГУС (AD/LDAP, камера/RTSP, СПО, диск, ошибки)")
 async def get_admin_health_status(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_monitoring")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     return await build_health_status(conn)
@@ -1051,7 +1038,7 @@ async def get_audit_log(
     level: Optional[str] = None,
     page: int = 1,
     limit: int = 50,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_audit")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_audit")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     try:

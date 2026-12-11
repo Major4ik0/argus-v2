@@ -171,7 +171,11 @@ def _update_user_cache_entry(user_dict: Dict[str, Any]) -> None:
 
 def _remove_user_cache_entry(username: str) -> None:
     with _CACHE_LOCK:
-        _USERS_CACHE.pop(username.strip().lower(), None)
+        key = username.strip().lower()
+        _USERS_CACHE.pop(key, None)
+        for digest, entry in list(_SESSIONS_CACHE.items()):
+            if entry["username"] == key:
+                _SESSIONS_CACHE.pop(digest, None)
 
 
 def get_cached_user(username: str) -> Optional[Dict[str, Any]]:
@@ -291,16 +295,24 @@ def serialize_user_mutation(method):
     @wraps(method)
     async def wrapped(self, *args, **kwargs):
         # The last-root invariant spans rows and Uvicorn processes.
+        outer_transaction = self.conn.is_in_transaction()
         async with self.conn.transaction():
             await self.conn.execute("SELECT pg_advisory_xact_lock(684223, 1)")
             if username := kwargs.get("actor_username"):
                 actor = await self.get_user_by_username(username)
                 if not actor or not actor["is_active"] or (
-                    actor["role"] not in ("root", "admin") and not actor["permissions"].get("tab_security")
+                    actor["role"] != "root" and not actor["permissions"].get("tab_security")
                 ):
                     raise PermissionError("Недостаточно прав для управления пользователями")
                 kwargs["actor_role"] = actor["role"]
-            return await method(self, *args, **kwargs)
+            result = await method(self, *args, **kwargs)
+        if outer_transaction:
+            return result
+        if isinstance(result, dict):
+            _update_user_cache_entry(result)
+        elif result is True:
+            _remove_user_cache_entry(args[0] if args else kwargs["username"])
+        return result
     return wrapped
 
 
@@ -559,7 +571,8 @@ class AdminService:
         if not row:
             return None
         user_dict = _row_to_user_dict(row)
-        _update_user_cache_entry(user_dict)
+        if not self.conn.is_in_transaction():
+            _update_user_cache_entry(user_dict)
         return user_dict
 
     async def record_login_and_ensure_user(
@@ -653,12 +666,7 @@ class AdminService:
                 id ASC;
             """
         )
-        users = [_row_to_user_dict(r) for r in rows]
-        with _CACHE_LOCK:
-            _USERS_CACHE.clear()
-            for u in users:
-                _USERS_CACHE[u["username"]] = u
-        return users
+        return [_row_to_user_dict(r) for r in rows]
 
     @serialize_user_mutation
     async def upsert_user(
@@ -755,7 +763,6 @@ class AdminService:
                 added_by or "Система",
             )
         user_dict = _row_to_user_dict(row)
-        _update_user_cache_entry(user_dict)
         return user_dict
 
     @serialize_user_mutation
@@ -843,7 +850,6 @@ class AdminService:
         if not row:
             return None
         user_dict = _row_to_user_dict(row)
-        _update_user_cache_entry(user_dict)
         return user_dict
 
     @serialize_user_mutation
@@ -878,10 +884,7 @@ class AdminService:
             "DELETE FROM public.argus_users WHERE LOWER(username) = $1;",
             u,
         )
-        if res == "DELETE 1":
-            _remove_user_cache_entry(u)
-            return True
-        return False
+        return res == "DELETE 1"
 
     async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7) -> None:
         clean_user = username.strip().lower()
@@ -907,17 +910,16 @@ class AdminService:
     async def resolve_session(self, token: Optional[str]) -> Optional[str]:
         if not token or token in ("guest_session", "dev_token"):
             return None
-        cached = resolve_session_cache(token)
-        if cached:
-            return cached
         digest = token_digest(token)
         row = await self.conn.fetchrow(
             "SELECT username, expires_at FROM public.argus_sessions WHERE token_hash = $1;",
             digest,
         )
         if not row:
+            revoke_session_cache(token)
             return None
         if row["expires_at"] <= datetime.now(timezone.utc):
+            revoke_session_cache(token)
             await self.conn.execute("DELETE FROM public.argus_sessions WHERE token_hash = $1;", digest)
             return None
         uname = str(row["username"]).strip().lower()

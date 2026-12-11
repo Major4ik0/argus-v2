@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated
 
+from anyio import from_thread
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,11 +18,27 @@ from sqlalchemy.orm import Session
 from ..db import models as m
 from ..db.session import get_db
 from ..security import token_hash
+from ..settings import settings
 
 COOKIE = "kafedra_session"
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
 DB = Annotated[Session, Depends(get_db)]
+
+
+async def _has_active_argus_access(login: str, digest: str) -> bool:
+    from app.core.database import db_connection
+    from app.services.admin_service import AdminService
+
+    async with db_connection() as conn:
+        session_user = await conn.fetchval(
+            "SELECT username FROM public.argus_sessions WHERE token_hash = $1 AND expires_at > NOW()",
+            digest,
+        )
+        if session_user != login:
+            return False
+        user = await AdminService(conn).get_user_by_username(login)
+        return bool(user and user["is_active"] and user["permissions"].get("can_view_kafedra"))
 
 
 def current_user(request: Request, db: DB) -> m.User:
@@ -31,6 +48,10 @@ def current_user(request: Request, db: DB) -> m.User:
     sess = db.scalar(select(m.UserSession).where(m.UserSession.token_hash == token_hash(token)))
     if not sess or sess.expires_at < dt.datetime.now(dt.UTC) or not sess.user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Сессия истекла, войдите снова")
+    if settings.argus_sso and sess.argus_token_hash and not from_thread.run(
+        _has_active_argus_access, sess.user.login, sess.argus_token_hash,
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Доступ из АРГУСа отозван")
     if request.method in UNSAFE and request.headers.get("x-requested-with") != "kafedra":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет заголовка X-Requested-With")
     return sess.user

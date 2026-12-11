@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from ...core.security import require_permission
+from ...core.security import require_admin_tab
 from .references import router as references_router
 from .schedule import router as schedule_router
 from .workload import router as workload_router
@@ -31,11 +31,11 @@ api_router.include_router(
     sync_router,
     prefix="/sync",
     tags=["Синхронизация БД"],
-    dependencies=[Depends(require_permission("can_view_admin", "tab_sync"))],
+    dependencies=[Depends(require_admin_tab("tab_sync"))],
 )
 api_router.include_router(
     db_manager_router,
     prefix="/db",
     tags=["Управление таблицами БД"],
-    dependencies=[Depends(require_permission("can_view_admin", "tab_tables"))],
+    dependencies=[Depends(require_admin_tab("tab_tables"))],
 )
