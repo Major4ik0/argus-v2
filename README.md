@@ -143,7 +143,7 @@ JOURNAL_SESSION_SECRET=replace-with-a-long-random-secret
 | `APP_ENV` | `prod` для рабочего сервера. В этом режиме приложение проверяет параметры подключения к БД |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Основная PostgreSQL. При использовании штатной БД в Compose хостом служит `db` |
 | `AD_SERVER`, `AD_DOMAIN` | Доступный из контейнера локальный сервер LDAP/AD и домен. Текущая реализация подключается к LDAP на порту 389 |
-| `JOURNAL_SESSION_SECRET` | Постоянный случайный ключ подписи сессий электронного журнала. Передайте его в окружение контейнера |
+| `JOURNAL_SESSION_SECRET` | Постоянный случайный ключ подписи сессий электронного журнала. Если переменная не задана, журнал создаст и сохранит ключ в томе данных |
 | `VISION_MODE` | `embedded` для захвата камеры в API или `worker` для отдельного процесса видеоаналитики |
 | `CORS_ORIGINS` | JSON-список разрешённых источников для запросов из браузера, например `["http://localhost:5173"]` |
 | `SOURCE_DB_ENABLED`, `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`, `SOURCE_DB_USER`, `SOURCE_DB_PASSWORD` | Вторичная PostgreSQL для синхронизации, если используется |

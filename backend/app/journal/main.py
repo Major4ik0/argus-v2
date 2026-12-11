@@ -4,6 +4,9 @@ import os
 import json
 import time
 import shutil
+import secrets
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import asyncio
 from datetime import date
 from typing import List, Optional, Tuple
@@ -39,10 +42,30 @@ TEMPLATES_DIR = os.path.join(MODULE_DIR, "templates")
 os.makedirs(DATA_JOURNAL_DIR, exist_ok=True)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+def _session_secret() -> str:
+    configured = os.environ.get("JOURNAL_SESSION_SECRET", "")
+    if configured.strip() and configured.strip() != "argus-journal-session-key-change-in-prod":
+        return configured
+
+    path = Path(DATA_JOURNAL_DIR) / ".session_secret"
+    if not path.exists():
+        # Publish a complete key atomically so concurrent Uvicorn workers share it.
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(secrets.token_urlsafe(48))
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+        finally:
+            temporary.unlink()
+    return path.read_text().strip()
+
+
 app = FastAPI(title="Электронный журнал посещаемости", docs_url=None, redoc_url=None)
 app.add_middleware(
     SessionMiddleware,
-    secret_key=os.environ.get("JOURNAL_SESSION_SECRET", "argus-journal-session-key-change-in-prod"),
+    secret_key=_session_secret(),
     session_cookie="journal_session",
     same_site="lax",
 )
