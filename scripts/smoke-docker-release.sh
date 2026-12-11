@@ -23,6 +23,7 @@ cleanup() {
       docker logs --tail 100 "$container" 2>&1 || true
     done
   fi
+  docker exec "$app" chown -R "$(id -u):$(id -g)" /app/backend/data /app/backend/uploads >/dev/null 2>&1 || true
   docker rm -fv "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -rf "$scratch" || true
@@ -45,6 +46,7 @@ sql() {
 # are provided here, with synthetic fixtures and no production data.
 sql <<'SQL'
 CREATE TABLE public.people (mid integer PRIMARY KEY, lastname text, firstname text, patronymic text);
+CREATE TABLE public.studyyears (school_year integer PRIMARY KEY, name text, number integer);
 CREATE TABLE public.nnz_schedule_variants (sh_var_id integer PRIMARY KEY, sh_var_name text, s_year_id integer);
 CREATE TABLE public.kiosk_settings (key varchar(50) PRIMARY KEY, value text NOT NULL);
 INSERT INTO public.kiosk_settings VALUES ('camera_source', 'rtsp://argus-rtsp:8554/smoke');
@@ -54,7 +56,7 @@ docker run --pull never -d --name "$camera" --network "$network" --network-alias
 docker run --pull never -d --name "$sender" --network "$network" --entrypoint /bin/sh "$rtsp_image" -ec '
   while :; do
     ffmpeg -hide_banner -loglevel error -re -f lavfi -i color=size=320x240:rate=5 \
-      -c:v libx264 -threads 1 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
+      -c:v libx264 -threads 1 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 5 -keyint_min 5 -sc_threshold 0 \
       -f rtsp -rtsp_transport tcp rtsp://argus-rtsp:8554/smoke || sleep 1
   done
 ' >/dev/null
@@ -113,11 +115,14 @@ VALUES
  (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes');
 SQL
 docker exec -i "$app" python - <<'PY'
+import asyncio
 import json
 import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
+
+from websockets import connect
 
 opener = build_opener(ProxyHandler({}))
 def call(path, token, body=None, method=None):
@@ -136,15 +141,24 @@ for _ in range(30):
         break
     time.sleep(2)
 else:
-    raise RuntimeError("Embedded camera did not connect to the RTSP fixture")
+    raise RuntimeError(f"Embedded camera did not connect to the RTSP fixture: {status}, {health}")
 assert health["camera_rtsp"]["mode"] == "embedded"
 assert health["camera_rtsp"]["is_rtsp"]
 assert call("logs", "smoke-admin-token")[0] == 200
 assert call("users", "smoke-admin-token")[0] == 200
-assert call("users/smoke-admin/permissions", "smoke-root-token",
-            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False}}, "PUT")[0] == 200
-for endpoint in ("logs", "audit", "users"):
-    assert call(endpoint, "smoke-admin-token")[0] == 403, endpoint
+async def check_revocation():
+    async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
+        status, _ = await asyncio.to_thread(
+            call, "users/smoke-admin/permissions", "smoke-root-token",
+            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False}}, "PUT",
+        )
+        assert status == 200
+        for endpoint in ("logs", "audit", "users"):
+            assert (await asyncio.to_thread(call, endpoint, "smoke-admin-token"))[0] == 403, endpoint
+        await asyncio.wait_for(logs.wait_closed(), timeout=12)
+        assert logs.close_code == 1008
+
+asyncio.run(check_revocation())
 Path("/app/backend/data/smoke-sentinel").write_text("persistent-data")
 Path("/app/backend/uploads/smoke-sentinel").write_text("persistent-uploads")
 PY
