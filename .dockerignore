@@ -16,3 +16,7 @@ __pycache__/
 frontend/node_modules
 frontend/dist
 .DS_Store
+
+# Local configuration must stay out of distributed images.
+**/.env
+**/.env.*
