@@ -56,6 +56,7 @@ services:
 
   vision-worker:
     image: ${ARGUS_IMAGE:-argus-v2:local}
+    pull_policy: never
     container_name: argus-vision-worker
     restart: unless-stopped
     depends_on:

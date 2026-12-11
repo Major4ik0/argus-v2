@@ -55,3 +55,42 @@ for (const [timezone, instant] of [
     }
   })
 }
+
+test('historical wall times remain literal and absolute instants agree across clients', async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  try {
+    for (const timezoneId of ['America/Los_Angeles', 'Asia/Tokyo']) {
+      const page = await browser.newPage({ timezoneId })
+      await page.route(base + '/__argus_test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+      await page.goto(base + '/__argus_test')
+      const result = await page.evaluate(async () => {
+        const { formatArgusTimestamp, argusDateKey } = await import('/src/utils/argusTime.ts')
+        const previous = Object.fromEntries
+        Object.fromEntries = undefined
+        try {
+          return {
+            literal: formatArgusTimestamp('2021-12-11 21:05:00'),
+            calendar: formatArgusTimestamp('2021-12-11'),
+            offsetFree: formatArgusTimestamp('2021-12-11T21:05:00'),
+            absolute: formatArgusTimestamp('2021-12-11T21:05:00Z'),
+            explicitOffset: formatArgusTimestamp('2021-12-12T00:05:00+03:00'),
+            day: argusDateKey(new Date('2021-12-11T21:05:00Z')),
+            abort: new AbortController().signal.aborted,
+          }
+        } finally {
+          Object.fromEntries = previous
+        }
+      })
+      assert.equal(result.literal, '2021-12-11 21:05:00')
+      assert.equal(result.calendar, '2021-12-11')
+      assert.equal(result.offsetFree, '2021-12-11T21:05:00')
+      assert.match(result.absolute, /^12\.12\.2021.*00:05:00$/)
+      assert.equal(result.absolute, result.explicitOffset)
+      assert.equal(result.day, '2021-12-12')
+      assert.equal(result.abort, false)
+      await page.close()
+    }
+  } finally {
+    await browser.close()
+  }
+})

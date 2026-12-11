@@ -284,31 +284,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingDb, setSavingDb] = useState(false)
   const [dbNotice, setDbNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
 
-  const effectiveRole = (currentUserRole || 'user').toLowerCase()
+  const [access, setAccess] = useState<{
+    username: string
+    role: string
+    permissions: AdminPermissions | null
+  } | null>(null)
+  const currentAccess = access?.username === _currentUser ? access : null
+  const effectiveRole = (currentAccess?.role ?? currentUserRole ?? 'user').toLowerCase()
+  const effectivePermissions = currentAccess ? currentAccess.permissions : userPermissions
   const isRootUser = effectiveRole === 'root'
-  const [verifiedRoot, setVerifiedRoot] = useState<string | null>(null)
-  const canManageGameRestrictions = isRootUser && verifiedRoot === _currentUser
+  const canManageGameRestrictions = currentAccess?.role === 'root'
 
   useEffect(() => {
-    if (!isRootUser) return
-    const request = new AbortController()
-    axios.get('/api/v1/admin/me/permissions', {
-      params: { include_missed_errors: false },
-      signal: request.signal,
-    }).then(({ data }) => {
-      if (!request.signal.aborted) setVerifiedRoot(data?.authenticated === true && data?.role === 'root' ? _currentUser : null)
-    }).catch(() => {
-      if (!request.signal.aborted) setVerifiedRoot(null)
-    })
-    return () => request.abort()
-  }, [isRootUser, _currentUser])
+    let request: AbortController | undefined
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return
+      request?.abort()
+      const current = new AbortController()
+      request = current
+      axios.get('/api/v1/admin/me/permissions', {
+        params: { include_missed_errors: false },
+        signal: current.signal,
+      }).then(({ data }) => {
+        if (current.signal.aborted) return
+        const authenticated = data?.authenticated === true
+        const next = {
+          username: _currentUser,
+          role: authenticated ? String(data.role || 'user') : 'user',
+          permissions: authenticated ? data.permissions ?? null : null,
+        }
+        setAccess(previous =>
+          previous?.username === next.username && previous.role === next.role &&
+          JSON.stringify(previous.permissions) === JSON.stringify(next.permissions) ? previous : next
+        )
+      }).catch(() => {})
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 30_000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      request?.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [_currentUser])
 
   const sidebarGroups = useMemo(() => {
+    if (!currentAccess) return []
     const canShow = (tabKey: keyof AdminPermissions, legacyKey?: keyof AdminPermissions): boolean => {
       if (isRootUser) return true
-      if (!userPermissions) return effectiveRole === 'admin'
-      if (tabKey in userPermissions) return Boolean(userPermissions[tabKey])
-      if (legacyKey && legacyKey in userPermissions) return Boolean(userPermissions[legacyKey])
+      if (!effectivePermissions) return effectiveRole === 'admin'
+      if (tabKey in effectivePermissions) return Boolean(effectivePermissions[tabKey])
+      if (legacyKey && legacyKey in effectivePermissions) return Boolean(effectivePermissions[legacyKey])
       return effectiveRole === 'admin'
     }
 
@@ -351,7 +378,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return groups
       .map((g) => ({ ...g, items: g.items.filter((it) => it.visible) }))
       .filter((g) => g.items.length > 0)
-  }, [isRootUser, effectiveRole, userPermissions, canManageGameRestrictions])
+  }, [currentAccess, isRootUser, effectiveRole, effectivePermissions, canManageGameRestrictions])
 
   const allowedTabKeys = useMemo(
     () => sidebarGroups.flatMap((g) => g.items.map((it) => it.key)),
@@ -362,9 +389,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (initialTab) setActiveTab(initialTab)
   }, [initialTab])
 
-  const selectedTab = allowedTabKeys.includes(activeTab) ? activeTab : allowedTabKeys[0]
+  const selectedTab = currentAccess ? (allowedTabKeys.includes(activeTab) ? activeTab : allowedTabKeys[0]) : undefined
 
   useEffect(() => {
+    if (selectedTab && selectedTab !== activeTab) setActiveTab(selectedTab)
+  }, [selectedTab, activeTab])
+
+  const hasAdminAccess = Boolean(currentAccess && allowedTabKeys.length)
+  useEffect(() => {
+    if (!hasAdminAccess) return
     const request = new AbortController()
     axios.get('/api/v1/admin/kiosk-clients', { signal: request.signal })
       .then(({ data }) => {
@@ -374,7 +407,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       })
       .catch(() => {})
     return () => request.abort()
-  }, [_currentUser, effectiveRole])
+  }, [_currentUser, effectiveRole, hasAdminAccess])
 
   // Данные запрашиваются после выбора доступной вкладки.
   useEffect(() => {
@@ -1376,7 +1409,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           user: Pick<AdminUserItem, 'username' | 'permissions' | 'custom_permissions' | 'updated_at'>
         }>(
           `/api/v1/admin/users/${encodeURIComponent(targetUser)}/permissions`,
-          { custom_permissions: { ...queue.confirmed, [edit.key]: edit.enabled } },
+          { permission_patch: { [edit.key]: edit.enabled } },
         )
         queue.confirmed = data.user.permissions
         updateListedUser(data.user)

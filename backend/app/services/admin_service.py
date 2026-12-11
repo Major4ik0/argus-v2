@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import threading
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -284,6 +285,23 @@ async def sync_auth_cache(conn: asyncpg.Connection) -> None:
         _USERS_CACHE.update(new_users)
         _SESSIONS_CACHE.clear()
         _SESSIONS_CACHE.update(new_sessions)
+
+
+def serialize_user_mutation(method):
+    @wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        # The last-root invariant spans rows and Uvicorn processes.
+        async with self.conn.transaction():
+            await self.conn.execute("SELECT pg_advisory_xact_lock(684223, 1)")
+            if username := kwargs.get("actor_username"):
+                actor = await self.get_user_by_username(username)
+                if not actor or not actor["is_active"] or (
+                    actor["role"] not in ("root", "admin") and not actor["permissions"].get("tab_security")
+                ):
+                    raise PermissionError("Недостаточно прав для управления пользователями")
+                kwargs["actor_role"] = actor["role"]
+            return await method(self, *args, **kwargs)
+    return wrapped
 
 
 class AdminService:
@@ -642,6 +660,7 @@ class AdminService:
                 _USERS_CACHE[u["username"]] = u
         return users
 
+    @serialize_user_mutation
     async def upsert_user(
         self,
         username: str,
@@ -739,11 +758,13 @@ class AdminService:
         _update_user_cache_entry(user_dict)
         return user_dict
 
+    @serialize_user_mutation
     async def update_user_permissions(
         self,
         username: str,
-        permissions: Dict[str, bool],
+        permissions: Optional[Dict[str, bool]],
         *,
+        merge_permissions: bool = False,
         role: Optional[str] = None,
         full_name: Optional[str] = None,
         is_active: Optional[bool] = None,
@@ -792,6 +813,10 @@ class AdminService:
                     "Нельзя понизить или деактивировать единственного активного пользователя root"
                 )
 
+        if permissions is None:
+            permissions = existing["permissions"]
+        elif merge_permissions:
+            permissions = {**existing["permissions"], **permissions}
         next_perms = normalize_permissions(permissions, role=next_role)
         perms_json = json.dumps(next_perms)
         next_name = full_name.strip() if full_name is not None else existing["full_name"]
@@ -821,6 +846,7 @@ class AdminService:
         _update_user_cache_entry(user_dict)
         return user_dict
 
+    @serialize_user_mutation
     async def delete_user(
         self,
         username: str,

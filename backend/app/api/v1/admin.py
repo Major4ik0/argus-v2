@@ -168,6 +168,7 @@ class AddAdminRequest(BaseModel):
 
 
 class UpdatePermissionsRequest(BaseModel):
+    permission_patch: Optional[AdminPermissions] = None
     permissions: Optional[AdminPermissions] = None
     custom_permissions: Optional[AdminPermissions] = None
     role: Optional[str] = None
@@ -343,6 +344,7 @@ async def logout(
 async def get_my_permissions(
     request: Request,
     token: Optional[str] = None,
+    include_missed_errors: bool = True,
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     tok = token.strip() if token and token.strip() else extract_argus_token(request)
@@ -382,7 +384,7 @@ async def get_my_permissions(
             bool(perms.get(k, False)) for k in ADMIN_ROLE_KEYS
         )
         missed_errors: List[Dict[str, Any]] = []
-        if user_role in ("root", "admin"):
+        if include_missed_errors and user_role in ("root", "admin"):
             since = db_user.get("last_seen_errors_at") or db_user.get("last_login_at")
             missed_errors = await AuditService(conn).query_missed_errors(since=since, limit=15)
         return {
@@ -564,7 +566,7 @@ async def update_user(
         raise HTTPException(status_code=404, detail=f"Пользователь '{u}' не найден")
 
     raw_perms = payload.custom_permissions or payload.permissions
-    next_perms = raw_perms.model_dump() if raw_perms else existing["permissions"]
+    next_perms = raw_perms.model_dump() if raw_perms else None
     try:
         updated = await service.update_user_permissions(
             username=u,
@@ -580,6 +582,9 @@ async def update_user(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if updated is None:
+        raise HTTPException(404, "Пользователь не найден")
 
     await log_audit_event(
         conn,
@@ -607,15 +612,21 @@ async def update_permissions(
 ):
     u = username.strip().lower()
     raw_perms = payload.custom_permissions or payload.permissions
-    if raw_perms is None:
+    patch = payload.permission_patch
+    if patch is not None and (raw_perms is not None or any(
+        value is not None for value in (payload.role, payload.full_name, payload.is_active, payload.root_code)
+    )):
+        raise HTTPException(400, "Частичное изменение прав должно быть отдельным запросом")
+    if raw_perms is None and patch is None:
         raise HTTPException(status_code=400, detail="Не передан объект прав permissions")
-    perms_dump = raw_perms.model_dump()
+    perms_dump = patch.model_dump(exclude_unset=True) if patch is not None else raw_perms.model_dump()
 
     service = AdminService(conn)
     try:
         updated = await service.update_user_permissions(
             username=u,
             permissions=perms_dump,
+            merge_permissions=patch is not None,
             role=payload.role,
             full_name=payload.full_name,
             is_active=payload.is_active,
@@ -624,6 +635,8 @@ async def update_permissions(
             root_code=payload.root_code,
         )
         if not updated:
+            if patch is not None:
+                raise HTTPException(404, "Пользователь не найден")
             updated = await service.upsert_user(
                 username=u,
                 added_by=actor.username,

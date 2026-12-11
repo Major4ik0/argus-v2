@@ -43,7 +43,9 @@ test('admin input, local filters, WebSocket events and slow user creation', asyn
         await slowAdd
         await route.fulfill({ json: { user: { ...rows[0], ...payload, id: 5001, added_by: 'reviewer' } } })
       } else {
-        const json = url.pathname.endsWith('/users') ? rows
+        const json = url.pathname.endsWith('/me/permissions')
+          ? { authenticated: true, role: 'admin', permissions: { can_view_admin: true, tab_screen: true, tab_security: true } }
+          : url.pathname.endsWith('/users') ? rows
           : url.pathname.endsWith('/variants') || url.pathname.endsWith('/batches') ? [] : {}
         await route.fulfill({ json })
       }
@@ -143,6 +145,47 @@ test('login types locally and submits credentials only once', { skip: baseline }
     assert.equal(requests.filter(path => path.endsWith('/login')).length, 1)
     assert.equal(await login.inputValue(), 'domain.login')
     assert.equal(new URL(page.url()).pathname, '/')
+  } finally {
+    await browser.close()
+  }
+})
+
+test('permission refresh hides a revoked tab and loads a newly granted tab on selection', { skip: baseline }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  try {
+    const page = await browser.newPage()
+    const requests = []
+    let auditAllowed = true
+    let securityAllowed = false
+    await page.routeWebSocket('**/api/v1/kiosk/ws', () => {})
+    await page.route(base + '/api/**', async route => {
+      const path = new URL(route.request().url()).pathname
+      requests.push(path)
+      const json = path.endsWith('/me/permissions')
+        ? { authenticated: true, role: 'admin', permissions: {
+          tab_screen: true, tab_audit: auditAllowed, tab_security: securityAllowed,
+        } }
+        : path.endsWith('/users') || path.endsWith('/variants') ? [] : {}
+      await route.fulfill({ json })
+    })
+    await page.goto(base + '/admin')
+    const audit = page.getByRole('button', { name: 'Журнал аудита' })
+    const security = page.getByRole('button', { name: 'Пользователи и доступ' })
+    assert.equal(await security.count(), 0)
+    const auditLoad = page.waitForRequest(req => new URL(req.url()).pathname === '/api/v1/admin/audit')
+    await audit.click()
+    await auditLoad
+    auditAllowed = false
+    securityAllowed = true
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await audit.waitFor({ state: 'detached' })
+    await security.waitFor()
+    assert(!requests.includes('/api/v1/admin/users'))
+    const usersLoad = page.waitForRequest(req => req.url().endsWith('/api/v1/admin/users'))
+    await security.click()
+    await usersLoad
+    await page.getByPlaceholder(/Доменный логин/).waitFor()
+    assert.equal(requests.filter(path => path === '/api/v1/admin/audit').length, 1)
   } finally {
     await browser.close()
   }

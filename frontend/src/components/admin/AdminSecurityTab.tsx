@@ -96,20 +96,23 @@ const AdminUsersTable = memo(function AdminUsersTable({
   const [page, setPage] = useState(1)
   const [source, setSource] = useState('all')
 
-  const newestFirst = useMemo(() => [...adminsList].sort((a, b) =>
-    (Date.parse(b.created_at) - Date.parse(a.created_at)) || (b.id ?? 0) - (a.id ?? 0)
-  ), [adminsList])
+  const newestFirst = useMemo(() => adminsList.map(user => ({
+    user,
+    created: Date.parse(user.created_at),
+    username: user.username.toLowerCase(),
+    fullName: user.full_name?.toLowerCase() ?? '',
+  })).sort((a, b) => (b.created - a.created) || (b.user.id ?? 0) - (a.user.id ?? 0)), [adminsList])
   const filteredUsers = useMemo(() => {
     const query = search.trim().toLowerCase()
-    return newestFirst.filter(user =>
+    return newestFirst.filter(({ user, username, fullName }) =>
       (source === 'all' || (user.added_by === 'LDAP') === (source === 'ldap')) &&
-      (!query || user.username.toLowerCase().includes(query) || user.full_name?.toLowerCase().includes(query))
+      (!query || username.includes(query) || fullName.includes(query))
     )
   }, [newestFirst, search, source])
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE))
   const currentPage = Math.min(page, totalPages)
   const start = (currentPage - 1) * USERS_PER_PAGE
-  const visibleUsers = filteredUsers.slice(start, start + USERS_PER_PAGE)
+  const visibleUsers = filteredUsers.slice(start, start + USERS_PER_PAGE).map(({ user }) => user)
 
   return (
     <div className="space-y-3">
