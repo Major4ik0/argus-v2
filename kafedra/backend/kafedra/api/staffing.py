@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from ..clock import local_today
 from .. import repo
 from ..calc import itog, names, scientists, structure, svodnaya
 from ..db import models as m
@@ -163,7 +164,7 @@ class ReportOut(BaseModel):
 
 @router.get("/staffing/report")
 def staffing_report(dept: ReadDept, db: DB, as_of: dt.date | None = None) -> ReportOut:
-    as_of = as_of or dt.date.today()
+    as_of = as_of or local_today()
     rows = repo.svodnaya_rows(db, dept.id)
     ns = {sp.old_code: sp.code for sp in db.scalars(select(m.ScienceSpecialty)
                                                      .where(m.ScienceSpecialty.department_id == dept.id)) if sp.old_code}  # fmt: skip

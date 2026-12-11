@@ -1,8 +1,8 @@
+import { kafedraNow } from "../clock";
 import { Alert, Badge, Button, Group, Loader, Modal, Select, Stack, Text, TextInput, Title } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import dayjs from "dayjs";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -256,7 +256,7 @@ export default function RosterPage() {
   const dept = useDepartment();
   // дата записки хранится в адресе (/roster?day=ГГГГ-ММ-ДД) — ссылку можно сохранить или переслать
   const [params, setParams] = useSearchParams();
-  const day = params.get("day") ?? dayjs().format("YYYY-MM-DD");
+  const day = params.get("day") ?? kafedraNow().format("YYYY-MM-DD");
   const setDay = (d: string | null) => d && setParams({ day: d }, { replace: true });
   const [variant, setVariant] = useState("Общая");
   const [printAll, setPrintAll] = useState(false);

@@ -1,43 +1,42 @@
-name: Build Docker Image and Publish to Release
+name: Build and verify ARGUS Docker image
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [main, master]
+  pull_request:
+    paths:
+      - .github/workflows/docker-build.yml
+      - Dockerfile
+      - .dockerignore
+      - VERSION
+      - scripts/smoke-docker-release.sh
+      - backend/**
+      - frontend/**
+      - kafedra/**
+      - tavern/**
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
+  build-and-smoke:
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout repository with LFS
         uses: actions/checkout@v4
         with:
           lfs: true
 
-      - name: Checkout LFS objects
-        run: git lfs pull
-
-      - name: Extract version from commit message
-        id: get_version
+      - name: Read release version
+        id: version
+        shell: bash
         run: |
-          # Получаем первую строку сообщения коммита
-          MSG="${{ github.event.head_commit.message }}"
-          FIRST_LINE=$(echo "$MSG" | head -n 1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-          
-          # Ищем шаблон версии вида v1, v2, v3, v3.1 или берем текст коммита
-          if [[ "$FIRST_LINE" =~ (v[0-9]+(\.[0-9]+)*) ]]; then
-            VER="${BASH_REMATCH[1]}"
-          elif [ -n "$FIRST_LINE" ] && [ ${#FIRST_LINE} -le 12 ]; then
-            VER="$FIRST_LINE"
-          else
-            VER="v3"
-          fi
-          
-          echo "RELEASE_TAG=$VER" >> $GITHUB_ENV
-          echo "Используется версия: $VER"
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -47,29 +46,63 @@ jobs:
         with:
           context: .
           load: true
-          tags: argus-v2:${{ env.RELEASE_TAG }}
+          tags: argus-v2:${{ steps.version.outputs.tag }}
 
-      - name: Save Docker image to compressed tar
+      - name: Preload disposable smoke dependencies
         run: |
-          docker save argus-v2:${{ env.RELEASE_TAG }} | gzip > argus_${{ env.RELEASE_TAG }}.tar.gz
+          docker pull postgres:16-alpine
+          docker pull bluenviron/mediamtx:1-ffmpeg
+
+      - name: Verify the built image without internet or a vision worker
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
+
+      - name: Save and checksum the tested image
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -o pipefail
+          archive="argus_$RELEASE_TAG.tar.gz"
+          docker save "argus-v2:$RELEASE_TAG" | gzip > "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+
+      - name: Upload the tested image
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-docker-${{ steps.version.outputs.tag }}
+          path: |
+            argus_*.tar.gz
+            argus_*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build-and-smoke
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the tested image
+        uses: actions/download-artifact@v4
+        with:
+          name: argus-docker-${{ needs.build-and-smoke.outputs.release_tag }}
+
+      - name: Verify the archive checksum
+        run: sha256sum -c argus_*.tar.gz.sha256
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: "Argus ${{ env.RELEASE_TAG }} — Готовый контейнер для сервера"
+          tag_name: ${{ needs.build-and-smoke.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Argus ${{ needs.build-and-smoke.outputs.release_tag }} — Готовый контейнер для сервера"
           body: |
-            Автономный образ Docker (версия ${{ env.RELEASE_TAG }}) для развертывания на закрытом сервере академии.
-
-            ### Инструкция по запуску:
-            1. Загрузить образ в Docker:
-               ```bash
-               gunzip -c argus_${{ env.RELEASE_TAG }}.tar.gz | docker load
-               ```
-            2. Запустить контейнер:
-               ```bash
-               docker run -d -p 8000:8000 --name argus-app --restart always argus-v2:${{ env.RELEASE_TAG }}
-               ```
-          files: argus_${{ env.RELEASE_TAG }}.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            Проверенный образ АРГУСа для закрытого сервера.
+            Перенос в GitLab академии, обновление через docker run и откат описаны в [инструкции](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/docker-run.md).
+          files: |
+            argus_*.tar.gz
+            argus_*.tar.gz.sha256
+          fail_on_unmatched_files: true

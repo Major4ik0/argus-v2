@@ -1,3 +1,4 @@
+import { argusDateKey } from '../utils/argusTime'
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import axios from 'axios'
 import {
@@ -374,7 +375,7 @@ export const LessonModal: React.FC<LessonModalProps> = ({
       }
     } else {
       // Create mode
-      setDate(defaultDate || new Date().toISOString().split('T')[0])
+      setDate(defaultDate || argusDateKey())
       setPeriodId(defaultPeriodId || 1)
       setTypeId(refs?.lesson_types?.[0]?.id || 1)
       setLessonNum('1')

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react'
+import { formatArgusTimestamp } from '../../utils/argusTime'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -21,28 +22,40 @@ export const AdminMonitoringTab: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
 
-  const loadHealth = async () => {
+  const pending = useRef<AbortController | null>(null)
+  const loadHealth = useCallback(async () => {
+    if (pending.current) return
+    const request = new AbortController()
+    pending.current = request
     setLoading(true)
     setError(null)
     try {
-      const data = await fetchAdminHealthStatus()
+      const data = await fetchAdminHealthStatus(request.signal)
+      if (request.signal.aborted) return
       setHealth(data)
     } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Не удалось получить статус систем')
+      if (!request.signal.aborted) setError(err?.response?.data?.detail || 'Не удалось получить статус систем')
     } finally {
-      setLoading(false)
+      if (!request.signal.aborted) {
+        pending.current = null
+        setLoading(false)
+      }
     }
-  }
+  }, [])
 
   useEffect(() => {
-    loadHealth()
-  }, [])
+    void loadHealth()
+    return () => {
+      pending.current?.abort()
+      pending.current = null
+    }
+  }, [loadHealth])
 
   useEffect(() => {
     if (!autoRefresh) return
     const timer = setInterval(loadHealth, 15000)
     return () => clearInterval(timer)
-  }, [autoRefresh])
+  }, [autoRefresh, loadHealth])
 
   const diskPct = health?.disk?.used_pct ?? 0
   const diskBarColor =
@@ -58,7 +71,7 @@ export const AdminMonitoringTab: React.FC = () => {
             <span>Мониторинг сервисов и инфраструктуры АРГУС</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Состояние AD/LDAP, видеокамеры и RTSP, последней синхронизации со СПО, диска и ошибок ({health?.timestamp || '—'})
+            Состояние AD/LDAP, видеокамеры и RTSP, последней синхронизации со СПО, диска и ошибок ({formatArgusTimestamp(health?.timestamp) || '—'})
           </p>
         </div>
 
@@ -83,6 +96,14 @@ export const AdminMonitoringTab: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {health?.clock && (
+        <dl className="flex flex-wrap gap-x-6 gap-y-1 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+          <div><dt>UTC</dt><dd className="font-mono">{health.clock.utc}</dd></div>
+          <div><dt>{health.clock.timezone}</dt><dd className="font-mono">{health.clock.local}</dd></div>
+          <div><dt>Часовой пояс PostgreSQL</dt><dd className="font-mono">{health.clock.postgres_timezone}</dd></div>
+        </dl>
+      )}
 
       {error && (
         <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
@@ -192,7 +213,7 @@ export const AdminMonitoringTab: React.FC = () => {
             </span>
           </div>
           <div className="text-sm font-black text-slate-900 truncate">
-            {health?.spo_sync?.last_sync_at || 'Не выполнялась'}
+            {formatArgusTimestamp(health?.spo_sync?.last_sync_at) || 'Не выполнялась'}
           </div>
           <div className="text-[11px] text-slate-500 space-y-1">
             <div className="flex justify-between">
@@ -275,7 +296,7 @@ export const AdminMonitoringTab: React.FC = () => {
               <div key={idx} className="px-3 py-2 flex items-start gap-2.5 hover:bg-slate-50">
                 <span className="text-slate-400 shrink-0 flex items-center gap-1">
                   <Clock className="w-3 h-3" />
-                  {err.timestamp}
+                  {formatArgusTimestamp(err.timestamp)}
                 </span>
                 <span
                   className={`px-1.5 py-0.2 rounded font-bold shrink-0 ${

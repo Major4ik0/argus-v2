@@ -1,8 +1,12 @@
+from ..core.time_format import local_today
 # -*- coding: utf-8 -*-
 import os
 import json
 import time
 import shutil
+import secrets
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import asyncio
 from datetime import date
 from typing import List, Optional, Tuple
@@ -15,9 +19,10 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from ..core.config import settings
+from ..core.database import db_connection
+from ..services.admin_service import AdminService
 from ..services.ad_auth import authenticate_ad
 from ..api.v1.admin import (
-    resolve_argus_token,
     get_user_permissions,
     is_superadmin,
     ARGUS_SESSION_COOKIE,
@@ -38,10 +43,30 @@ TEMPLATES_DIR = os.path.join(MODULE_DIR, "templates")
 os.makedirs(DATA_JOURNAL_DIR, exist_ok=True)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+def _session_secret() -> str:
+    configured = os.environ.get("JOURNAL_SESSION_SECRET", "")
+    if configured.strip() and configured.strip() != "argus-journal-session-key-change-in-prod":
+        return configured
+
+    path = Path(DATA_JOURNAL_DIR) / ".session_secret"
+    if not path.exists():
+        # Publish a complete key atomically so concurrent Uvicorn workers share it.
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(secrets.token_urlsafe(48))
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+        finally:
+            temporary.unlink()
+    return path.read_text().strip()
+
+
 app = FastAPI(title="Электронный журнал посещаемости", docs_url=None, redoc_url=None)
 app.add_middleware(
     SessionMiddleware,
-    secret_key=os.environ.get("JOURNAL_SESSION_SECRET", "argus-journal-session-key-change-in-prod"),
+    secret_key=_session_secret(),
     session_cookie="journal_session",
     same_site="lax",
 )
@@ -109,24 +134,21 @@ def _is_journal_admin(username: Optional[str]) -> bool:
     return db.is_user_admin(username)
 
 
-def _can_access_journal(username: Optional[str]) -> bool:
+async def _can_access_journal(username: Optional[str]) -> bool:
     if not username:
         return False
-    if is_superadmin(username):
-        return True
-    return bool(get_user_permissions(username).get("can_view_journal", False))
+    async with db_connection() as conn:
+        user = await AdminService(conn).get_user_by_username(username)
+    return bool(user and user["is_active"] and user["permissions"].get("can_view_journal"))
 
 
-def _resolve_user(request: Request, token: Optional[str] = None) -> Tuple[Optional[str], bool]:
-    """
-    Возвращает (username, forbidden_due_to_permissions).
-    Проверяет токен/cookie АРГУСа в первую очередь, затем сессию журнала.
-    """
+async def _resolve_user(request: Request, token: Optional[str] = None) -> Tuple[Optional[str], bool]:
     argus_tok = token or request.cookies.get(ARGUS_SESSION_COOKIE)
     if argus_tok:
-        argus_user = resolve_argus_token(argus_tok)
+        async with db_connection() as conn:
+            argus_user = await AdminService(conn).resolve_session(argus_tok)
         if argus_user:
-            if not _can_access_journal(argus_user):
+            if not await _can_access_journal(argus_user):
                 request.session.pop("user", None)
                 return argus_user, True
             request.session["user"] = argus_user
@@ -134,7 +156,7 @@ def _resolve_user(request: Request, token: Optional[str] = None) -> Tuple[Option
 
     session_user = request.session.get("user")
     if session_user:
-        if not _can_access_journal(session_user):
+        if not await _can_access_journal(session_user):
             request.session.pop("user", None)
             return session_user, True
         return session_user, False
@@ -187,7 +209,7 @@ def get_students_with_photos(base_prefix: str) -> List[dict]:
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return _render_forbidden(request, user)
     if user:
@@ -199,7 +221,7 @@ async def login_page(request: Request):
 async def login_post(request: Request, username: str = Form(...), password: str = Form(...)):
     clean_user = username.strip()
     if await authenticate_ad(clean_user, password):
-        if not _can_access_journal(clean_user):
+        if not await _can_access_journal(clean_user):
             return _render(
                 request,
                 "login.html",
@@ -218,7 +240,7 @@ async def login_post(request: Request, username: str = Form(...), password: str 
 
 @app.get("/sso")
 async def sso_login(request: Request, token: Optional[str] = None):
-    user, forbidden = _resolve_user(request, token=token)
+    user, forbidden = await _resolve_user(request, token=token)
     if forbidden:
         return _render_forbidden(request, user)
     if not user:
@@ -234,7 +256,7 @@ async def logout(request: Request):
 
 @app.get("/api/status")
 async def recognition_status(request: Request):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not user:
@@ -252,7 +274,7 @@ async def recognition_status(request: Request):
 
 @app.get("/video_feed")
 async def video_feed(request: Request):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not user:
@@ -284,7 +306,7 @@ async def video_feed(request: Request):
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request, selected_date: Optional[str] = None, token: Optional[str] = None):
-    user, forbidden = _resolve_user(request, token=token)
+    user, forbidden = await _resolve_user(request, token=token)
     if forbidden:
         return _render_forbidden(request, user)
     if not user:
@@ -294,7 +316,7 @@ async def index(request: Request, selected_date: Optional[str] = None, token: Op
     cam.touch_viewer()
 
     if not selected_date:
-        selected_date = date.today().isoformat()
+        selected_date = local_today().isoformat()
 
     all_students = get_all_students()
     records = db.get_attendance_by_date(selected_date, all_students)
@@ -315,7 +337,7 @@ async def index(request: Request, selected_date: Optional[str] = None, token: Op
 
 @app.post("/update-camera")
 async def update_camera(request: Request, video_source: str = Form(...)):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return _render_forbidden(request, user)
     if not _is_journal_admin(user):
@@ -336,7 +358,7 @@ async def update_attendance(
     status: str = Form(...),
     reason: str = Form(""),
 ):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden or not _is_journal_admin(user):
         return _redirect(request, f"/?selected_date={selected_date}")
 
@@ -347,7 +369,7 @@ async def update_attendance(
 
 @app.get("/admins", response_class=HTMLResponse)
 async def admins_page(request: Request):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return _render_forbidden(request, user)
     if not _is_journal_admin(user):
@@ -365,7 +387,7 @@ async def admins_page(request: Request):
 
 @app.post("/admins/add")
 async def add_admin_route(request: Request, username: str = Form(...)):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if not forbidden and _is_journal_admin(user) and username.strip():
         db.add_admin(username)
     return _redirect(request, "/admins")
@@ -373,7 +395,7 @@ async def add_admin_route(request: Request, username: str = Form(...)):
 
 @app.post("/admins/remove")
 async def remove_admin_route(request: Request, username: str = Form(...)):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if not forbidden and _is_journal_admin(user):
         if username.lower().strip() != user.lower().strip():
             db.remove_admin(username)
@@ -386,13 +408,13 @@ async def export_attendance(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return _render_forbidden(request, user)
     if not _is_journal_admin(user):
         return _redirect(request, "/")
 
-    today_str = date.today().isoformat()
+    today_str = local_today().isoformat()
     if not start_date:
         start_date = today_str
     if not end_date:
@@ -415,7 +437,7 @@ async def export_attendance(
 
 @app.get("/upload", response_class=HTMLResponse)
 async def upload_page(request: Request):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden:
         return _render_forbidden(request, user)
     if not _is_journal_admin(user):
@@ -441,7 +463,7 @@ async def handle_upload(
     name: str = Form(...),
     file: UploadFile = File(...),
 ):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden or not _is_journal_admin(user):
         return _redirect(request, "/")
 
@@ -462,7 +484,7 @@ async def handle_upload(
 
 @app.post("/capture-student")
 async def capture_student(request: Request, name: str = Form(...)):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden or not _is_journal_admin(user):
         return _redirect(request, "/")
 
@@ -481,7 +503,7 @@ async def capture_student(request: Request, name: str = Form(...)):
 
 @app.post("/delete-student")
 async def delete_student(request: Request, name: str = Form(...)):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden or not _is_journal_admin(user):
         return _redirect(request, "/")
 
@@ -501,7 +523,7 @@ async def delete_student(request: Request, name: str = Form(...)):
 
 @app.post("/delete-photo")
 async def delete_photo(request: Request, photo_path: str = Form(...)):
-    user, forbidden = _resolve_user(request)
+    user, forbidden = await _resolve_user(request)
     if forbidden or not _is_journal_admin(user):
         return _redirect(request, "/")
 

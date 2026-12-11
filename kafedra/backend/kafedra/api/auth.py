@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 
+from ..clock import time_snapshot
 from ..calc import names
 from ..db import models as m
 from ..security import (
@@ -74,7 +75,7 @@ def _open_session(db, request: Request, response: Response, user: m.User, expire
 @router.get("/mode")
 def mode() -> dict:
     """Как входить: argus — приложение открыто из АРГУСа (вход по его токену); local_login — кто входит по паролю."""
-    return {"argus": settings.argus_sso, "local_login": settings.local_login}
+    return {"argus": settings.argus_sso, "local_login": settings.local_login, "clock": time_snapshot()}
 
 
 def _check_argus_user_access(login: str) -> tuple[bool, bool]:

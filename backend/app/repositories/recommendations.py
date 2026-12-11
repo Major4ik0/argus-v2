@@ -1,3 +1,4 @@
+from ..core.time_format import local_today
 # -*- coding: utf-8 -*-
 import math
 import re
@@ -1213,9 +1214,9 @@ class RecommendationsRepository:
                 ref_date = datetime.strptime(date_str, "%Y-%m-%d").date()
                 monday = ref_date - timedelta(days=ref_date.isoweekday() - 1)
             except Exception:
-                monday = dt_date.today() - timedelta(days=dt_date.today().isoweekday() - 1)
+                monday = local_today() - timedelta(days=local_today().isoweekday() - 1)
         else:
-            monday = dt_date.today() - timedelta(days=dt_date.today().isoweekday() - 1)
+            monday = local_today() - timedelta(days=local_today().isoweekday() - 1)
 
         # 2. Определение sh_var_id и s_year_id
         if not sh_var_id:

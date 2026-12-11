@@ -1,3 +1,4 @@
+import { kafedraNow } from "../clock";
 import { Button, Group, Loader, NumberInput, Paper, SegmentedControl, Stack, Tabs, Text, Title } from "@mantine/core";
 import { MonthPickerInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
@@ -280,7 +281,7 @@ function PrintSchedule({ month }: { month: dayjs.Dayjs }) {
 }
 
 function Stats({ onlyMe }: { onlyMe: number | null }) {
-  const [year, setYear] = useState(dayjs().year());
+  const [year, setYear] = useState(kafedraNow().year());
   const [kind, setKind] = useState("department");
   const q = useQuery({ queryKey: ["duty-stats", year, kind], queryFn: () => api.get<Stat[]>(`/api/duty/stats?year=${year}&kind=${kind}`) });
   const columns: ColDef<Stat>[] = [
@@ -319,7 +320,7 @@ function Stats({ onlyMe }: { onlyMe: number | null }) {
 }
 
 function ChartsTab() {
-  const [year, setYear] = useState(dayjs().year());
+  const [year, setYear] = useState(kafedraNow().year());
   const [span, setSpan] = useState<"year" | "all">("year");
   const duty = useQuery({
     queryKey: ["duty-stats", year, "department"],

@@ -10,6 +10,8 @@ from typing import List, Dict, Any, Optional, Tuple, Callable
 import cv2
 import numpy as np
 
+from ...core.time_format import iso_timestamp, local_now, utc_now
+
 from .constants import (
     PHOTOS_DIR,
     TEACHERS_DIR,
@@ -663,7 +665,7 @@ class FaceRecognitionCamera:
         cv2.putText(frame, "ARGUS KIOSK VISION", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (56, 189, 248), 2)
         safe_text = text.encode("ascii", errors="ignore").decode("ascii") or "Connecting to camera..."
         cv2.putText(frame, safe_text[:48], (60, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (226, 232, 240), 2)
-        t_str = time.strftime("%H:%M:%S")
+        t_str = local_now().strftime("%H:%M:%S")
         cv2.putText(frame, f"STATUS: STANDBY | TIME: {t_str}", (20, 450), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (148, 163, 184), 1)
         return frame
 
@@ -998,7 +1000,7 @@ class FaceRecognitionCamera:
             self._last_detected_id = None
             self.ws_manager.broadcast_from_thread({
                 "event": "TIMEOUT_EXPIRED",
-                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": iso_timestamp(utc_now()),
             })
 
     def _process_loop(self, stop_ev: threading.Event):
@@ -1178,7 +1180,7 @@ class FaceRecognitionCamera:
                         "confidence": round(confirmed_sim, 3),
                         "is_present": True,
                         "photo_url": f"/api/v1/kiosk/photos/{confirmed_teacher_id}",
-                        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "timestamp": iso_timestamp(utc_now()),
                     })
             else:
                 if self._active_teacher_id is not None:
@@ -1189,7 +1191,7 @@ class FaceRecognitionCamera:
                         self._last_detected_id = None
                         self.ws_manager.broadcast_from_thread({
                             "event": "TIMEOUT_EXPIRED",
-                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "timestamp": iso_timestamp(utc_now()),
                         })
 
             cooldown = max(0.22, min(0.50, infer_elapsed * 0.6))

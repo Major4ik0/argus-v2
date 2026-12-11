@@ -1,3 +1,4 @@
+from .core.time_format import format_local_timestamp
 # backend/app/cli.py
 # -*- coding: utf-8 -*-
 """
@@ -31,7 +32,7 @@ async def _cmd_get_root_code(ttl_seconds: int, target_username: str | None) -> i
             created_by="cli",
             target_username=target_username,
         )
-        exp_local = expires_at.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+        exp_local = format_local_timestamp(expires_at, "%Y-%m-%d %H:%M:%S %Z")
         print("\n============================================================")
         print("  АРГУС — Одноразовый код подтверждения назначения роли ROOT")
         print("============================================================")

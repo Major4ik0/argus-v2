@@ -3,13 +3,15 @@ import json
 import logging
 import asyncio
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from collections import deque
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query
 
-from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, require_permission
-from ...services.admin_service import get_user_permissions_sync, is_superadmin_sync, resolve_session_cache
+from ...core.time_format import iso_timestamp
+from ...core.database import db_connection
+from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, require_admin_tab
+from ...services.admin_service import AdminService
 
 router = APIRouter()
 
@@ -101,7 +103,7 @@ class BroadcastLogHandler(logging.Handler):
 
             msg = self.format(record)
             entry = {
-                "timestamp": datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": iso_timestamp(datetime.fromtimestamp(record.created, timezone.utc)),
                 "level": record.levelname,
                 "logger": record.name,
                 "message": msg,
@@ -134,23 +136,39 @@ async def logs_websocket_endpoint(
     websocket: WebSocket,
     token: Optional[str] = Query(None),
 ):
-    """
-    WebSocket эндпоинт для трансляции системных логов:
-    - Доступен только авторизованным пользователям с правом can_view_admin.
-    """
     tok = (token or "").strip() or (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip()
-    username = resolve_session_cache(tok)
-    perms = get_user_permissions_sync(username) if username else {}
-    if not username or not (
-        is_superadmin_sync(username) or perms.get("can_view_admin", False) or perms.get("tab_logs", False)
-    ):
+
+    async def authorized() -> bool:
+        if not tok:
+            return False
+        try:
+            async with db_connection() as conn:
+                service = AdminService(conn)
+                username = await service.resolve_session(tok)
+                user = await service.get_user_by_username(username) if username else None
+                return bool(user and user["is_active"] and user["permissions"].get("tab_logs"))
+        except Exception:
+            return False
+
+    if not await authorized():
         await websocket.close(code=1008)
         return
 
     await log_ws_manager.connect(websocket)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5
     try:
         while True:
-            data = await websocket.receive_text()
+            if loop.time() >= deadline:
+                if not await authorized():
+                    log_ws_manager.disconnect(websocket)
+                    await websocket.close(code=1008)
+                    return
+                deadline = loop.time() + 5
+            try:
+                data = await asyncio.wait_for(websocket.receive_text(), deadline - loop.time())
+            except asyncio.TimeoutError:
+                continue
             if data == "ping":
                 await websocket.send_text("pong")
     except WebSocketDisconnect:
@@ -164,7 +182,7 @@ async def logs_websocket_endpoint(
 @router.get("/logs", summary="Получить последние записи журнала логов")
 async def get_system_logs(
     limit: int = Query(100, ge=1, le=500),
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_logs")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_logs")),
 ):
     """Резервный REST эндпоинт для получения логов."""
     items = list(log_buffer)[-limit:]
@@ -176,7 +194,7 @@ async def get_system_logs(
 
 @router.post("/logs/clear", summary="Очистить буфер логов")
 async def clear_system_logs(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_logs")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_logs")),
 ):
     """Очистка локального буфера логов."""
     log_buffer.clear()

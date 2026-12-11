@@ -1,3 +1,4 @@
+import { formatArgusTimestamp } from '../../utils/argusTime'
 import React, { useState } from 'react'
 import { ChevronDown, ChevronRight, ClipboardList, Code, RefreshCw } from 'lucide-react'
 import type { AuditLogItem } from '../../api'
@@ -249,7 +250,7 @@ export const AdminAuditTab: React.FC<AdminAuditTabProps> = ({
                   return (
                     <tr key={entry.id} className="hover:bg-slate-50/70 transition align-top">
                       <td data-label="Время" className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
-                        <div>{entry.created_at}</div>
+                        <div>{formatArgusTimestamp(entry.created_at)}</div>
                         {entry.ip_address ? (
                           <div className="text-[10px] text-slate-400 mt-0.5">IP: {entry.ip_address}</div>
                         ) : null}

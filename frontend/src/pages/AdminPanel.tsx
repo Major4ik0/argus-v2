@@ -30,7 +30,6 @@ import {
   captureTeacherSnapshot,
   setPrimaryTeacherPhoto,
   deleteTeacherPhoto,
-  fetchKioskStats,
   fetchFacultyColors,
   updateFacultyColor,
   importExcelSchedule,
@@ -71,7 +70,8 @@ import type {
   AuditLogItem,
 } from '../api'
 
-import { useKioskSocket } from '../context/WebSocketContext'
+import { ROLE_PRESETS } from '../components/admin/userRolePresets'
+import type { AddAdminUser } from '../components/admin/AdminUserForm'
 import type { AdminPermissions, AdminTabKey, AdminUserItem, LogEntry, UserRoleType } from '../components/admin/types'
 
 const AdminScreenTab = lazy(() => import('../components/admin/AdminScreenTab'))
@@ -92,79 +92,6 @@ interface AdminPanelProps {
   currentUserRole?: string
   userPermissions?: AdminPermissions | null
   initialTab?: AdminTabKey
-}
-
-const DEFAULT_NEW_USER_PERMS: AdminPermissions = {
-  can_view_admin: false,
-  can_edit_schedule: false,
-  can_manage_kiosk: false,
-  can_manage_theming: false,
-  can_view_kafedra: false,
-  can_view_journal: false,
-  tab_screen: false,
-  tab_camera: false,
-  tab_schedule: false,
-  tab_tables: false,
-  tab_sync: false,
-  tab_monitoring: false,
-  tab_logs: false,
-  tab_audit: false,
-  tab_security: false,
-}
-
-const ROLE_PRESETS: Record<UserRoleType, AdminPermissions> = {
-  root: {
-    can_view_admin: true,
-    can_edit_schedule: true,
-    can_manage_kiosk: true,
-    can_manage_theming: true,
-    can_view_kafedra: true,
-    can_view_journal: true,
-    tab_screen: true,
-    tab_camera: true,
-    tab_schedule: true,
-    tab_tables: true,
-    tab_sync: true,
-    tab_monitoring: true,
-    tab_logs: true,
-    tab_audit: true,
-    tab_security: true,
-  },
-  admin: {
-    can_view_admin: true,
-    can_edit_schedule: true,
-    can_manage_kiosk: true,
-    can_manage_theming: true,
-    can_view_kafedra: true,
-    can_view_journal: true,
-    tab_screen: true,
-    tab_camera: true,
-    tab_schedule: true,
-    tab_tables: true,
-    tab_sync: true,
-    tab_monitoring: true,
-    tab_logs: true,
-    tab_audit: true,
-    tab_security: true,
-  },
-  laborant: {
-    can_view_admin: false,
-    can_edit_schedule: true,
-    can_manage_kiosk: false,
-    can_manage_theming: false,
-    can_view_kafedra: true,
-    can_view_journal: true,
-    tab_screen: false,
-    tab_camera: false,
-    tab_schedule: false,
-    tab_tables: false,
-    tab_sync: false,
-    tab_monitoring: false,
-    tab_logs: false,
-    tab_audit: false,
-    tab_security: false,
-  },
-  user: { ...DEFAULT_NEW_USER_PERMS },
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -218,20 +145,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; title: string } | null>(null)
   const galleryFileInputRef = useRef<HTMLInputElement>(null)
   const [galleryUploadTeacherId, setGalleryUploadTeacherId] = useState<number | null>(null)
-
-  // Статус распознавания лиц с камеры в реальном времени
-  const [faceRecStatus, setFaceRecStatus] = useState<{
-    recognized: boolean
-    name: string | null
-    similarity: number
-    teacher_id: number | null
-  }>({
-    recognized: false,
-    name: null,
-    similarity: 0,
-    teacher_id: null,
-  })
-  const { lastMessage: kioskMessage } = useKioskSocket()
 
   // Модалка захвата кадра с камеры
   const [snapshotModalTeacher, setSnapshotModalTeacher] = useState<TeacherBiometricStatus | null>(null)
@@ -352,6 +265,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [adminsList, setAdminsList] = useState<AdminUserItem[]>([])
   const [loadingUsers, setLoadingUsers] = useState(false)
   const userListVersion = useRef(0)
+  const usersRequest = useRef<AbortController | null>(null)
   const [pendingPermissions, setPendingPermissions] = useState(new Map<string, AdminPermissions>())
   const [savingUsers, setSavingUsers] = useState<ReadonlySet<string>>(new Set())
   const userMutations = useRef(new Set<string>())
@@ -359,14 +273,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     confirmed: AdminPermissions
     edits: { key: keyof AdminPermissions; enabled: boolean }[]
   }>())
-  const [newAdminLogin, setNewAdminLogin] = useState('')
-  const [newAdminFullName, setNewAdminFullName] = useState('')
-  const [newAdminRole, setNewAdminRole] = useState<UserRoleType>('user')
-  const [newAdminPerms, setNewAdminPerms] = useState<AdminPermissions>(ROLE_PRESETS.user)
-  const handleRolePresetChange = (nextRole: UserRoleType) => {
-    setNewAdminRole(nextRole)
-    setNewAdminPerms(ROLE_PRESETS[nextRole] || ROLE_PRESETS.user)
-  }
   const [dbConfig, setDbConfig] = useState({
     host: 'localhost',
     port: 5432,
@@ -378,31 +284,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingDb, setSavingDb] = useState(false)
   const [dbNotice, setDbNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
 
-  const effectiveRole = (currentUserRole || 'user').toLowerCase()
+  const [access, setAccess] = useState<{
+    username: string
+    role: string
+    permissions: AdminPermissions | null
+  } | null>(null)
+  const currentAccess = access?.username === _currentUser ? access : null
+  const effectiveRole = (currentAccess?.role ?? currentUserRole ?? 'user').toLowerCase()
+  const effectivePermissions = currentAccess ? currentAccess.permissions : userPermissions
   const isRootUser = effectiveRole === 'root'
-  const [verifiedRoot, setVerifiedRoot] = useState<string | null>(null)
-  const canManageGameRestrictions = isRootUser && verifiedRoot === _currentUser
+  const canManageGameRestrictions = currentAccess?.role === 'root'
 
   useEffect(() => {
-    if (!isRootUser) return
-    const request = new AbortController()
-    axios.get('/api/v1/admin/me/permissions', {
-      params: { include_missed_errors: false },
-      signal: request.signal,
-    }).then(({ data }) => {
-      if (!request.signal.aborted) setVerifiedRoot(data?.authenticated === true && data?.role === 'root' ? _currentUser : null)
-    }).catch(() => {
-      if (!request.signal.aborted) setVerifiedRoot(null)
-    })
-    return () => request.abort()
-  }, [isRootUser, _currentUser])
+    let request: AbortController | undefined
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return
+      request?.abort()
+      const current = new AbortController()
+      request = current
+      axios.get('/api/v1/admin/me/permissions', {
+        params: { include_missed_errors: false },
+        signal: current.signal,
+      }).then(({ data }) => {
+        if (current.signal.aborted) return
+        const authenticated = data?.authenticated === true
+        const next = {
+          username: _currentUser,
+          role: authenticated ? String(data.role || 'user') : 'user',
+          permissions: authenticated ? data.permissions ?? null : null,
+        }
+        setAccess(previous =>
+          previous?.username === next.username && previous.role === next.role &&
+          JSON.stringify(previous.permissions) === JSON.stringify(next.permissions) ? previous : next
+        )
+      }).catch(() => {})
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 30_000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      request?.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [_currentUser])
 
   const sidebarGroups = useMemo(() => {
+    if (!currentAccess) return []
     const canShow = (tabKey: keyof AdminPermissions, legacyKey?: keyof AdminPermissions): boolean => {
       if (isRootUser) return true
-      if (!userPermissions) return effectiveRole === 'admin'
-      if (tabKey in userPermissions) return Boolean(userPermissions[tabKey])
-      if (legacyKey && legacyKey in userPermissions) return Boolean(userPermissions[legacyKey])
+      if (!effectivePermissions) return effectiveRole === 'admin'
+      if (tabKey in effectivePermissions) return Boolean(effectivePermissions[tabKey])
+      if (legacyKey && legacyKey in effectivePermissions) return Boolean(effectivePermissions[legacyKey])
       return effectiveRole === 'admin'
     }
 
@@ -445,7 +378,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return groups
       .map((g) => ({ ...g, items: g.items.filter((it) => it.visible) }))
       .filter((g) => g.items.length > 0)
-  }, [isRootUser, effectiveRole, userPermissions, canManageGameRestrictions])
+  }, [currentAccess, isRootUser, effectiveRole, effectivePermissions, canManageGameRestrictions])
 
   const allowedTabKeys = useMemo(
     () => sidebarGroups.flatMap((g) => g.items.map((it) => it.key)),
@@ -453,24 +386,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   )
 
   useEffect(() => {
-    if (initialTab && allowedTabKeys.includes(initialTab)) {
-      setActiveTab(initialTab)
-    } else if (allowedTabKeys.length > 0 && !allowedTabKeys.includes(activeTab)) {
-      setActiveTab(allowedTabKeys[0])
-    }
-  }, [initialTab, allowedTabKeys])
+    if (initialTab) setActiveTab(initialTab)
+  }, [initialTab])
 
-  // Первоначальная загрузка
+  const selectedTab = currentAccess ? (allowedTabKeys.includes(activeTab) ? activeTab : allowedTabKeys[0]) : undefined
+
   useEffect(() => {
-    loadAllConfig()
-    loadMonitoringAndStats()
-    loadTeachersList()
-    loadFacultiesList()
-    loadScheduleVariants()
-    loadSecurityData()
-    loadDbTablesList()
-    loadSourceConfig()
-  }, [effectiveRole])
+    if (selectedTab && selectedTab !== activeTab) setActiveTab(selectedTab)
+  }, [selectedTab, activeTab])
+
+  const hasAdminAccess = Boolean(currentAccess && allowedTabKeys.length)
+  useEffect(() => {
+    if (!hasAdminAccess) return
+    const request = new AbortController()
+    axios.get('/api/v1/admin/kiosk-clients', { signal: request.signal })
+      .then(({ data }) => {
+        if (!request.signal.aborted && typeof data.active_clients === 'number') {
+          setActiveScreensCount(data.active_clients)
+        }
+      })
+      .catch(() => {})
+    return () => request.abort()
+  }, [_currentUser, effectiveRole, hasAdminAccess])
+
+  // Данные запрашиваются после выбора доступной вкладки.
+  useEffect(() => {
+    switch (selectedTab) {
+      case 'screen':
+        void loadVariantOptions()
+        void loadAllConfig()
+        break
+      case 'camera':
+        void loadAllConfig()
+        void loadTeachersList()
+        break
+      case 'schedule':
+        void loadFacultiesList()
+        void loadScheduleVariants()
+        break
+      case 'security': {
+        const request = new AbortController()
+        void loadSecurityData(request.signal)
+        return () => {
+          usersRequest.current?.abort()
+          request.abort()
+        }
+      }
+      case 'tables':
+        void loadDbTablesList()
+        break
+      case 'sync':
+        void loadVariantOptions()
+        void loadSourceConfig()
+        break
+      case 'logs':
+        void loadAllConfig()
+        void loadMonitoringAndStats()
+        break
+    }
+  }, [selectedTab, effectiveRole, _currentUser])
 
   // Автоскролл терминала логов
   useEffect(() => {
@@ -481,29 +455,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Загрузка данных таблицы при изменении выбранной таблицы или параметров пагинации
   useEffect(() => {
-    if (activeTab === 'tables' && selectedTableName) {
+    if (selectedTab === 'tables' && selectedTableName) {
       void loadCurrentTableData()
     }
     return () => tableRequest.current?.abort()
-  }, [activeTab, selectedTableName, tablePage, tableLimit, tableSortBy, tableSortOrder, appliedTableSearch])
+  }, [selectedTab, selectedTableName, tablePage, tableLimit, tableSortBy, tableSortOrder, appliedTableSearch])
+
+  const auditRequest = useRef<AbortController | null>(null)
 
   // Подключение к WebSocket логов при переходе на вкладку логов
   useEffect(() => {
-    if (activeTab === 'logs') {
+    if (selectedTab === 'logs') {
       connectLogWebSocket()
     }
-    if (activeTab === 'audit') {
+    if (selectedTab === 'audit') {
       loadAuditLogs(auditPage)
     }
     return () => {
+      auditRequest.current?.abort()
       if (logWsRef.current) {
+        logWsRef.current.onmessage = null
+        logWsRef.current.onopen = null
+        logWsRef.current.onclose = null
+        logWsRef.current.onerror = null
         logWsRef.current.close()
+        setIsLogWsConnected(false)
         logWsRef.current = null
       }
     }
-  }, [activeTab])
+  }, [selectedTab])
 
   const loadAuditLogs = async (targetPage: number = auditPage) => {
+    auditRequest.current?.abort()
+    const request = new AbortController()
+    auditRequest.current = request
     setAuditLoading(true)
     try {
       const res = await fetchAuditLogs({
@@ -514,31 +499,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         level: auditLevel || undefined,
         page: targetPage,
         limit: 40,
-      })
+      }, request.signal)
+      if (request.signal.aborted) return
       setAuditLogs(res.items || [])
       setAuditTotal(res.total || 0)
       setAuditPage(res.page || 1)
       setAuditTotalPages(res.total_pages || 1)
       setAuditActionTypes(res.action_types || [])
     } catch (err) {
-      console.error('Ошибка загрузки журнала аудита:', err)
+      if (!request.signal.aborted) console.error('Ошибка загрузки журнала аудита:', err)
     } finally {
-      setAuditLoading(false)
+      if (!request.signal.aborted) setAuditLoading(false)
     }
   }
-
-  // Обработка событий распознавания лиц из единого WebSocket-контекста киоска
-  useEffect(() => {
-    if (!kioskMessage) return
-    if (kioskMessage.type === 'FACE_RECOGNITION' || kioskMessage.event === 'FACE_RECOGNITION') {
-      setFaceRecStatus({
-        recognized: !!kioskMessage.recognized,
-        name: kioskMessage.name ?? null,
-        similarity: Number(kioskMessage.similarity) || 0,
-        teacher_id: kioskMessage.teacher_id ?? null,
-      })
-    }
-  }, [kioskMessage])
 
   const connectLogWebSocket = () => {
     if (logWsRef.current && logWsRef.current.readyState === WebSocket.OPEN) {
@@ -595,17 +568,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadMonitoringAndStats = async () => {
     try {
-      const [monRes, statsRes] = await Promise.all([
-        axios.get('/api/v1/admin/monitoring'),
-        fetchKioskStats(),
-      ])
+      const monRes = await axios.get('/api/v1/admin/monitoring')
       if (monRes.data) {
         setMonitoringData(monRes.data)
         const activeWs = monRes.data?.vision?.ws_active_clients || 0
         setActiveScreensCount(activeWs)
-      }
-      if (statsRes) {
-        setKioskStats(statsRes)
+        setKioskStats(monRes.data.kiosk_stats ?? null)
       }
     } catch (err) {
       console.error('Ошибка мониторинга:', err)
@@ -633,6 +601,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }
 
+  const loadVariantOptions = async () => {
+    try {
+      const { data } = await axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants')
+      if (Array.isArray(data)) setScheduleVariants(data)
+    } catch (err) {
+      console.error('Ошибка загрузки вариантов:', err)
+    }
+  }
+
   const loadScheduleVariants = async () => {
     try {
       const [refRes, calRes, batchRes] = await Promise.allSettled([
@@ -640,10 +617,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         fetchScheduleVariantsCalendar(),
         fetchExcelBatches(20),
       ])
-      if (refRes.status === 'fulfilled') {
+      if (refRes.status === 'fulfilled' && Array.isArray(refRes.value.data)) {
         setScheduleVariants(refRes.value.data || [])
       }
-      if (calRes.status === 'fulfilled') {
+      if (calRes.status === 'fulfilled' && Array.isArray(calRes.value)) {
         const calList = calRes.value || []
         setVariantCalendar(calList)
         const drafts: Record<number, { week_start: string; week_end: string }> = {}
@@ -706,39 +683,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }
 
   const loadAdminUsers = useCallback(async () => {
+    usersRequest.current?.abort()
+    const request = new AbortController()
+    usersRequest.current = request
     const version = userListVersion.current
     setLoadingUsers(true)
     try {
-      const { data } = await axios.get<AdminUserItem[]>('/api/v1/admin/users')
-      if (version === userListVersion.current) {
+      const { data } = await axios.get<AdminUserItem[]>('/api/v1/admin/users', { signal: request.signal })
+      if (!request.signal.aborted && version === userListVersion.current) {
         setAdminsList(data)
       }
     } catch (err) {
+      if (request.signal.aborted) return
       setSecurityNotice({
         text: axios.isAxiosError(err) && err.response?.data?.detail || 'Не удалось загрузить список пользователей',
         type: 'error',
       })
     } finally {
-      setLoadingUsers(false)
+      if (!request.signal.aborted) setLoadingUsers(false)
     }
   }, [])
 
-  const loadSecurityData = async () => {
+  const loadSecurityData = async (signal: AbortSignal) => {
     try {
       void loadAdminUsers()
       if (isRootUser) {
         const [secRes, dbRes] = await Promise.all([
-          fetchSecurityConfig().catch(() => null),
-          axios.get('/api/v1/admin/database/config').catch(() => null),
+          fetchSecurityConfig(signal).catch(() => null),
+          axios.get('/api/v1/admin/database/config', { signal }).catch(() => null),
         ])
+        if (signal.aborted) return
         if (secRes) {
-          setSecurityConfig({
+          setSecurityConfig(current => current !== securityConfig ? current : {
             ad_server: secRes.ad_server || '127.0.0.1',
             ad_domain: secRes.ad_domain || 'academy.org',
           })
         }
         if (dbRes?.data) {
-          setDbConfig({
+          setDbConfig(current => current !== dbConfig ? current : {
             host: dbRes.data.host || 'localhost',
             port: dbRes.data.port || 5432,
             db_name: dbRes.data.db_name || 'organaizer12',
@@ -1369,35 +1351,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [])
 
   // Добавление пользователя (в PostgreSQL public.argus_users)
-  const handleAddAdmin = async (e: React.FormEvent, rootCode?: string) => {
-    e.preventDefault()
-    const username = newAdminLogin.trim().toLowerCase()
-    if (!username || !startUserMutation(username)) return
+  const handleAddAdmin: AddAdminUser = useCallback(async ({ username, fullName, role, permissions }, rootCode) => {
+    if (!startUserMutation(username)) return false
     try {
       const { data } = await axios.post<{ user: AdminUserItem }>('/api/v1/admin/users/add', {
         username,
-        full_name: newAdminFullName.trim() || undefined,
-        role: newAdminRole,
+        full_name: fullName || undefined,
+        role: role,
         is_active: true,
-        custom_permissions: newAdminPerms,
-        permissions: newAdminPerms,
+        custom_permissions: permissions,
+        permissions: permissions,
         root_code: rootCode || undefined,
       })
-      setNewAdminLogin('')
-      setNewAdminFullName('')
-      handleRolePresetChange('user')
       userListVersion.current += 1
       setAdminsList(users => [
         ...users.filter(user => user.username !== data.user.username),
         data.user,
       ])
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка добавления пользователя')
-      throw err
+      return true
     } finally {
       finishUserMutation(username)
     }
-  }
+  }, [startUserMutation, finishUserMutation])
 
   // Переключение права доступа у существующего пользователя
   const handleToggleAdminPermission = useCallback(async (
@@ -1434,7 +1409,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           user: Pick<AdminUserItem, 'username' | 'permissions' | 'custom_permissions' | 'updated_at'>
         }>(
           `/api/v1/admin/users/${encodeURIComponent(targetUser)}/permissions`,
-          { custom_permissions: { ...queue.confirmed, [edit.key]: edit.enabled } },
+          { permission_patch: { [edit.key]: edit.enabled } },
         )
         queue.confirmed = data.user.permissions
         updateListedUser(data.user)
@@ -1688,7 +1663,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <label className="flex flex-col gap-1 px-3 py-2 shrink-0 border-b border-slate-200 bg-white md:hidden">
               <span className="text-xs font-semibold text-slate-600">Раздел админки</span>
               <select
-                value={activeTab}
+                value={selectedTab ?? ''}
                 onChange={(event) => setActiveTab(event.target.value as AdminTabKey)}
                 className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm text-slate-900"
               >
@@ -1709,7 +1684,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex md:flex-col gap-1">
                   {group.items.map((item) => {
                     const IconComp = item.icon
-                    const isActive = activeTab === item.key
+                    const isActive = selectedTab === item.key
                     return (
                       <button
                         key={item.key}
@@ -1742,7 +1717,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               }
             >
-            {activeTab === 'screen' && (
+            {selectedTab === 'screen' && (
               <AdminScreenTab
                 config={config}
                 setConfig={setConfig}
@@ -1752,7 +1727,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'camera' && (
+            {selectedTab === 'camera' && (
               <AdminCameraTab
                 config={config}
                 setConfig={setConfig}
@@ -1762,7 +1737,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 setStreamKey={setStreamKey}
                 hasStreamError={hasStreamError}
                 setHasStreamError={setHasStreamError}
-                faceRecStatus={faceRecStatus}
                 teachers={teachers}
                 filteredTeachers={filteredTeachers}
                 loadingTeachers={loadingTeachers}
@@ -1794,7 +1768,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'schedule' && (
+            {selectedTab === 'schedule' && (
               <AdminScheduleTab
                 selectedImportVariantId={selectedImportVariantId}
                 setSelectedImportVariantId={setSelectedImportVariantId}
@@ -1822,7 +1796,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'tables' && (
+            {selectedTab === 'tables' && (
               <AdminTablesTab
                 dbTables={dbTables}
                 selectedTableName={selectedTableName}
@@ -1878,7 +1852,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'sync' && (
+            {selectedTab === 'sync' && (
               <AdminSyncTab
                 sourceConfig={sourceConfig}
                 setSourceConfig={setSourceConfig}
@@ -1904,7 +1878,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'logs' && (
+            {selectedTab === 'logs' && (
               <AdminLogsTab
                 monitoringData={monitoringData}
                 activeScreensCount={activeScreensCount}
@@ -1921,7 +1895,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'audit' && allowedTabKeys.includes('audit') && (
+            {selectedTab === 'audit' && allowedTabKeys.includes('audit') && (
               <AdminAuditTab
                 auditLogs={auditLogs}
                 auditTotal={auditTotal}
@@ -1943,11 +1917,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             )}
 
-            {activeTab === 'monitoring' && allowedTabKeys.includes('monitoring') && <AdminMonitoringTab />}
+            {selectedTab === 'monitoring' && allowedTabKeys.includes('monitoring') && <AdminMonitoringTab />}
 
-            {activeTab === 'gameRestrictions' && canManageGameRestrictions && <AdminGameRestrictionsTab />}
+            {selectedTab === 'gameRestrictions' && canManageGameRestrictions && <AdminGameRestrictionsTab />}
 
-            {activeTab === 'security' && allowedTabKeys.includes('security') && (
+            {selectedTab === 'security' && allowedTabKeys.includes('security') && (
               <AdminSecurityTab
                 currentUserRole={effectiveRole}
                 securityNotice={securityNotice}
@@ -1956,14 +1930,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 savingSecurity={savingSecurity}
                 handleSaveSecurity={handleSaveSecurity}
                 handleAddAdmin={handleAddAdmin}
-                newAdminLogin={newAdminLogin}
-                setNewAdminLogin={setNewAdminLogin}
-                newAdminFullName={newAdminFullName}
-                setNewAdminFullName={setNewAdminFullName}
-                newAdminRole={newAdminRole}
-                setNewAdminRole={handleRolePresetChange}
-                newAdminPerms={newAdminPerms}
-                setNewAdminPerms={setNewAdminPerms}
                 adminsList={adminsList}
                 loadingUsers={loadingUsers}
                 refreshUsers={loadAdminUsers}

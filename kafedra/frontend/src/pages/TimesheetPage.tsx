@@ -1,3 +1,4 @@
+import { kafedraNow } from "../clock";
 import { Badge, Group, Loader, Menu, Stack, Text, Title } from "@mantine/core";
 import { MonthPickerInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
@@ -8,7 +9,7 @@ import dayjs from "dayjs";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { api, ApiError, isoDate } from "../api";
+import { api, ApiError } from "../api";
 import { OnlyMeSwitch, useOnlyMe } from "../components/OnlyMe";
 import { useAuth } from "../auth";
 import { gridLocale, gridTheme } from "../grid";
@@ -50,10 +51,10 @@ export default function TimesheetPage() {
   const qc = useQueryClient();
   // месяц хранится в адресе (/timesheet?month=ГГГГ-ММ)
   const [params, setParams] = useSearchParams();
-  const month = params.get("month") ? `${params.get("month")}-01` : dayjs().startOf("month").format("YYYY-MM-DD");
+  const month = params.get("month") ? `${params.get("month")}-01` : kafedraNow().startOf("month").format("YYYY-MM-DD");
   const setMonth = (v: string | null) => v && setParams({ month: v.slice(0, 7) }, { replace: true });
   const m = dayjs(month);
-  const [today] = useState(() => isoDate(new Date()));
+  const [today] = useState(() => kafedraNow().format("YYYY-MM-DD"));
   const [menu, setMenu] = useState<CellMenu | null>(null);
   const onlyMe = useOnlyMe();
   const key = ["timesheet", m.year(), m.month() + 1];

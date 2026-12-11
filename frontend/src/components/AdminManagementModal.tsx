@@ -1,3 +1,4 @@
+import { formatArgusTimestamp } from '../utils/argusTime'
 import React, { useState, useEffect } from 'react'
 import axios from 'axios'
 import {
@@ -714,7 +715,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                         </div>
                         <div className="flex items-center gap-3 text-[11px] text-slate-500 font-mono">
                           <span>Сходство: <strong className="text-emerald-600 dark:text-emerald-400 font-bold">{log.confidence}</strong></span>
-                          <span>{log.recognized_at}</span>
+                          <span>{formatArgusTimestamp(log.recognized_at)}</span>
                         </div>
                       </div>
                     ))
@@ -951,7 +952,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                           )}
                         </div>
                         <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-2">
-                          <span>Назначил: {admin.added_by} • {admin.created_at}</span>
+                          <span>Назначил: {admin.added_by} • {formatArgusTimestamp(admin.created_at)}</span>
                           {admin.has_password && (
                             <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
                               <KeyRound className="w-3 h-3" />

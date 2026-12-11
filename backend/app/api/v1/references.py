@@ -1,3 +1,4 @@
+from ...core.time_format import local_today
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, HTTPException
 import asyncpg
@@ -131,7 +132,7 @@ async def get_study_year(
         except ValueError:
             raise HTTPException(status_code=400, detail="Неверный формат даты, ожидается YYYY-MM-DD")
     else:
-        target_date = date.today()
+        target_date = local_today()
 
     year_info = get_academic_year_info(target_date)
     repo = ReferenceRepository(conn)

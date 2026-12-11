@@ -9,8 +9,6 @@ from fastapi import Depends, HTTPException, Request, status
 from ..services.admin_service import (
     ADMIN_ROLE_KEYS,
     AdminService,
-    PERMISSION_KEYS,
-    ROOT_LOGINS,
     default_permissions_dict,
 )
 from .database import get_db_connection
@@ -30,10 +28,10 @@ class AuthenticatedUser:
     ip_address: str = ""
 
     def has_permission(self, key: str) -> bool:
-        if self.is_superadmin or self.role == "root":
-            return True
         if not self.is_active:
             return False
+        if self.is_superadmin or self.role == "root":
+            return True
         if self.role == "admin":
             return bool(self.permissions.get(key, True))
         return bool(self.permissions.get(key, False))
@@ -56,15 +54,8 @@ def extract_argus_token(request: Request) -> Optional[str]:
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("X-Forwarded-For", "").strip()
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
-    real_ip = request.headers.get("X-Real-IP", "").strip()
-    if real_ip:
-        return real_ip[:64]
-    if request.client and request.client.host:
-        return str(request.client.host)[:64]
-    return ""
+    # Uvicorn resolves forwarding headers only for configured trusted proxies.
+    return str(request.client.host)[:64] if request.client else ""
 
 
 async def resolve_authenticated_user(
@@ -111,18 +102,7 @@ async def resolve_authenticated_user(
             ip_address=ip_addr,
         )
 
-    uname = username.strip().lower()
-    is_root = uname in ROOT_LOGINS
-    return AuthenticatedUser(
-        username=uname,
-        full_name=uname,
-        role="root" if is_root else "user",
-        is_superadmin=is_root,
-        is_admin=is_root,
-        is_active=True,
-        permissions=default_permissions_dict(is_root),
-        ip_address=ip_addr,
-    )
+    return None
 
 
 async def get_current_user(
@@ -171,7 +151,7 @@ require_owner = require_root
 
 
 def require_user_manager(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
-    if user.role in ("root", "admin") or user.has_permission("tab_security"):
+    if user.has_permission("tab_security"):
         return user
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
@@ -191,3 +171,12 @@ def require_permission(*perm_keys: str) -> Callable[..., AuthenticatedUser]:
         )
 
     return _dependency
+
+
+def require_admin_tab(*tabs: str) -> Callable[..., AuthenticatedUser]:
+    async def check(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+        if any(user.has_permission(tab) for tab in tabs):
+            return user
+        raise HTTPException(403, "Доступ к разделу отозван")
+
+    return check

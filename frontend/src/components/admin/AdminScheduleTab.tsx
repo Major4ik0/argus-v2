@@ -1,3 +1,4 @@
+import { formatArgusTimestamp } from '../../utils/argusTime'
 import React from 'react'
 import { AlertTriangle, FileSpreadsheet, Loader2, RotateCcw, Upload } from 'lucide-react'
 import type { ExcelImportBatch, ScheduleVariantCalendar } from '../../types/schedule'
@@ -272,7 +273,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
               ) : (
                 importBatches.map((b) => (
                   <tr key={b.import_batch_id} className="hover:bg-slate-50/70">
-                    <td data-label="Дата" className="py-2 px-3 font-mono text-[11px] text-slate-600">{b.created_at}</td>
+                    <td data-label="Дата" className="py-2 px-3 font-mono text-[11px] text-slate-600">{formatArgusTimestamp(b.created_at)}</td>
                     <td data-label="Файл" className="py-2 px-3 font-medium text-slate-900">
                       <div>{b.filename}</div>
                       {b.target_variant_name && <div className="text-[10px] text-slate-500">{b.target_variant_name}</div>}

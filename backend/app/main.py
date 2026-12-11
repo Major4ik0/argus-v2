@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import sys
 import json
 import logging
@@ -12,18 +13,18 @@ from fastapi.responses import FileResponse, JSONResponse
 import asyncpg
 from starlette.responses import RedirectResponse
 
+from .core.time_format import time_snapshot
 from .core.config import settings
 from .core import database as db_module
-from .core.database import init_db_pool, close_db_pool, get_db_connection
-from .core.security import AuthenticatedUser, require_permission
+from .core.database import init_db_pool, close_db_pool, db_connection, get_db_connection
+from .core.security import AuthenticatedUser, require_admin_tab
 from .api.v1.router import api_router
 from .api.v1.logs import setup_log_broadcaster
 from .api.v1.admin import (
     get_admin_health_status,
-    resolve_argus_token,
-    get_user_permissions,
     ARGUS_SESSION_COOKIE,
 )
+from .services.admin_service import AdminService
 from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
 from .game_hub import router as game_hub_router
@@ -164,6 +165,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
+    version=(Path(__file__).resolve().parents[2] / "VERSION").read_text().strip(),
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -242,6 +244,11 @@ app.add_middleware(
 )
 
 # Подключение роутера API v1
+@app.get(settings.API_V1_STR + "/time")
+async def server_time():
+    return JSONResponse(time_snapshot(), headers={"Cache-Control": "no-store"})
+
+
 app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(game_hub_router)
 app.include_router(tavern_router)
@@ -283,17 +290,17 @@ class KafedraAccessMiddleware:
             await self.app(scope, receive, send)
             return
 
+        async def argus_account(*, token=None, username=None):
+            async with db_connection() as conn:
+                service = AdminService(conn)
+                login = await service.resolve_session(token) if token else username
+                user = await service.get_user_by_username(login) if login else None
+                return user if user and user["is_active"] and user["permissions"].get("can_view_kafedra") else None
+
         argus_cookie = self._extract_cookie(scope, ARGUS_SESSION_COOKIE)
-        if argus_cookie:
-            argus_user = resolve_argus_token(argus_cookie)
-            if argus_user and not get_user_permissions(argus_user).get("can_view_kafedra", False):
-                await self._send_forbidden(
-                    scope,
-                    receive,
-                    send,
-                    f"Доступ к разделу «Личный состав» запрещен для учетной записи «{argus_user}»",
-                )
-                return
+        if argus_cookie and not await argus_account(token=argus_cookie):
+            await self._send_forbidden(scope, receive, send, "Доступ к разделу «Личный состав» отозван")
+            return
 
         if scope.get("method") == "POST" and path in ("/kafedra/api/auth/argus", "/kafedra/api/auth/login"):
             chunks = []
@@ -312,18 +319,17 @@ class KafedraAccessMiddleware:
             if isinstance(payload, dict):
                 if path == "/kafedra/api/auth/argus":
                     tok = str(payload.get("token", "")).strip()
-                    u = resolve_argus_token(tok)
-                    if u and not get_user_permissions(u).get("can_view_kafedra", False):
+                    if tok and not await argus_account(token=tok):
                         await self._send_forbidden(
                             scope,
                             receive,
                             send,
-                            f"Доступ к разделу «Личный состав» запрещен для учетной записи «{u}»",
+                            "Доступ к разделу «Личный состав» отозван",
                         )
                         return
                 elif path == "/kafedra/api/auth/login":
                     login_name = str(payload.get("login", "")).strip()
-                    if login_name and not get_user_permissions(login_name).get("can_view_kafedra", False):
+                    if login_name and not await argus_account(username=login_name):
                         await self._send_forbidden(
                             scope,
                             receive,
@@ -401,7 +407,7 @@ async def health_check(conn: asyncpg.Connection = Depends(get_db_connection)):
 
 @app.get("/api/admin/health-status", tags=["admin"], summary="Мониторинг состояния служб АРГУС")
 async def api_admin_health_status_alias(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_monitoring")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     return await get_admin_health_status(actor=actor, conn=conn)

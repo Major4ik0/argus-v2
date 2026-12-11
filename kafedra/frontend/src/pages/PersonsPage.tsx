@@ -1,3 +1,4 @@
+import { kafedraNow } from "../clock";
 import { Button, Group, Loader, Stack, Switch, Text, TextInput, Title } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { useQuery } from "@tanstack/react-query";
@@ -41,7 +42,7 @@ const COLUMNS: ColDef<Person>[] = [
 ];
 
 export default function PersonsPage() {
-  const [asOf, setAsOf] = useState<string | null>(dayjs().format("YYYY-MM-DD"));
+  const [asOf, setAsOf] = useState<string | null>(kafedraNow().format("YYYY-MM-DD"));
   const [filter, setFilter] = useState("");
   const [inactive, setInactive] = useState(false);
   const [card, setCard] = useState<PersonData | null>(null);

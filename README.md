@@ -51,7 +51,7 @@ OpenCV получает кадры с USB- или IP-камеры. InsightFace �
 
 ### Подготовка на машине с интернетом
 
-1. Скачайте архив готового образа в [Releases](https://github.com/Major4ik0/argus-v2/releases). Пример ниже использует `argus_v2.2.5.1.tar.gz`.
+1. Скачайте архив готового образа в [Releases](https://github.com/Major4ik0/argus-v2/releases). Пример ниже использует `argus_v2.2.6.3.tar.gz`.
 2. Перенесите отдельно модели `det_10g.onnx` и `w600k_r50.onnx`. Веса загружаются с локального диска и исключены из сборки образа.
 3. Подготовьте PostgreSQL с рабочей схемой расписания и справочниками. При переносе создайте дамп исходной БД и восстановите его до первого запуска АРГУСа. Пустая БД недостаточна. Приложение создаёт свои служебные таблицы, а исходные таблицы расписания, включая `public.people` и `public.nnz_schedule`, должны уже существовать.
 
@@ -66,11 +66,13 @@ pg_restore --exit-on-error --no-owner --no-acl \
 
 ### Запуск одним контейнером
 
+Для рабочего сервера академии с внешней PostgreSQL и RTSP используйте [инструкцию обновления через docker run](docs/deploy/docker-run.md). Пример ниже рассчитан на USB-камеру.
+
 Выполните из каталога, где будут храниться `.env`, архив образа и данные.
 
 ```bash
 mkdir -p argus/data argus/uploads models/insightface/models/buffalo_l
-docker load -i argus_v2.2.5.1.tar.gz
+docker load -i argus_v2.2.6.3.tar.gz
 ```
 
 Положите обе модели в `models/insightface/models/buffalo_l/` и создайте `.env` по [примеру ниже](#настройки). Если разворачиваете копию работающего сервера, восстановите также каталоги данных и загрузок. После заполнения `.env` выполните:
@@ -89,7 +91,7 @@ docker run -d \
   -v "$PWD/models:/app/models:ro" \
   -v "$PWD/argus/data:/app/backend/data" \
   -v "$PWD/argus/uploads:/app/backend/uploads" \
-  argus-v2:v2.2.5.1
+  argus-v2:v2.2.6.3
 ```
 
 Для RTSP-камеры уберите строку `--device` и задайте RTSP-адрес в настройках камеры. Если PostgreSQL запущена на том же Linux-хосте вне Docker, укажите её доступный из контейнера адрес. Для имени `host.docker.internal` добавьте `--add-host host.docker.internal:host-gateway` и настройте PostgreSQL на приём подключения с адреса Docker-сети. `127.0.0.1` внутри контейнера указывает на сам контейнер.
@@ -126,6 +128,7 @@ curl --fail http://127.0.0.1:8000/api/v1/health
 
 ```dotenv
 APP_ENV=prod
+ARGUS_TIMEZONE=Europe/Moscow
 DB_HOST=db.intra.example
 DB_PORT=5432
 DB_NAME=organaizer12
@@ -138,10 +141,11 @@ JOURNAL_SESSION_SECRET=replace-with-a-long-random-secret
 
 | Параметр | Назначение |
 |---|---|
+| `ARGUS_TIMEZONE` | Часовой пояс отображения и календаря АРГУСа. Используйте имя IANA, например `Europe/Moscow` или `UTC` |
 | `APP_ENV` | `prod` для рабочего сервера. В этом режиме приложение проверяет параметры подключения к БД |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Основная PostgreSQL. При использовании штатной БД в Compose хостом служит `db` |
 | `AD_SERVER`, `AD_DOMAIN` | Доступный из контейнера локальный сервер LDAP/AD и домен. Текущая реализация подключается к LDAP на порту 389 |
-| `JOURNAL_SESSION_SECRET` | Постоянный случайный ключ подписи сессий электронного журнала. Передайте его в окружение контейнера |
+| `JOURNAL_SESSION_SECRET` | Постоянный случайный ключ подписи сессий электронного журнала. Если переменная не задана, журнал создаст и сохранит ключ в томе данных |
 | `VISION_MODE` | `embedded` для захвата камеры в API или `worker` для отдельного процесса видеоаналитики |
 | `CORS_ORIGINS` | JSON-список разрешённых источников для запросов из браузера, например `["http://localhost:5173"]` |
 | `SOURCE_DB_ENABLED`, `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`, `SOURCE_DB_USER`, `SOURCE_DB_PASSWORD` | Вторичная PostgreSQL для синхронизации, если используется |
@@ -210,10 +214,10 @@ cd backend
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt -r ../kafedra/backend/requirements.txt
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn app.main:app --env-file .env --reload --host 127.0.0.1 --port 8000
 ```
 
-Положите локальный `.env` в рабочую папку бэкенда или передайте настройки через окружение. Во втором терминале, из корня проекта:
+Перед запуском скопируйте `backend/.env.example` в `backend/.env` и заполните его для своего стенда. Во втором терминале, из корня проекта:
 
 ```bash
 cd frontend

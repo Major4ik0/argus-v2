@@ -1,3 +1,4 @@
+import { synchronizeClock, type ClockSample } from "./clock";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
@@ -25,6 +26,7 @@ const Ctx = createContext<AuthState | null>(null);
 interface Mode {
   argus: boolean;
   local_login: "all" | "admin";
+  clock?: ClockSample;
 }
 
 /** Токен входа в АРГУС: его фронтенд хранит в localStorage того же сайта. */
@@ -52,7 +54,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [adminDept, setAdminDept] = useState<number | null>(stored);
   const [argusMessage, setArgusMessage] = useState<string | null>(null);
-  const mode = useQuery({ queryKey: ["auth-mode"], queryFn: () => api.get<Mode>("/api/auth/mode"), staleTime: Infinity });
+  const mode = useQuery({
+    queryKey: ["auth-mode"],
+    queryFn: async () => {
+      const started = performance.now();
+      const result = await api.get<Mode>("/api/auth/mode");
+      synchronizeClock(result.clock, started);
+      return result;
+    },
+    staleTime: 300_000,
+    refetchInterval: 300_000,
+  });
   const argus = mode.data?.argus ?? false;
   const q = useQuery({
     queryKey: ["me"],

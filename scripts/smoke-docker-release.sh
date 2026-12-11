@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Run only against disposable containers on a network with no external route.
+set -Eeuo pipefail
+
+image=${1:?Usage: smoke-docker-release.sh IMAGE}
+pg_image=${ARGUS_SMOKE_PG_IMAGE:-postgres:16-alpine}
+rtsp_image=${ARGUS_SMOKE_RTSP_IMAGE:-bluenviron/mediamtx:1-ffmpeg}
+for dependency in "$image" "$pg_image" "$rtsp_image"; do
+  docker image inspect "$dependency" >/dev/null
+done
+
+scratch=$(mktemp -d)
+prefix="argus-smoke-$(basename "$scratch" | tr '[:upper:]' '[:lower:]' | tr . -)"
+network="$prefix-net"
+db="$prefix-db"
+camera="$prefix-rtsp"
+sender="$prefix-sender"
+app="$prefix-app"
+cleanup() {
+  result=$?
+  if ((result)); then
+    for container in "$app" "$db" "$camera" "$sender"; do
+      docker logs --tail 100 "$container" 2>&1 || true
+    done
+  fi
+  docker exec "$app" chown -R "$(id -u):$(id -g)" /app/backend/data /app/backend/uploads >/dev/null 2>&1 || true
+  docker rm -fv "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
+  docker network rm "$network" >/dev/null 2>&1 || true
+  rm -rf "$scratch" || true
+}
+trap cleanup EXIT
+
+mkdir "$scratch"/{data,uploads,models}
+printf 'smoke-model-mount\n' > "$scratch/models/sentinel"
+docker network create --internal "$network" >/dev/null
+docker run --pull never -d --name "$db" --network "$network" --network-alias argus-db \
+  -e POSTGRES_PASSWORD=release-smoke-password -e POSTGRES_DB=argus_smoke "$pg_image" >/dev/null
+for attempt in {1..40}; do
+  if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d argus_smoke >/dev/null; then break; fi
+  sleep 1
+done
+sql() {
+  docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres -d argus_smoke "$@"
+}
+# The production timetable is preexisting. Only the relations needed at startup
+# are provided here, with synthetic fixtures and no production data.
+sql <<'SQL'
+CREATE TABLE public.people (mid integer PRIMARY KEY, lastname text, firstname text, patronymic text);
+CREATE TABLE public.studyyears (school_year integer PRIMARY KEY, name text, number integer);
+CREATE TABLE public.nnz_schedule_variants (sh_var_id integer PRIMARY KEY, sh_var_name text, s_year_id integer);
+CREATE TABLE public.kiosk_settings (key varchar(50) PRIMARY KEY, value text NOT NULL);
+INSERT INTO public.kiosk_settings VALUES ('camera_source', 'rtsp://argus-rtsp:8554/smoke');
+SQL
+
+docker run --pull never -d --name "$camera" --network "$network" --network-alias argus-rtsp "$rtsp_image" >/dev/null
+docker run --pull never -d --name "$sender" --network "$network" --entrypoint /bin/sh "$rtsp_image" -ec '
+  while :; do
+    ffmpeg -hide_banner -loglevel error -re -f lavfi -i color=size=320x240:rate=5 \
+      -c:v libx264 -threads 1 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 5 -keyint_min 5 -sc_threshold 0 \
+      -f rtsp -rtsp_transport tcp rtsp://argus-rtsp:8554/smoke || sleep 1
+  done
+' >/dev/null
+
+start_app() {
+  docker run --pull never -d --name "$app" --network "$network" \
+    --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
+    -e APP_ENV=prod -e VISION_MODE=embedded -e ARGUS_TIMEZONE=Europe/Moscow -e TZ=Europe/Moscow \
+    -e DB_HOST=argus-db -e DB_PORT=5432 -e DB_NAME=argus_smoke -e DB_USER=postgres \
+    -e DB_PASSWORD=release-smoke-password -e AD_SERVER=127.0.0.1 \
+    --mount "type=bind,src=$scratch/data,dst=/app/backend/data" \
+    --mount "type=bind,src=$scratch/uploads,dst=/app/backend/uploads" \
+    --mount "type=bind,src=$scratch/models,dst=/app/models,readonly" "$image" >/dev/null
+  docker exec -i "$app" python - <<'PY'
+import json
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.request import build_opener, ProxyHandler
+
+opener = build_opener(ProxyHandler({}))
+def request(path):
+    return opener.open("http://127.0.0.1:8000" + path, timeout=3).read()
+
+for _ in range(60):
+    try:
+        health = json.loads(request("/api/v1/health"))
+        break
+    except OSError:
+        time.sleep(1)
+else:
+    raise RuntimeError("ARGUS did not reach readiness")
+
+assert health["database"] == "connected", health
+clock = json.loads(request("/api/v1/time"))
+utc, local = map(datetime.fromisoformat, (clock["utc"], clock["local"]))
+assert clock["timezone"] == "Europe/Moscow" and utc == local
+assert local.utcoffset() == timedelta(hours=3)
+assert time.strftime("%z") == "+0300"
+assert b"/assets/" in request("/")
+assert json.loads(request("/kafedra/api/auth/mode"))["argus"] is True
+assert request("/journal/login")
+assert not Path("/dev/video0").exists()
+assert Path("/app/models/sentinel").read_text().strip() == "smoke-model-mount"
+PY
+}
+
+start_app
+sql <<'SQL'
+INSERT INTO public.argus_users (username, role, custom_permissions)
+VALUES ('smoke-root', 'root', '{}'),
+       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true}');
+INSERT INTO public.argus_sessions (token_hash, username, expires_at)
+VALUES
+ (encode(sha256(convert_to('smoke-root-token','UTF8')), 'hex'), 'smoke-root', now() + interval '10 minutes'),
+ (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes');
+SQL
+docker exec -i "$app" python - <<'PY'
+import asyncio
+import json
+import time
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import build_opener, ProxyHandler, Request
+
+from websockets import connect
+
+opener = build_opener(ProxyHandler({}))
+def call(path, token, body=None, method=None):
+    req = Request(f"http://127.0.0.1:8000/api/v1/admin/{path}",
+                  data=json.dumps(body).encode() if body is not None else None, method=method,
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        with opener.open(req, timeout=8) as response:
+            return response.status, json.loads(response.read())
+    except HTTPError as exc:
+        return exc.code, None
+
+for _ in range(30):
+    status, health = call("health-status", "smoke-root-token")
+    if status == 200 and health["camera_rtsp"]["camera_connected"]:
+        break
+    time.sleep(2)
+else:
+    raise RuntimeError(f"Embedded camera did not connect to the RTSP fixture: {status}, {health}")
+assert health["camera_rtsp"]["mode"] == "embedded"
+assert health["camera_rtsp"]["is_rtsp"]
+assert call("logs", "smoke-admin-token")[0] == 200
+assert call("users", "smoke-admin-token")[0] == 200
+async def check_revocation():
+    async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
+        status, _ = await asyncio.to_thread(
+            call, "users/smoke-admin/permissions", "smoke-root-token",
+            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False}}, "PUT",
+        )
+        assert status == 200
+        for endpoint in ("logs", "audit", "users"):
+            assert (await asyncio.to_thread(call, endpoint, "smoke-admin-token"))[0] == 403, endpoint
+        await asyncio.wait_for(logs.wait_closed(), timeout=12)
+        assert logs.close_code == 1008
+
+asyncio.run(check_revocation())
+Path("/app/backend/data/smoke-sentinel").write_text("persistent-data")
+Path("/app/backend/uploads/smoke-sentinel").write_text("persistent-uploads")
+PY
+
+first_id=$(docker inspect --format '{{.Id}}' "$app")
+docker stop "$app" >/dev/null
+docker rm "$app" >/dev/null
+start_app
+test "$(docker inspect --format '{{.Id}}' "$app")" != "$first_id"
+docker exec "$app" python -c '
+from pathlib import Path
+assert Path("/app/backend/data/smoke-sentinel").read_text() == "persistent-data"
+assert Path("/app/backend/uploads/smoke-sentinel").read_text() == "persistent-uploads"
+'
+test "$(sql -Atc "SELECT custom_permissions->>'tab_security' FROM public.argus_users WHERE username='smoke-admin'")" = false
+test "$(sql -Atc "SELECT value FROM public.kiosk_settings WHERE key='camera_source'")" = rtsp://argus-rtsp:8554/smoke
+printf '%s\n' 'Embedded RTSP, external PostgreSQL, Moscow time, permission revocation and container replacement passed.'

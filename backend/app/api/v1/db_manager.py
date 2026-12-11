@@ -331,7 +331,7 @@ async def get_table_data(
             c_name = c["name"]
             val = r[c_name]
             if isinstance(val, datetime):
-                row_dict[c_name] = val.strftime("%Y-%m-%d %H:%M:%S")
+                row_dict[c_name] = val.isoformat()
             else:
                 row_dict[c_name] = val
         json_rows.append(row_dict)

@@ -2,6 +2,13 @@ import { lazy, Suspense } from 'react'
 import App from './App'
 import { WebSocketProvider } from './context/WebSocketContext'
 
+import { useArgusClockSync } from './utils/argusTime'
+
+function ArgusApp() {
+  const timeZone = useArgusClockSync()
+  return <App timeZone={timeZone} />
+}
+
 const SandboxPage = lazy(() => import('./sandbox/PlatformGate'))
 
 export default function AppEntry() {
@@ -15,7 +22,7 @@ export default function AppEntry() {
 
   return (
     <WebSocketProvider>
-      <App />
+      <ArgusApp />
     </WebSocketProvider>
   )
 }

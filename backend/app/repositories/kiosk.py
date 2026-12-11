@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, date as dt_date
 from typing import List, Dict, Any, Optional, Tuple
 import asyncpg
 
+from ..core.time_format import iso_timestamp, local_today, local_day_start
 from ..core.calendar_utils import (
     format_period_time,
     extract_pair_number,
@@ -153,8 +154,8 @@ class KioskRepository:
             WITH visits AS (
                 SELECT 
                     teacher_id,
-                    COUNT(*) FILTER (WHERE recognized_at >= CURRENT_DATE)::int AS visits_today,
-                    COUNT(*) FILTER (WHERE recognized_at >= CURRENT_DATE - INTERVAL '7 days')::int AS visits_week,
+                    COUNT(*) FILTER (WHERE recognized_at >= $1::timestamptz)::int AS visits_today,
+                    COUNT(*) FILTER (WHERE recognized_at >= $2::timestamptz)::int AS visits_week,
                     COUNT(*)::int AS visits_total,
                     MAX(recognized_at) AS last_visit
                 FROM public.kiosk_recognition_logs
@@ -199,7 +200,8 @@ class KioskRepository:
             WHERE cp.id_pmk IN (1, 2)
             ORDER BY has_photo DESC, p.lastname, p.firstname;
         """
-        rows = await self.conn.fetch(sql)
+        today = local_today()
+        rows = await self.conn.fetch(sql, local_day_start(today), local_day_start(today - timedelta(days=7)))
         items = []
         for r in rows:
             p_url = f"/api/v1/kiosk/photos/{r['teacher_id']}" if r["has_photo"] else None
@@ -218,11 +220,11 @@ class KioskRepository:
                 "has_photo": bool(r["has_photo"]),
                 "photos_count": int(r["photos_count"]),
                 "photo_url": p_url,
-                "updated_at": r["updated_at"].strftime("%Y-%m-%d %H:%M:%S") if r["updated_at"] else None,
+                "updated_at": iso_timestamp(r["updated_at"]) or None,
                 "visits_today": r["visits_today"],
                 "visits_week": r["visits_week"],
                 "visits_total": r["visits_total"],
-                "last_visit": r["last_visit"].strftime("%d.%m.%Y %H:%M") if r["last_visit"] else None,
+                "last_visit": iso_timestamp(r["last_visit"]) or None,
             })
         return items
 
@@ -251,13 +253,14 @@ class KioskRepository:
         # 1. Счетчики
         sql_counts = """
             SELECT 
-                COUNT(*) FILTER (WHERE recognized_at >= CURRENT_DATE)::int AS today_count,
-                COUNT(*) FILTER (WHERE recognized_at >= CURRENT_DATE - INTERVAL '7 days')::int AS week_count,
+                COUNT(*) FILTER (WHERE recognized_at >= $1::timestamptz)::int AS today_count,
+                COUNT(*) FILTER (WHERE recognized_at >= $2::timestamptz)::int AS week_count,
                 COUNT(*)::int AS total_count,
-                COUNT(DISTINCT teacher_id) FILTER (WHERE recognized_at >= CURRENT_DATE)::int AS active_today
+                COUNT(DISTINCT teacher_id) FILTER (WHERE recognized_at >= $1::timestamptz)::int AS active_today
             FROM public.kiosk_recognition_logs;
         """
-        c_row = await self.conn.fetchrow(sql_counts)
+        today = local_today()
+        c_row = await self.conn.fetchrow(sql_counts, local_day_start(today), local_day_start(today - timedelta(days=7)))
         today_count = c_row["today_count"] if c_row else 0
         week_count = c_row["week_count"] if c_row else 0
         total_count = c_row["total_count"] if c_row else 0
@@ -290,7 +293,7 @@ class KioskRepository:
                 "cathedra_name": r["cathedra_name"],
                 "visit_count": r["visit_count"],
                 "photo_url": f"/api/v1/kiosk/photos/{r['teacher_id']}" if r["has_photo"] else None,
-                "last_visit": r["last_visit"].strftime("%d.%m.%Y %H:%M") if r["last_visit"] else None,
+                "last_visit": iso_timestamp(r["last_visit"]) or None,
             }
             for r in top_rows
         ]
@@ -318,7 +321,7 @@ class KioskRepository:
                 "teacher_name": r["teacher_name"],
                 "photo_url": f"/api/v1/kiosk/photos/{r['teacher_id']}" if r["has_photo"] else None,
                 "confidence": round(float(r["confidence"]), 3),
-                "recognized_at": r["recognized_at"].strftime("%d.%m.%Y %H:%M:%S") if r["recognized_at"] else "",
+                "recognized_at": iso_timestamp(r["recognized_at"]),
             }
             for r in recent_rows
         ]
@@ -355,7 +358,7 @@ class KioskRepository:
         Определяет окно дат для Табло/Киоска (7 дней по start_day_mode: 'today' или 'monday')
         и явный вариант расписания, если он закреплен в настройках.
         """
-        today = dt_date.today()
+        today = local_today()
         monday = today - timedelta(days=today.isoweekday() - 1)
         start_day_mode = "monday"
         explicit_var_id: Optional[int] = None
@@ -540,7 +543,7 @@ class KioskRepository:
                 f"WHERE sv.sh_var_id = $2 AND ns.day_of_week BETWEEN 1 AND 7 {'AND $3 = ANY(ns.teacher_mid)' if teacher_id is not None else ''}"
             )
             acad_base = get_academic_week_base_monday(
-                dt_date.today().year if dt_date.today().month >= 9 else dt_date.today().year - 1
+                local_today().year if local_today().month >= 9 else local_today().year - 1
             )
             params: List[Any] = [acad_base, ctx["explicit_sh_var_id"]]
             if teacher_id is not None:
@@ -769,7 +772,7 @@ class KioskRepository:
                     "faculty_name": fac_name,
                     "faculty_short_name": fac_name,
                     "faculty_color": fac_color,
-                    "has_operational_change": (r["sheid"] in alert_sheids) and (day_date == dt_date.today()),
+                    "has_operational_change": (r["sheid"] in alert_sheids) and (day_date == local_today()),
                 }
         lessons = list(lessons_map.values())
 
@@ -793,7 +796,7 @@ class KioskRepository:
         """Получить общее расписание для циклической карусели информационного табло."""
         ctx = await self._get_kiosk_display_context()
         monday = ctx["monday"]
-        today = dt_date.today()
+        today = local_today()
         current_dow = today.isoweekday()
 
         # Периоды звонков

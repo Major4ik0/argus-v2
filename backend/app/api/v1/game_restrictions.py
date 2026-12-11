@@ -5,6 +5,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from ...core.time_format import ARGUS_TIMEZONE, local_iso_timestamp, wall_time_to_utc
 from ...core.database import get_db_connection
 from ...core.security import require_root
 from ...services.ad_auth import _extract_short_username
@@ -27,7 +28,7 @@ class RuleState(BaseModel):
 
 def serialize(row) -> dict:
     def wall_time(value):
-        return value.astimezone().strftime("%Y-%m-%dT%H:%M:%S") if value is not None else None
+        return local_iso_timestamp(value) if value is not None else None
 
     now = datetime.now(timezone.utc)
     if not row["enabled"]:
@@ -68,12 +69,15 @@ async def rule_values(conn, body: RuleInput):
             raise HTTPException(422, "Выберите существующего пользователя АРГУСа")
     else:
         target = ""
-    starts_at = body.starts_at.astimezone() if body.starts_at else datetime.now(timezone.utc)
+    try:
+        starts_at = wall_time_to_utc(body.starts_at) if body.starts_at else datetime.now(timezone.utc)
+        ends_at = wall_time_to_utc(body.ends_at) if body.ends_at else None
+    except ValueError as exc:
+        raise HTTPException(422, "Выбранное местное время не существует в часовом поясе АРГУСа") from exc
     if body.duration_minutes is not None and body.ends_at is not None:
         raise HTTPException(422, "Укажите срок или время окончания")
-    ends_at = body.ends_at.astimezone() if body.ends_at else None
     if body.duration_minutes is not None:
-        ends_at = starts_at.astimezone(timezone.utc) + timedelta(minutes=body.duration_minutes)
+        ends_at = starts_at + timedelta(minutes=body.duration_minutes)
     if ends_at is None and body.kind != "ip":
         raise HTTPException(422, "Укажите время окончания запрета")
     if ends_at is not None and (ends_at <= starts_at or ends_at <= datetime.now(timezone.utc)):
@@ -86,7 +90,8 @@ async def list_rules(conn: asyncpg.Connection = Depends(get_db_connection)):
     rows = await conn.fetch("SELECT * FROM public.argus_game_restrictions ORDER BY enabled DESC, starts_at DESC, id DESC")
     now = datetime.now(timezone.utc)
     return {
-        "server_now": now.astimezone().strftime("%Y-%m-%dT%H:%M:%S"),
+        "server_now": local_iso_timestamp(now),
+        "timezone": ARGUS_TIMEZONE,
         "server_now_iso": now.isoformat(),
         "rules": [serialize(row) for row in rows],
     }

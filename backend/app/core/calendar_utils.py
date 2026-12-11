@@ -4,6 +4,8 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Tuple, Dict, Any, Optional
 
+from .time_format import local_today
+
 
 def get_academic_week_base_monday(acad_start_year: int) -> date:
     """Возвращает понедельник 1-й учебной недели (недели, на которую приходится 1 сентября)."""
@@ -41,7 +43,7 @@ def parse_variant_week_start(
     if m_yr:
         acad_year = int(m_yr.group(1))
     if acad_year is None:
-        today = date.today()
+        today = local_today()
         acad_year = today.year if today.month >= 9 else today.year - 1
 
     # 2. 'Вариант расписания N неделя ...'

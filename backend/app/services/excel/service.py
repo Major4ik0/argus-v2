@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple
 import asyncpg
 
+from ...core.time_format import local_today
 from ...schemas.excel import ExcelImportResult, ExcelRowError
 from ...repositories.schedule import ScheduleRepository
 from ...core.calendar_utils import parse_variant_week_start
@@ -302,7 +303,7 @@ class ExcelService:
         created_ids: List[int] = []
         import_batch_id: Optional[str] = None
         snapshot_entries: List[Dict[str, Any]] = []
-        today_date = date.today()
+        today_date = local_today()
         today_touched_sheids: List[int] = []
 
         if not dry_run and records:
@@ -625,7 +626,7 @@ class ExcelService:
         return load_xls(file_bytes)
 
     async def _build_lookup_caches(self) -> Dict[str, Any]:
-        s_year_id: int = await self._repo.get_study_year_id_by_date(date.today()) or 35
+        s_year_id: int = await self._repo.get_study_year_id_by_date(local_today()) or 35
 
         grp_rows = await self.conn.fetch("SELECT gid, LOWER(TRIM(name)) AS key, idcathedra FROM public.groupname;")
         groups_map: Dict[str, int] = {r["key"]: r["gid"] for r in grp_rows}

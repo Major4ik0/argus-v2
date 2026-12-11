@@ -1,10 +1,10 @@
 # -------------------------------------------------------------
 # Этап 1: Сборка фронтенда (React + Vite)
 # -------------------------------------------------------------
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -32,6 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
+    tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # Создание пустой целевой директории под монтирование
@@ -46,6 +47,7 @@ COPY kafedra/backend/requirements.txt ./kafedra-requirements.txt
 RUN pip install --no-cache-dir -r kafedra-requirements.txt
 
 # Копирование бэкенда
+COPY VERSION /app/VERSION
 COPY backend/ /app/backend/
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
 COPY tavern/ /app/tavern/
@@ -58,6 +60,7 @@ COPY kafedra/backend/ /app/kafedra_backend/
 COPY --from=kafedra-frontend /kafedra/frontend/dist /app/kafedra_backend/static_dist
 ENV KAFEDRA_FRONTEND_DIR=/app/kafedra_backend/static_dist
 
+ENV ARGUS_TIMEZONE=Europe/Moscow TZ=Europe/Moscow
 ENV PYTHONPATH=/app/backend:/app:/app/kafedra_backend
 EXPOSE 8000
 

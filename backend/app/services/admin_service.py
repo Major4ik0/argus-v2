@@ -5,11 +5,13 @@ import json
 import os
 import secrets
 import threading
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import asyncpg
 
+from ..core.time_format import iso_timestamp
 from ..services.audit_service import ensure_audit_table
 
 # Гарантированный root по умолчанию
@@ -153,8 +155,8 @@ def _row_to_user_dict(row: asyncpg.Record) -> Dict[str, Any]:
         "is_active": bool(row.get("is_active", True)),
         "is_superadmin": role == "root",
         "added_by": row.get("added_by") or "LDAP",
-        "created_at": created_at.strftime("%Y-%m-%d %H:%M") if created_at else "",
-        "updated_at": updated_at.strftime("%Y-%m-%d %H:%M") if updated_at else "",
+        "created_at": iso_timestamp(created_at),
+        "updated_at": iso_timestamp(updated_at),
         "last_login_at": last_login_at,
         "last_seen_errors_at": last_seen_errors_at,
         "permissions": perms,
@@ -169,7 +171,11 @@ def _update_user_cache_entry(user_dict: Dict[str, Any]) -> None:
 
 def _remove_user_cache_entry(username: str) -> None:
     with _CACHE_LOCK:
-        _USERS_CACHE.pop(username.strip().lower(), None)
+        key = username.strip().lower()
+        _USERS_CACHE.pop(key, None)
+        for digest, entry in list(_SESSIONS_CACHE.items()):
+            if entry["username"] == key:
+                _SESSIONS_CACHE.pop(digest, None)
 
 
 def get_cached_user(username: str) -> Optional[Dict[str, Any]]:
@@ -283,6 +289,31 @@ async def sync_auth_cache(conn: asyncpg.Connection) -> None:
         _USERS_CACHE.update(new_users)
         _SESSIONS_CACHE.clear()
         _SESSIONS_CACHE.update(new_sessions)
+
+
+def serialize_user_mutation(method):
+    @wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        # The last-root invariant spans rows and Uvicorn processes.
+        outer_transaction = self.conn.is_in_transaction()
+        async with self.conn.transaction():
+            await self.conn.execute("SELECT pg_advisory_xact_lock(684223, 1)")
+            if username := kwargs.get("actor_username"):
+                actor = await self.get_user_by_username(username)
+                if not actor or not actor["is_active"] or (
+                    actor["role"] != "root" and not actor["permissions"].get("tab_security")
+                ):
+                    raise PermissionError("Недостаточно прав для управления пользователями")
+                kwargs["actor_role"] = actor["role"]
+            result = await method(self, *args, **kwargs)
+        if outer_transaction:
+            return result
+        if isinstance(result, dict):
+            _update_user_cache_entry(result)
+        elif result is True:
+            _remove_user_cache_entry(args[0] if args else kwargs["username"])
+        return result
+    return wrapped
 
 
 class AdminService:
@@ -540,7 +571,8 @@ class AdminService:
         if not row:
             return None
         user_dict = _row_to_user_dict(row)
-        _update_user_cache_entry(user_dict)
+        if not self.conn.is_in_transaction():
+            _update_user_cache_entry(user_dict)
         return user_dict
 
     async def record_login_and_ensure_user(
@@ -569,13 +601,15 @@ class AdminService:
                 SET full_name = $2,
                     last_login_at = NOW(),
                     updated_at = NOW()
-                WHERE LOWER(username) = $1
+                WHERE LOWER(username) = $1 AND is_active
                 RETURNING id, username, full_name, role, permissions, custom_permissions,
                           is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
                 """,
                 u,
                 next_name[:255],
             )
+            if row is None:
+                raise PermissionError("Учетная запись отключена или удалена")
             user_dict = _row_to_user_dict(row)
             _update_user_cache_entry(user_dict)
             return user_dict, prev_seen
@@ -589,6 +623,8 @@ class AdminService:
             INSERT INTO public.argus_users (
                 username, full_name, role, permissions, custom_permissions, is_active, added_by, last_login_at
             ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, TRUE, 'LDAP', NOW())
+            ON CONFLICT (LOWER(username)) DO UPDATE SET last_login_at = NOW(), updated_at = NOW()
+            WHERE argus_users.is_active
             RETURNING id, username, full_name, role, permissions, custom_permissions,
                       is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
             """,
@@ -597,6 +633,8 @@ class AdminService:
             default_role,
             perms_json,
         )
+        if row is None:
+            raise PermissionError("Учетная запись отключена")
         user_dict = _row_to_user_dict(row)
         _update_user_cache_entry(user_dict)
         return user_dict, None
@@ -628,13 +666,9 @@ class AdminService:
                 id ASC;
             """
         )
-        users = [_row_to_user_dict(r) for r in rows]
-        with _CACHE_LOCK:
-            _USERS_CACHE.clear()
-            for u in users:
-                _USERS_CACHE[u["username"]] = u
-        return users
+        return [_row_to_user_dict(r) for r in rows]
 
+    @serialize_user_mutation
     async def upsert_user(
         self,
         username: str,
@@ -729,14 +763,15 @@ class AdminService:
                 added_by or "Система",
             )
         user_dict = _row_to_user_dict(row)
-        _update_user_cache_entry(user_dict)
         return user_dict
 
+    @serialize_user_mutation
     async def update_user_permissions(
         self,
         username: str,
-        permissions: Dict[str, bool],
+        permissions: Optional[Dict[str, bool]],
         *,
+        merge_permissions: bool = False,
         role: Optional[str] = None,
         full_name: Optional[str] = None,
         is_active: Optional[bool] = None,
@@ -785,6 +820,10 @@ class AdminService:
                     "Нельзя понизить или деактивировать единственного активного пользователя root"
                 )
 
+        if permissions is None:
+            permissions = existing["permissions"]
+        elif merge_permissions:
+            permissions = {**existing["permissions"], **permissions}
         next_perms = normalize_permissions(permissions, role=next_role)
         perms_json = json.dumps(next_perms)
         next_name = full_name.strip() if full_name is not None else existing["full_name"]
@@ -811,9 +850,9 @@ class AdminService:
         if not row:
             return None
         user_dict = _row_to_user_dict(row)
-        _update_user_cache_entry(user_dict)
         return user_dict
 
+    @serialize_user_mutation
     async def delete_user(
         self,
         username: str,
@@ -845,10 +884,7 @@ class AdminService:
             "DELETE FROM public.argus_users WHERE LOWER(username) = $1;",
             u,
         )
-        if res == "DELETE 1":
-            _remove_user_cache_entry(u)
-            return True
-        return False
+        return res == "DELETE 1"
 
     async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7) -> None:
         clean_user = username.strip().lower()
@@ -874,17 +910,16 @@ class AdminService:
     async def resolve_session(self, token: Optional[str]) -> Optional[str]:
         if not token or token in ("guest_session", "dev_token"):
             return None
-        cached = resolve_session_cache(token)
-        if cached:
-            return cached
         digest = token_digest(token)
         row = await self.conn.fetchrow(
             "SELECT username, expires_at FROM public.argus_sessions WHERE token_hash = $1;",
             digest,
         )
         if not row:
+            revoke_session_cache(token)
             return None
         if row["expires_at"] <= datetime.now(timezone.utc):
+            revoke_session_cache(token)
             await self.conn.execute("DELETE FROM public.argus_sessions WHERE token_hash = $1;", digest)
             return None
         uname = str(row["username"]).strip().lower()

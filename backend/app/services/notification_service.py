@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import asyncpg
 
+from ..core.time_format import iso_timestamp
 from ..core.calendar_utils import extract_pair_number
 from .pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
 
@@ -307,7 +308,7 @@ async def notify_schedule_change_for_teachers(
 
     await ensure_notification_tables(conn)
     rec_map = await _find_recipients_for_teachers(conn, clean_tids)
-    created_items: List[Dict[str, Any]] = []
+    created_count = 0
     seen_pairs: Set[Tuple[str, int]] = set()
     details_json = json.dumps(details or {}, ensure_ascii=False, default=str)
 
@@ -315,14 +316,12 @@ async def notify_schedule_change_for_teachers(
         recipients = rec_map.get(tid, [])
         if not recipients:
             # Сохраняем запись с teacher_id, чтобы преподаватель увидел уведомление при следующем входе
-            row = await conn.fetchrow(
+            await conn.execute(
                 """
                 INSERT INTO public.argus_notifications (
                     recipient_username, teacher_id, title, message,
                     change_type, sheid, event_date, details_json
-                ) VALUES ('', $1, $2, $3, $4, $5, $6, $7::jsonb)
-                RETURNING id, recipient_username, teacher_id, title, message,
-                          change_type, sheid, event_date, details_json, is_read, created_at;
+                ) VALUES ('', $1, $2, $3, $4, $5, $6, $7::jsonb);
                 """,
                 tid,
                 title[:255],
@@ -332,21 +331,19 @@ async def notify_schedule_change_for_teachers(
                 event_date,
                 details_json,
             )
-            created_items.append(_row_to_notif(row))
+            created_count += 1
             continue
 
         for uname in recipients:
             if (uname, tid) in seen_pairs:
                 continue
             seen_pairs.add((uname, tid))
-            row = await conn.fetchrow(
+            await conn.execute(
                 """
                 INSERT INTO public.argus_notifications (
                     recipient_username, teacher_id, title, message,
                     change_type, sheid, event_date, details_json
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
-                RETURNING id, recipient_username, teacher_id, title, message,
-                          change_type, sheid, event_date, details_json, is_read, created_at;
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb);
                 """,
                 uname,
                 tid,
@@ -357,22 +354,20 @@ async def notify_schedule_change_for_teachers(
                 event_date,
                 details_json,
             )
-            created_items.append(_row_to_notif(row))
+            created_count += 1
 
-    if created_items:
+    if created_count:
         try:
             await broadcast_cluster_event(
-                {
-                    "event": "TEACHER_NOTIFICATION",
-                    "notifications": created_items,
-                },
+                # This channel is shared with unauthenticated kiosks.
+                {"event": "TEACHER_NOTIFICATION"},
                 conn=conn,
                 channel=CHANNEL_SETTINGS_SYNC,
             )
         except Exception as exc:
             logger.debug("Ошибка WS рассылки TEACHER_NOTIFICATION: %s", exc)
 
-    return len(created_items)
+    return created_count
 
 
 def _row_to_notif(row: asyncpg.Record) -> Dict[str, Any]:
@@ -393,7 +388,7 @@ def _row_to_notif(row: asyncpg.Record) -> Dict[str, Any]:
         "event_date": row["event_date"].isoformat() if row["event_date"] else None,
         "details": raw_details if isinstance(raw_details, dict) else {},
         "is_read": bool(row["is_read"]),
-        "created_at": row["created_at"].strftime("%Y-%m-%d %H:%M:%S") if row["created_at"] else "",
+        "created_at": iso_timestamp(row["created_at"]),
     }
 
 

@@ -16,3 +16,8 @@ __pycache__/
 frontend/node_modules
 frontend/dist
 .DS_Store
+.env
+**/.env
+**/.env.*
+kafedra/frontend/node_modules
+kafedra/frontend/dist

@@ -1,3 +1,4 @@
+import { formatArgusTimestamp } from '../../utils/argusTime'
 import React from 'react'
 import { Activity, Cpu, Database, Search } from 'lucide-react'
 import { clearAdminLogs } from '../../api'
@@ -165,7 +166,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
 
               return (
                 <div key={idx} className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-0 leading-relaxed">
-                  <span className="text-slate-500 shrink-0 select-none">[{l.timestamp}]</span>
+                  <span className="text-slate-500 shrink-0 select-none">[{formatArgusTimestamp(l.timestamp)}]</span>
                   <span
                     className={`font-bold shrink-0 ${
                       isError ? 'text-rose-400' : isWarn ? 'text-amber-400' : isInfo ? 'text-sky-400' : 'text-slate-400'
