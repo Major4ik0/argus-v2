@@ -7,6 +7,7 @@ import { ACTION_PERMS, TAB_PERMS } from './userPermissionLabels'
 import type { AdminPermissions, AdminUserItem } from './types'
 
 interface AdminSecurityTabProps {
+  section: 'users' | 'settings'
   currentUserRole: string
   securityNotice: { text: string; type: 'success' | 'error' } | null
   securityConfig: {
@@ -324,6 +325,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
 })
 
 export const AdminSecurityTab = memo(function AdminSecurityTab({
+  section,
   currentUserRole,
   securityNotice,
   securityConfig,
@@ -379,7 +381,7 @@ export const AdminSecurityTab = memo(function AdminSecurityTab({
         </div>
       )}
 
-      {isActorRoot && (
+      {section === 'settings' && isActorRoot && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -436,6 +438,7 @@ export const AdminSecurityTab = memo(function AdminSecurityTab({
         </div>
       )}
 
+      {section === 'users' && (
       <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -471,7 +474,9 @@ export const AdminSecurityTab = memo(function AdminSecurityTab({
         />
       </div>
 
-      {isActorRoot && (
+      )}
+
+      {section === 'settings' && isActorRoot && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
           <div>
             <h3 className="font-bold text-slate-900 text-sm">Подключение к PostgreSQL (Основная база)</h3>

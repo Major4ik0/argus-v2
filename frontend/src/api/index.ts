@@ -104,8 +104,8 @@ export const updateKioskSettings = async (settings: KioskSettings): Promise<Kios
   return data
 }
 
-export const fetchTeacherBiometricsStatus = async (): Promise<TeacherBiometricStatus[]> => {
-  const { data } = await api.get<TeacherBiometricStatus[]>('/kiosk/biometrics/status')
+export const fetchTeacherBiometricsStatus = async (signal?: AbortSignal): Promise<TeacherBiometricStatus[]> => {
+  const { data } = await api.get<TeacherBiometricStatus[]>('/kiosk/biometrics/status', { signal })
   return data
 }
 
@@ -135,8 +135,8 @@ export const deleteTeacherBiometrics = async (
   return data
 }
 
-export const fetchTeacherPhotos = async (teacherId: number): Promise<TeacherPhoto[]> => {
-  const { data } = await api.get<TeacherPhoto[]>(`/teachers/${teacherId}/photos`)
+export const fetchTeacherPhotos = async (teacherId: number, signal?: AbortSignal): Promise<TeacherPhoto[]> => {
+  const { data } = await api.get<TeacherPhoto[]>(`/teachers/${teacherId}/photos`, { signal })
   return data
 }
 
@@ -213,8 +213,8 @@ export const fetchCarouselSchedule = async (): Promise<CarouselSchedule> => {
 }
 
 // Единая конфигурация админки и табло
-export const fetchAdminConfig = async (): Promise<UnifiedKioskConfig> => {
-  const { data } = await api.get<UnifiedKioskConfig>('/admin/config')
+export const fetchAdminConfig = async (signal?: AbortSignal): Promise<UnifiedKioskConfig> => {
+  const { data } = await api.get<UnifiedKioskConfig>('/admin/config', { signal })
   return data
 }
 
@@ -256,8 +256,8 @@ export const saveSecurityConfig = async (payload: {
   return data
 }
 
-export const fetchFacultyColors = async (): Promise<Array<{ idfaculty: number; name: string; shortname?: string; color_hex?: string }>> => {
-  const { data } = await api.get('/colors/faculties')
+export const fetchFacultyColors = async (signal?: AbortSignal): Promise<Array<{ idfaculty: number; name: string; shortname?: string; color_hex?: string }>> => {
+  const { data } = await api.get('/colors/faculties', { signal })
   return data
 }
 
@@ -284,8 +284,8 @@ export const importExcelSchedule = async (
   return data
 }
 
-export const fetchExcelBatches = async (limit: number = 20): Promise<ExcelImportBatch[]> => {
-  const { data } = await api.get<ExcelImportBatch[]>(`/excel/batches?limit=${limit}`)
+export const fetchExcelBatches = async (limit: number = 20, signal?: AbortSignal): Promise<ExcelImportBatch[]> => {
+  const { data } = await api.get<ExcelImportBatch[]>('/excel/batches', { params: { limit }, signal })
   return data
 }
 
@@ -301,8 +301,8 @@ export const rollbackExcelBatch = async (batchId: string): Promise<{
   return data
 }
 
-export const fetchScheduleVariantsCalendar = async (): Promise<ScheduleVariantCalendar[]> => {
-  const { data } = await api.get<ScheduleVariantCalendar[]>('/schedule/variants')
+export const fetchScheduleVariantsCalendar = async (signal?: AbortSignal): Promise<ScheduleVariantCalendar[]> => {
+  const { data } = await api.get<ScheduleVariantCalendar[]>('/schedule/variants', { signal })
   return data
 }
 
@@ -376,8 +376,8 @@ export interface TableDataResponse {
   total_pages: number
 }
 
-export const fetchDbTables = async (): Promise<DbTableInfo[]> => {
-  const { data } = await api.get<DbTableInfo[]>('/db/tables')
+export const fetchDbTables = async (signal?: AbortSignal): Promise<DbTableInfo[]> => {
+  const { data } = await api.get<DbTableInfo[]>('/db/tables', { signal })
   return data
 }
 
@@ -642,8 +642,8 @@ export interface SyncPreviewResponse {
   }
 }
 
-export const fetchSourceDbConfig = async (): Promise<SourceDbConfig> => {
-  const { data } = await api.get<SourceDbConfig>('/sync/config')
+export const fetchSourceDbConfig = async (signal?: AbortSignal): Promise<SourceDbConfig> => {
+  const { data } = await api.get<SourceDbConfig>('/sync/config', { signal })
   return data
 }
 
@@ -661,11 +661,12 @@ export const testSourceDbConnection = async (
 
 export const fetchSyncPreview = async (
   entity: 'teachers' | 'groups' | 'courses' | 'schedule',
-  shVarId?: number
+  shVarId?: number,
+  signal?: AbortSignal
 ): Promise<SyncPreviewResponse> => {
   const query = new URLSearchParams({ entity })
   if (shVarId !== undefined) query.append('sh_var_id', String(shVarId))
-  const { data } = await api.get<SyncPreviewResponse>(`/sync/preview?${query.toString()}`)
+  const { data } = await api.get<SyncPreviewResponse>(`/sync/preview?${query.toString()}`, { signal })
   return data
 }
 

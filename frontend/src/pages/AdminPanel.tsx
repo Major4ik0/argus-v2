@@ -1,28 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react'
 import axios from 'axios'
-import '../components/admin/adminLayout.css'
-import {
-  Monitor,
-  Camera,
-  Calendar,
-  Terminal,
-  Shield,
-  RotateCcw,
-  CheckCircle2,
-  AlertCircle,
-  Activity,
-  ArrowLeft,
-  Loader2,
-  Table as TableIcon,
-  GitPullRequest,
-  ClipboardList,
-  X,
-} from 'lucide-react'
+import { CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
 
 import {
   fetchAdminConfig,
   updateAdminConfig,
-  reloadKioskScreens,
   fetchTeacherBiometricsStatus,
   takeCameraSnapshotForTeacher,
   fetchTeacherPhotos,
@@ -86,24 +68,15 @@ const AdminGameRestrictionsTab = lazy(() => import('../components/admin/AdminGam
 const AdminSecurityTab = lazy(() => import('../components/admin/AdminSecurityTab'))
 
 interface AdminPanelProps {
-  onClose?: () => void
-  isModal?: boolean
-  currentUser?: string
-  currentUserRole?: string
-  userPermissions?: AdminPermissions | null
-  initialTab?: AdminTabKey
+  selectedTab: AdminTabKey
+  effectiveRole: string
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({
-  onClose,
-  isModal = false,
-  currentUser: _currentUser = '',
-  currentUserRole = 'user',
-  userPermissions = null,
-  initialTab,
-}) => {
-  const [activeTab, setActiveTab] = useState<AdminTabKey>(initialTab || 'screen')
+function notifyScheduleUpdated() {
+  localStorage.setItem('argus_schedule_updated', String(Date.now()))
+}
 
+export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole }) => {
   // Глобальная унифицированная конфигурация
   const [config, setConfig] = useState<UnifiedKioskConfig>({
     carousel_interval: 6,
@@ -125,9 +98,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [configNotice, setConfigNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
 
   // Статус киоска и экранов
-  const [activeScreensCount, setActiveScreensCount] = useState<number>(0)
-  const [reloadingScreens, setReloadingScreens] = useState(false)
-  const [reloadNotice, setReloadNotice] = useState<string | null>(null)
+  const [activeScreensCount, setActiveScreensCount] = useState<number | null>(null)
 
   // Вкладка 2: Камера и преподаватели
   const [streamKey, setStreamKey] = useState<number>(Date.now())
@@ -284,137 +255,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingDb, setSavingDb] = useState(false)
   const [dbNotice, setDbNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
 
-  const [access, setAccess] = useState<{
-    username: string
-    role: string
-    permissions: AdminPermissions | null
-  } | null>(null)
-  const currentAccess = access?.username === _currentUser ? access : null
-  const effectiveRole = (currentAccess?.role ?? currentUserRole ?? 'user').toLowerCase()
-  const effectivePermissions = currentAccess ? currentAccess.permissions : userPermissions
-  const isRootUser = effectiveRole === 'root'
-  const canManageGameRestrictions = currentAccess?.role === 'root'
+  const tabLifetime = useRef<AbortController | null>(null)
+  const noticeTimers = useRef(new Set<number>())
+
+  function clearNotice(callback: () => void, delay: number) {
+    if (!tabLifetime.current || tabLifetime.current.signal.aborted) return
+    const id = window.setTimeout(() => {
+      noticeTimers.current.delete(id)
+      callback()
+    }, delay)
+    noticeTimers.current.add(id)
+  }
 
   useEffect(() => {
-    let request: AbortController | undefined
-    const refresh = () => {
-      if (document.visibilityState === 'hidden') return
-      request?.abort()
-      const current = new AbortController()
-      request = current
-      axios.get('/api/v1/admin/me/permissions', {
-        params: { include_missed_errors: false },
-        signal: current.signal,
-      }).then(({ data }) => {
-        if (current.signal.aborted) return
-        const authenticated = data?.authenticated === true
-        const next = {
-          username: _currentUser,
-          role: authenticated ? String(data.role || 'user') : 'user',
-          permissions: authenticated ? data.permissions ?? null : null,
-        }
-        setAccess(previous =>
-          previous?.username === next.username && previous.role === next.role &&
-          JSON.stringify(previous.permissions) === JSON.stringify(next.permissions) ? previous : next
-        )
-      }).catch(() => {})
-    }
-    refresh()
-    const timer = window.setInterval(refresh, 30_000)
-    window.addEventListener('focus', refresh)
-    return () => {
-      request?.abort()
-      window.clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-    }
-  }, [_currentUser])
-
-  const sidebarGroups = useMemo(() => {
-    if (!currentAccess) return []
-    const canShow = (tabKey: keyof AdminPermissions, legacyKey?: keyof AdminPermissions): boolean => {
-      if (isRootUser) return true
-      if (!effectivePermissions) return effectiveRole === 'admin'
-      if (tabKey in effectivePermissions) return Boolean(effectivePermissions[tabKey])
-      if (legacyKey && legacyKey in effectivePermissions) return Boolean(effectivePermissions[legacyKey])
-      return effectiveRole === 'admin'
-    }
-
-    const groups: Array<{
-      title: string
-      items: Array<{ key: AdminTabKey; label: string; icon: React.ComponentType<{ className?: string }>; visible: boolean }>
-    }> = [
-      {
-        title: 'Табло и биометрия',
-        items: [
-          { key: 'screen', label: 'Информационное табло', icon: Monitor, visible: canShow('tab_screen', 'can_manage_theming') },
-          { key: 'camera', label: 'Камера и биометрия', icon: Camera, visible: canShow('tab_camera', 'can_manage_kiosk') },
-        ],
-      },
-      {
-        title: 'Расписание и данные',
-        items: [
-          { key: 'schedule', label: 'Расписание и структура', icon: Calendar, visible: canShow('tab_schedule', 'can_edit_schedule') },
-          { key: 'tables', label: 'Таблицы данных', icon: TableIcon, visible: canShow('tab_tables', 'can_view_admin') },
-          { key: 'sync', label: 'Импорт из внешней БД', icon: GitPullRequest, visible: canShow('tab_sync', 'can_view_admin') },
-        ],
-      },
-      {
-        title: 'Система и диагностика',
-        items: [
-          { key: 'monitoring', label: 'Мониторинг служб', icon: Activity, visible: canShow('tab_monitoring', 'can_view_admin') },
-          { key: 'logs', label: 'Системные логи', icon: Terminal, visible: canShow('tab_logs', 'can_view_admin') },
-          { key: 'audit', label: 'Журнал аудита', icon: ClipboardList, visible: canShow('tab_audit', 'can_view_admin') },
-        ],
-      },
-      {
-        title: 'Администрирование',
-        items: [
-          { key: 'security', label: 'Пользователи и доступ', icon: Shield, visible: canShow('tab_security', 'can_view_admin') },
-          { key: 'gameRestrictions', label: 'Запреты', icon: Shield, visible: canManageGameRestrictions },
-        ],
-      },
-    ]
-
-    return groups
-      .map((g) => ({ ...g, items: g.items.filter((it) => it.visible) }))
-      .filter((g) => g.items.length > 0)
-  }, [currentAccess, isRootUser, effectiveRole, effectivePermissions, canManageGameRestrictions])
-
-  const allowedTabKeys = useMemo(
-    () => sidebarGroups.flatMap((g) => g.items.map((it) => it.key)),
-    [sidebarGroups]
-  )
-
-  useEffect(() => {
-    if (initialTab) setActiveTab(initialTab)
-  }, [initialTab])
-
-  const selectedTab = currentAccess ? (allowedTabKeys.includes(activeTab) ? activeTab : allowedTabKeys[0]) : undefined
-
-  useEffect(() => {
-    if (selectedTab && selectedTab !== activeTab) setActiveTab(selectedTab)
-  }, [selectedTab, activeTab])
-
-  const hasAdminAccess = Boolean(currentAccess && allowedTabKeys.length)
-  useEffect(() => {
-    if (!hasAdminAccess) return
     const request = new AbortController()
-    axios.get('/api/v1/admin/kiosk-clients', { signal: request.signal })
-      .then(({ data }) => {
-        if (!request.signal.aborted && typeof data.active_clients === 'number') {
-          setActiveScreensCount(data.active_clients)
-        }
-      })
-      .catch(() => {})
-    return () => request.abort()
-  }, [_currentUser, effectiveRole, hasAdminAccess])
-
-  // Данные запрашиваются после выбора доступной вкладки.
-  useEffect(() => {
+    tabLifetime.current = request
     switch (selectedTab) {
       case 'screen':
         void loadVariantOptions()
         void loadAllConfig()
+        axios.get('/api/v1/admin/kiosk-clients', { signal: request.signal })
+          .then(({ data }) => setActiveScreensCount(data.active_clients))
+          .catch(() => {})
         break
       case 'camera':
         void loadAllConfig()
@@ -424,14 +286,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         void loadFacultiesList()
         void loadScheduleVariants()
         break
-      case 'security': {
-        const request = new AbortController()
+      case 'security':
+        void loadAdminUsers()
+        break
+      case 'settings':
         void loadSecurityData(request.signal)
-        return () => {
-          usersRequest.current?.abort()
-          request.abort()
-        }
-      }
+        break
       case 'tables':
         void loadDbTablesList()
         break
@@ -444,7 +304,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         void loadMonitoringAndStats()
         break
     }
-  }, [selectedTab, effectiveRole, _currentUser])
+    return () => {
+      usersRequest.current?.abort()
+      request.abort()
+      noticeTimers.current.forEach(id => window.clearTimeout(id))
+      noticeTimers.current.clear()
+    }
+  }, [selectedTab])
+
+  const readSignal = () => tabLifetime.current?.signal
 
   // Автоскролл терминала логов
   useEffect(() => {
@@ -520,9 +388,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const tok = localStorage.getItem('auth_token')
-      const tokQuery = tok && tok !== 'guest_session' && tok !== 'dev_token' ? `?token=${encodeURIComponent(tok)}` : ''
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/admin/ws/logs${tokQuery}`
+      const wsUrl = `${protocol}//${window.location.host}/api/v1/admin/ws/logs`
       const ws = new WebSocket(wsUrl)
       logWsRef.current = ws
 
@@ -557,7 +423,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadAllConfig = async () => {
     try {
-      const data = await fetchAdminConfig()
+      const data = await fetchAdminConfig(readSignal())
       if (data) {
         setConfig(data)
       }
@@ -568,7 +434,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadMonitoringAndStats = async () => {
     try {
-      const monRes = await axios.get('/api/v1/admin/monitoring')
+      const monRes = await axios.get('/api/v1/admin/monitoring', { signal: readSignal() })
       if (monRes.data) {
         setMonitoringData(monRes.data)
         const activeWs = monRes.data?.vision?.ws_active_clients || 0
@@ -583,7 +449,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const loadTeachersList = async () => {
     setLoadingTeachers(true)
     try {
-      const list = await fetchTeacherBiometricsStatus()
+      const list = await fetchTeacherBiometricsStatus(readSignal())
       setTeachers(list || [])
     } catch (err) {
       console.error('Ошибка картотеки:', err)
@@ -594,7 +460,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadFacultiesList = async () => {
     try {
-      const data = await fetchFacultyColors()
+      const data = await fetchFacultyColors(readSignal())
       setFaculties(data || [])
     } catch (err) {
       console.error('Ошибка палитры факультетов:', err)
@@ -603,7 +469,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadVariantOptions = async () => {
     try {
-      const { data } = await axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants')
+      const { data } = await axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants', { signal: readSignal() })
       if (Array.isArray(data)) setScheduleVariants(data)
     } catch (err) {
       console.error('Ошибка загрузки вариантов:', err)
@@ -613,9 +479,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const loadScheduleVariants = async () => {
     try {
       const [refRes, calRes, batchRes] = await Promise.allSettled([
-        axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants'),
-        fetchScheduleVariantsCalendar(),
-        fetchExcelBatches(20),
+        axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants', { signal: readSignal() }),
+        fetchScheduleVariantsCalendar(readSignal()),
+        fetchExcelBatches(20, readSignal()),
       ])
       if (refRes.status === 'fulfilled' && Array.isArray(refRes.value.data)) {
         setScheduleVariants(refRes.value.data || [])
@@ -648,7 +514,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await rollbackExcelBatch(batchId)
       setScheduleNotice({ text: res.message, type: 'success' })
       await loadScheduleVariants()
-      window.dispatchEvent(new CustomEvent('schedule_updated'))
+      notifyScheduleUpdated()
     } catch (err: any) {
       setScheduleNotice({
         text: err?.response?.data?.detail || 'Ошибка при откате пакета импорта',
@@ -671,7 +537,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       await updateScheduleVariantDates(variantId, draft.week_start, draft.week_end)
       setScheduleNotice({ text: `Даты варианта #${variantId} сохранены в argus_variant_calendar`, type: 'success' })
       await loadScheduleVariants()
-      window.dispatchEvent(new CustomEvent('schedule_updated'))
+      notifyScheduleUpdated()
     } catch (err: any) {
       setScheduleNotice({
         text: err?.response?.data?.detail || 'Ошибка сохранения дат варианта',
@@ -705,32 +571,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [])
 
   const loadSecurityData = async (signal: AbortSignal) => {
-    try {
-      void loadAdminUsers()
-      if (isRootUser) {
-        const [secRes, dbRes] = await Promise.all([
-          fetchSecurityConfig(signal).catch(() => null),
-          axios.get('/api/v1/admin/database/config', { signal }).catch(() => null),
-        ])
-        if (signal.aborted) return
-        if (secRes) {
-          setSecurityConfig(current => current !== securityConfig ? current : {
-            ad_server: secRes.ad_server || '127.0.0.1',
-            ad_domain: secRes.ad_domain || 'academy.org',
-          })
-        }
-        if (dbRes?.data) {
-          setDbConfig(current => current !== dbConfig ? current : {
-            host: dbRes.data.host || 'localhost',
-            port: dbRes.data.port || 5432,
-            db_name: dbRes.data.db_name || 'organaizer12',
-            user: dbRes.data.user || 'postgres',
-            password: '',
-          })
-        }
-      }
-    } catch (err) {
-      console.error('Ошибка параметров безопасности:', err)
+    const [secRes, dbRes] = await Promise.all([
+      fetchSecurityConfig(signal).catch(() => null),
+      axios.get('/api/v1/admin/database/config', { signal }).catch(() => null),
+    ])
+    if (signal.aborted) return
+    if (secRes) {
+      setSecurityConfig(current => current !== securityConfig ? current : {
+        ad_server: secRes.ad_server || '127.0.0.1',
+        ad_domain: secRes.ad_domain || 'academy.org',
+      })
+    }
+    if (dbRes?.data) {
+      setDbConfig(current => current !== dbConfig ? current : {
+        host: dbRes.data.host || 'localhost',
+        port: dbRes.data.port || 5432,
+        db_name: dbRes.data.db_name || 'organaizer12',
+        user: dbRes.data.user || 'postgres',
+        password: '',
+      })
     }
   }
 
@@ -739,7 +598,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // =========================================================================
   const loadDbTablesList = async () => {
     try {
-      const tables = await fetchDbTables()
+      const tables = await fetchDbTables(readSignal())
       setDbTables(tables || [])
     } catch (err) {
       console.error('Ошибка загрузки списка таблиц:', err)
@@ -850,7 +709,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       loadCurrentTableData()
       loadDbTablesList()
       if (selectedTableName === 'nnz_schedule' || selectedTableName === 'nnz_shedule_variants') {
-        window.dispatchEvent(new CustomEvent('schedule_updated'))
+        notifyScheduleUpdated()
       }
     } catch (err: any) {
       setRecordError(err?.response?.data?.detail || 'Ошибка сохранения записи')
@@ -885,7 +744,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       loadCurrentTableData()
       loadDbTablesList()
       if (selectedTableName === 'nnz_schedule' || selectedTableName === 'nnz_shedule_variants') {
-        window.dispatchEvent(new CustomEvent('schedule_updated'))
+        notifyScheduleUpdated()
       }
     } catch (err: any) {
       setDeleteError(err?.response?.data?.detail || 'Ошибка удаления записи')
@@ -929,7 +788,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // =========================================================================
   const loadSourceConfig = async () => {
     try {
-      const cfg = await fetchSourceDbConfig()
+      const cfg = await fetchSourceDbConfig(readSignal())
       if (cfg) {
         setSourceConfig({
           ...cfg,
@@ -983,7 +842,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSyncResultReport(null)
 
     try {
-      const res = await fetchSyncPreview(syncEntity, syncShVarId)
+      const res = await fetchSyncPreview(syncEntity, syncShVarId, readSignal())
       setSyncPreviewData(res)
       // По умолчанию выбираем все новые записи (to_insert)
       const newIds = new Set(
@@ -991,7 +850,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )
       setSelectedSyncIds(newIds)
     } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка получения предварительного анализа')
+      if (!axios.isCancel(err)) alert(err?.response?.data?.detail || 'Ошибка получения предварительного анализа')
     } finally {
       setPreviewLoading(false)
     }
@@ -1013,13 +872,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         sh_var_id: syncShVarId,
       })
       setSyncResultReport(res)
-      // Обновляем списки после успешного переноса
-      loadTeachersList()
-      loadCurrentTableData()
-      loadDbTablesList()
       handleRunSyncPreview()
       if (syncEntity === 'schedule') {
-        window.dispatchEvent(new CustomEvent('schedule_updated'))
+        notifyScheduleUpdated()
       }
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Ошибка выполнения синхронизации')
@@ -1036,7 +891,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const updated = await updateAdminConfig(payload)
       setConfig(updated)
       setConfigNotice({ text: 'Настройки успешно сохранены и отправлены на экраны', type: 'success' })
-      setTimeout(() => setConfigNotice(null), 4000)
+      clearNotice(() => setConfigNotice(null), 4000)
     } catch (err: any) {
       setConfigNotice({
         text: err?.response?.data?.detail || 'Ошибка сохранения конфигурации',
@@ -1044,21 +899,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       })
     } finally {
       setSavingConfig(false)
-    }
-  }
-
-  const handleReloadScreens = async () => {
-    setReloadingScreens(true)
-    setReloadNotice(null)
-    try {
-      const res = await reloadKioskScreens()
-      setReloadNotice(`Команда перезагрузки отправлена (${res.screens_notified || 0} экранов)`)
-      setTimeout(() => setReloadNotice(null), 4000)
-    } catch (err) {
-      setReloadNotice('Ошибка отправки команды перезагрузки')
-      setTimeout(() => setReloadNotice(null), 4000)
-    } finally {
-      setReloadingScreens(false)
     }
   }
 
@@ -1077,7 +917,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const loadTeacherPhotosList = async (teacherId: number) => {
     setLoadingPhotosId(teacherId)
     try {
-      const photos = await fetchTeacherPhotos(teacherId)
+      const photos = await fetchTeacherPhotos(teacherId, readSignal())
       setTeacherPhotosMap((prev) => ({ ...prev, [teacherId]: photos }))
     } catch (err) {
       console.error('Ошибка загрузки фотографий преподавателя:', err)
@@ -1123,7 +963,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTeacherActionMsg({ text: msg, type: 'error' })
     } finally {
       setLoadingPhotosId(null)
-      setTimeout(() => setTeacherActionMsg(null), 5000)
+      clearNotice(() => setTeacherActionMsg(null), 5000)
     }
   }
 
@@ -1164,7 +1004,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTeacherActionMsg({ text: msg, type: 'error' })
     } finally {
       setLoadingPhotosId(null)
-      setTimeout(() => setTeacherActionMsg(null), 5000)
+      clearNotice(() => setTeacherActionMsg(null), 5000)
     }
   }
 
@@ -1199,7 +1039,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTeacherActionMsg({ text: 'Ошибка смены основного фото', type: 'error' })
     } finally {
       setActionPhotoId(null)
-      setTimeout(() => setTeacherActionMsg(null), 3000)
+      clearNotice(() => setTeacherActionMsg(null), 3000)
     }
   }
 
@@ -1211,7 +1051,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setActionPhotoId(photoId)
     try {
       await deleteTeacherPhoto(photoId)
-      const updatedPhotos = await fetchTeacherPhotos(teacherId)
+      const updatedPhotos = await fetchTeacherPhotos(teacherId, readSignal())
       setTeacherPhotosMap((prev) => ({ ...prev, [teacherId]: updatedPhotos }))
       const primaryPhoto = updatedPhotos.find((p) => p.is_primary)
       setTeachers((prev) =>
@@ -1231,7 +1071,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTeacherActionMsg({ text: 'Ошибка удаления фотографии', type: 'error' })
     } finally {
       setActionPhotoId(null)
-      setTimeout(() => setTeacherActionMsg(null), 3000)
+      clearNotice(() => setTeacherActionMsg(null), 3000)
     }
   }
 
@@ -1283,7 +1123,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setImportReport(res)
       loadScheduleVariants()
       if (!isDryRun && res?.success) {
-        window.dispatchEvent(new CustomEvent('schedule_updated'))
+        notifyScheduleUpdated()
       }
     } catch (err: any) {
       setImportReport({
@@ -1301,6 +1141,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSavingFacultyId(id)
     try {
       await updateFacultyColor(id, hex)
+      localStorage.setItem('argus_faculty_colors_updated', String(Date.now()))
       loadFacultiesList()
     } catch (err) {
       console.error('Ошибка сохранения цвета:', err)
@@ -1327,7 +1168,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       })
     } finally {
       setSavingSecurity(false)
-      setTimeout(() => setSecurityNotice(null), 4000)
+      clearNotice(() => setSecurityNotice(null), 4000)
     }
   }
 
@@ -1513,7 +1354,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await axios.post('/api/v1/admin/database/save', dbConfig)
       if (res.data?.success) {
         setDbNotice({ text: 'Конфигурация БД сохранена. Пул перезапущен.', type: 'success' })
-        loadMonitoringAndStats()
       } else {
         setDbNotice({ text: res.data?.detail || 'Ошибка при сохранении конфигурации БД', type: 'error' })
       }
@@ -1548,411 +1388,271 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [logs, logFilter])
 
   return (
-    <div
-      className={
-        isModal
-          ? 'fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-sm'
-          : 'min-h-screen bg-slate-100 flex flex-col text-slate-800'
-      }
-    >
-      <div
-        className={
-          isModal
-            ? 'bg-slate-50 border border-slate-200 rounded-2xl shadow-2xl flex flex-col w-full max-w-7xl h-[92vh] overflow-hidden'
-            : 'flex-1 flex flex-col w-full max-w-7xl mx-auto my-4 bg-slate-50 border border-slate-200 rounded-2xl shadow-sm overflow-hidden'
+    <div className="space-y-4">
+      {selectedTab === 'screen' && (
+        <p className="admin-card text-xs">Подключённых экранов: {activeScreensCount ?? '—'}</p>
+      )}
+
+      {/* Уведомление о сохранении параметров */}
+      {configNotice && (
+        <div
+          className={`px-6 py-2.5 flex items-center gap-2 text-xs font-medium border-b ${
+            configNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          {configNotice.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          )}
+          <span>{configNotice.text}</span>
+        </div>
+      )}
+
+      <Suspense
+        fallback={
+          <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
+            <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+            <span>Загрузка модуля панели управления...</span>
+          </div>
         }
       >
-        {/* ================= ВЕРХНЯЯ ПАНЕЛЬ (HEADER) ================= */}
-        <header className="px-3 py-3 sm:px-6 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0 flex items-center gap-3">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl bg-blue-600 flex items-center justify-center text-white font-black shadow-md shadow-blue-500/20">
-              A
-            </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">АРГУС — Панель управления</h1>
-              <p className="hidden sm:block text-xs text-slate-500 font-medium">Централизованная настройка системы, табло и видеоаналитики</p>
-            </div>
-          </div>
-
-          <div className="min-w-0 flex flex-wrap items-center gap-2 sm:gap-3">
-            {/* Индикатор состояния киоска */}
-            <div
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
-                activeScreensCount > 0
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-slate-100 border-slate-200 text-slate-600'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  activeScreensCount > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
-                }`}
-              />
-              <span>
-                {activeScreensCount > 0
-                  ? `Киоск: В сети (${activeScreensCount} ${activeScreensCount === 1 ? 'экран' : 'экранов'})`
-                  : 'Киоск: Нет подключений'}
-              </span>
-            </div>
-
-            {/* Кнопка быстрой перезагрузки табло */}
-            <button
-              onClick={handleReloadScreens}
-              disabled={reloadingScreens}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition shadow-sm active:scale-95 disabled:opacity-50"
-              title="Отправить команду перезагрузки на все открытые экраны табло"
-            >
-              {reloadingScreens ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-              ) : (
-                <RotateCcw className="w-3.5 h-3.5 text-blue-600" />
-              )}
-              <span>Перезагрузить табло</span>
-            </button>
-
-            {/* Возврат / Закрытие */}
-            {onClose ? (
-              <button
-                onClick={onClose}
-                className="w-9 h-9 rounded-lg border border-slate-200 flex items-center justify-center hover:bg-slate-100 text-slate-500 hover:text-slate-800 transition"
-                title="Закрыть панель"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            ) : (
-              <a
-                href="/"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition shadow-sm"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>К расписанию</span>
-              </a>
-            )}
-          </div>
-        </header>
-
-        {/* Уведомление о перезагрузке */}
-        {reloadNotice && (
-          <div className="bg-blue-50 border-b border-blue-200 px-6 py-2 flex items-center gap-2 text-xs text-blue-700 font-medium">
-            <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>{reloadNotice}</span>
-          </div>
+        {selectedTab === 'screen' && (
+          <AdminScreenTab
+            config={config}
+            setConfig={setConfig}
+            scheduleVariants={scheduleVariants}
+            savingConfig={savingConfig}
+            handleSaveConfig={handleSaveConfig}
+          />
         )}
 
-        {/* Уведомление о сохранении параметров */}
-        {configNotice && (
-          <div
-            className={`px-6 py-2.5 flex items-center gap-2 text-xs font-medium border-b ${
-              configNotice.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            }`}
-          >
-            {configNotice.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            )}
-            <span>{configNotice.text}</span>
-          </div>
+        {selectedTab === 'camera' && (
+          <AdminCameraTab
+            config={config}
+            setConfig={setConfig}
+            savingConfig={savingConfig}
+            handleSaveConfig={handleSaveConfig}
+            streamKey={streamKey}
+            setStreamKey={setStreamKey}
+            hasStreamError={hasStreamError}
+            setHasStreamError={setHasStreamError}
+            teachers={teachers}
+            filteredTeachers={filteredTeachers}
+            loadingTeachers={loadingTeachers}
+            loadTeachersList={loadTeachersList}
+            teacherSearch={teacherSearch}
+            setTeacherSearch={setTeacherSearch}
+            teacherActionMsg={teacherActionMsg}
+            expandedTeacherId={expandedTeacherId}
+            toggleTeacherAccordion={toggleTeacherAccordion}
+            teacherPhotosMap={teacherPhotosMap}
+            loadingPhotosId={loadingPhotosId}
+            actionPhotoId={actionPhotoId}
+            galleryFileInputRef={galleryFileInputRef}
+            galleryUploadTeacherId={galleryUploadTeacherId}
+            setGalleryUploadTeacherId={setGalleryUploadTeacherId}
+            handleUploadGalleryPhoto={handleUploadGalleryPhoto}
+            handleCaptureGallerySnapshot={handleCaptureGallerySnapshot}
+            handleSetPrimaryPhoto={handleSetPrimaryPhoto}
+            handleDeletePhoto={handleDeletePhoto}
+            lightboxPhoto={lightboxPhoto}
+            setLightboxPhoto={setLightboxPhoto}
+            snapshotModalTeacher={snapshotModalTeacher}
+            setSnapshotModalTeacher={setSnapshotModalTeacher}
+            snapshotPreview={snapshotPreview}
+            setSnapshotPreview={setSnapshotPreview}
+            takingSnapshot={takingSnapshot}
+            handleCaptureSnapshotModal={handleCaptureSnapshotModal}
+            handleSaveSnapshotForTeacher={handleSaveSnapshotForTeacher}
+          />
         )}
 
-        {/* ================= ЛЕВАЯ БОКОВАЯ ПАНЕЛЬ И РАБОЧАЯ ОБЛАСТЬ ================= */}
-        <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden">
-          {sidebarGroups.length > 0 && (
-            <label className="flex flex-col gap-1 px-3 py-2 shrink-0 border-b border-slate-200 bg-white md:hidden">
-              <span className="text-xs font-semibold text-slate-600">Раздел админки</span>
-              <select
-                value={selectedTab ?? ''}
-                onChange={(event) => setActiveTab(event.target.value as AdminTabKey)}
-                className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm text-slate-900"
-              >
-                {sidebarGroups.map((group) => (
-                  <optgroup key={group.title} label={group.title}>
-                    {group.items.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-          )}
-          <aside className="hidden md:flex md:flex-col md:w-56 lg:w-64 shrink-0 bg-white border-r border-slate-200 overflow-y-auto p-3 gap-4">
-            {sidebarGroups.map((group) => (
-              <div key={group.title} className="shrink-0 md:shrink space-y-1">
-                <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  {group.title}
-                </div>
-                <div className="flex md:flex-col gap-1">
-                  {group.items.map((item) => {
-                    const IconComp = item.icon
-                    const isActive = selectedTab === item.key
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => setActiveTab(item.key)}
-                        aria-current={isActive ? 'page' : undefined}
-                        className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition w-full text-left ${
-                          isActive
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-sm'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
-                        }`}
-                      >
-                        <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
-                        <span>{item.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-          </aside>
+        {selectedTab === 'schedule' && (
+          <AdminScheduleTab
+            selectedImportVariantId={selectedImportVariantId}
+            setSelectedImportVariantId={setSelectedImportVariantId}
+            scheduleVariants={scheduleVariants}
+            selectedFile={selectedFile}
+            setSelectedFile={setSelectedFile}
+            isDryRun={isDryRun}
+            setIsDryRun={setIsDryRun}
+            importingExcel={importingExcel}
+            handleExcelImport={handleExcelImport}
+            importReport={importReport}
+            rollingBackBatchId={rollingBackBatchId}
+            handleRollbackBatch={handleRollbackBatch}
+            scheduleNotice={scheduleNotice}
+            importBatches={importBatches}
+            variantCalendar={variantCalendar}
+            variantDrafts={variantDrafts}
+            setVariantDrafts={setVariantDrafts}
+            savingVariantId={savingVariantId}
+            handleSaveVariantDates={handleSaveVariantDates}
+            faculties={faculties}
+            setFaculties={setFaculties}
+            savingFacultyId={savingFacultyId}
+            handleSaveFacultyColor={handleSaveFacultyColor}
+          />
+        )}
 
-          {/* ================= СОДЕРЖИМОЕ ВКЛАДОК ================= */}
-          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto p-3 sm:p-5 lg:p-6 bg-slate-100 admin-workspace">
-            <Suspense
-              fallback={
-                <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
-                  <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-                  <span>Загрузка модуля панели управления...</span>
-                </div>
-              }
-            >
-            {selectedTab === 'screen' && (
-              <AdminScreenTab
-                config={config}
-                setConfig={setConfig}
-                scheduleVariants={scheduleVariants}
-                savingConfig={savingConfig}
-                handleSaveConfig={handleSaveConfig}
-              />
-            )}
+        {selectedTab === 'tables' && (
+          <AdminTablesTab
+            dbTables={dbTables}
+            selectedTableName={selectedTableName}
+            onChangeTable={changeDbTable}
+            setTablePage={setTablePage}
+            setTableSearch={setTableSearch}
+            onResetSort={() => {
+              setTableSortBy(undefined)
+              setTableSortOrder('asc')
+              setTablePage(1)
+            }}
+            loadCurrentTableData={() => {
+              void loadDbTablesList()
+              return loadCurrentTableData()
+            }}
+            loadingTable={loadingTable}
+            tableSearch={tableSearch}
+            appliedSearch={appliedTableSearch}
+            onApplySearch={applyTableSearch}
+            tableError={tableError}
+            tableData={tableData?.table_name === selectedTableName ? tableData : null}
+            selectedRowIds={selectedRowIds}
+            setIsBatchDeleting={setIsBatchDeleting}
+            setDeletingId={setDeletingId}
+            setDeleteError={setDeleteError}
+            setDeleteConfirmed={setDeleteConfirmed}
+            setDeleteModalOpen={setDeleteModalOpen}
+            handleOpenCreateModal={handleOpenCreateModal}
+            handleSelectAllRows={handleSelectAllRows}
+            handleSortColumn={handleSortColumn}
+            tableSortBy={tableSortBy}
+            tableSortOrder={tableSortOrder}
+            handleToggleRowSelection={handleToggleRowSelection}
+            handleOpenEditModal={handleOpenEditModal}
+            tableLimit={tableLimit}
+            setTableLimit={setTableLimit}
+            tablePage={tablePage}
+            editModalOpen={editModalOpen}
+            setEditModalOpen={setEditModalOpen}
+            editingRecord={editingRecord}
+            recordError={recordError}
+            handleSaveRecord={handleSaveRecord}
+            editFormData={editFormData}
+            setEditFormData={setEditFormData}
+            savingRecord={savingRecord}
+            deleteModalOpen={deleteModalOpen}
+            isBatchDeleting={isBatchDeleting}
+            deletingId={deletingId}
+            deleteConfirmed={deleteConfirmed}
+            deleteError={deleteError}
+            deleteLoading={deleteLoading}
+            handleConfirmDelete={handleConfirmDelete}
+          />
+        )}
 
-            {selectedTab === 'camera' && (
-              <AdminCameraTab
-                config={config}
-                setConfig={setConfig}
-                savingConfig={savingConfig}
-                handleSaveConfig={handleSaveConfig}
-                streamKey={streamKey}
-                setStreamKey={setStreamKey}
-                hasStreamError={hasStreamError}
-                setHasStreamError={setHasStreamError}
-                teachers={teachers}
-                filteredTeachers={filteredTeachers}
-                loadingTeachers={loadingTeachers}
-                loadTeachersList={loadTeachersList}
-                teacherSearch={teacherSearch}
-                setTeacherSearch={setTeacherSearch}
-                teacherActionMsg={teacherActionMsg}
-                expandedTeacherId={expandedTeacherId}
-                toggleTeacherAccordion={toggleTeacherAccordion}
-                teacherPhotosMap={teacherPhotosMap}
-                loadingPhotosId={loadingPhotosId}
-                actionPhotoId={actionPhotoId}
-                galleryFileInputRef={galleryFileInputRef}
-                galleryUploadTeacherId={galleryUploadTeacherId}
-                setGalleryUploadTeacherId={setGalleryUploadTeacherId}
-                handleUploadGalleryPhoto={handleUploadGalleryPhoto}
-                handleCaptureGallerySnapshot={handleCaptureGallerySnapshot}
-                handleSetPrimaryPhoto={handleSetPrimaryPhoto}
-                handleDeletePhoto={handleDeletePhoto}
-                lightboxPhoto={lightboxPhoto}
-                setLightboxPhoto={setLightboxPhoto}
-                snapshotModalTeacher={snapshotModalTeacher}
-                setSnapshotModalTeacher={setSnapshotModalTeacher}
-                snapshotPreview={snapshotPreview}
-                setSnapshotPreview={setSnapshotPreview}
-                takingSnapshot={takingSnapshot}
-                handleCaptureSnapshotModal={handleCaptureSnapshotModal}
-                handleSaveSnapshotForTeacher={handleSaveSnapshotForTeacher}
-              />
-            )}
+        {selectedTab === 'sync' && (
+          <AdminSyncTab
+            sourceConfig={sourceConfig}
+            setSourceConfig={setSourceConfig}
+            sourceTestStatus={sourceTestStatus}
+            handleTestSourceConnection={handleTestSourceConnection}
+            handleSaveSourceConfig={handleSaveSourceConfig}
+            savingSourceConfig={savingSourceConfig}
+            syncEntity={syncEntity}
+            setSyncEntity={setSyncEntity}
+            setSyncPreviewData={setSyncPreviewData}
+            selectedSyncIds={selectedSyncIds}
+            setSelectedSyncIds={setSelectedSyncIds}
+            syncConflictStrategy={syncConflictStrategy}
+            setSyncConflictStrategy={setSyncConflictStrategy}
+            syncShVarId={syncShVarId}
+            setSyncShVarId={setSyncShVarId}
+            handleRunSyncPreview={handleRunSyncPreview}
+            previewLoading={previewLoading}
+            syncPreviewData={syncPreviewData}
+            syncResultReport={syncResultReport}
+            handleExecuteSync={handleExecuteSync}
+            executingSync={executingSync}
+          />
+        )}
 
-            {selectedTab === 'schedule' && (
-              <AdminScheduleTab
-                selectedImportVariantId={selectedImportVariantId}
-                setSelectedImportVariantId={setSelectedImportVariantId}
-                scheduleVariants={scheduleVariants}
-                selectedFile={selectedFile}
-                setSelectedFile={setSelectedFile}
-                isDryRun={isDryRun}
-                setIsDryRun={setIsDryRun}
-                importingExcel={importingExcel}
-                handleExcelImport={handleExcelImport}
-                importReport={importReport}
-                rollingBackBatchId={rollingBackBatchId}
-                handleRollbackBatch={handleRollbackBatch}
-                scheduleNotice={scheduleNotice}
-                importBatches={importBatches}
-                variantCalendar={variantCalendar}
-                variantDrafts={variantDrafts}
-                setVariantDrafts={setVariantDrafts}
-                savingVariantId={savingVariantId}
-                handleSaveVariantDates={handleSaveVariantDates}
-                faculties={faculties}
-                setFaculties={setFaculties}
-                savingFacultyId={savingFacultyId}
-                handleSaveFacultyColor={handleSaveFacultyColor}
-              />
-            )}
+        {selectedTab === 'logs' && (
+          <AdminLogsTab
+            monitoringData={monitoringData}
+            activeScreensCount={activeScreensCount ?? 0}
+            config={config}
+            kioskStats={kioskStats}
+            isLogWsConnected={isLogWsConnected}
+            logFilter={logFilter}
+            setLogFilter={setLogFilter}
+            autoscrollLogs={autoscrollLogs}
+            setAutoscrollLogs={setAutoscrollLogs}
+            setLogs={setLogs}
+            logTerminalRef={logTerminalRef}
+            filteredLogs={filteredLogs}
+          />
+        )}
 
-            {selectedTab === 'tables' && (
-              <AdminTablesTab
-                dbTables={dbTables}
-                selectedTableName={selectedTableName}
-                onChangeTable={changeDbTable}
-                setTablePage={setTablePage}
-                setTableSearch={setTableSearch}
-                onResetSort={() => {
-                  setTableSortBy(undefined)
-                  setTableSortOrder('asc')
-                  setTablePage(1)
-                }}
-                loadCurrentTableData={() => {
-                  void loadDbTablesList()
-                  return loadCurrentTableData()
-                }}
-                loadingTable={loadingTable}
-                tableSearch={tableSearch}
-                appliedSearch={appliedTableSearch}
-                onApplySearch={applyTableSearch}
-                tableError={tableError}
-                tableData={tableData?.table_name === selectedTableName ? tableData : null}
-                selectedRowIds={selectedRowIds}
-                setIsBatchDeleting={setIsBatchDeleting}
-                setDeletingId={setDeletingId}
-                setDeleteError={setDeleteError}
-                setDeleteConfirmed={setDeleteConfirmed}
-                setDeleteModalOpen={setDeleteModalOpen}
-                handleOpenCreateModal={handleOpenCreateModal}
-                handleSelectAllRows={handleSelectAllRows}
-                handleSortColumn={handleSortColumn}
-                tableSortBy={tableSortBy}
-                tableSortOrder={tableSortOrder}
-                handleToggleRowSelection={handleToggleRowSelection}
-                handleOpenEditModal={handleOpenEditModal}
-                tableLimit={tableLimit}
-                setTableLimit={setTableLimit}
-                tablePage={tablePage}
-                editModalOpen={editModalOpen}
-                setEditModalOpen={setEditModalOpen}
-                editingRecord={editingRecord}
-                recordError={recordError}
-                handleSaveRecord={handleSaveRecord}
-                editFormData={editFormData}
-                setEditFormData={setEditFormData}
-                savingRecord={savingRecord}
-                deleteModalOpen={deleteModalOpen}
-                isBatchDeleting={isBatchDeleting}
-                deletingId={deletingId}
-                deleteConfirmed={deleteConfirmed}
-                deleteError={deleteError}
-                deleteLoading={deleteLoading}
-                handleConfirmDelete={handleConfirmDelete}
-              />
-            )}
+        {selectedTab === 'audit' && (
+          <AdminAuditTab
+            auditLogs={auditLogs}
+            auditTotal={auditTotal}
+            auditPage={auditPage}
+            auditTotalPages={auditTotalPages}
+            auditLoading={auditLoading}
+            auditDateFrom={auditDateFrom}
+            setAuditDateFrom={setAuditDateFrom}
+            auditDateTo={auditDateTo}
+            setAuditDateTo={setAuditDateTo}
+            auditUsername={auditUsername}
+            setAuditUsername={setAuditUsername}
+            auditActionType={auditActionType}
+            setAuditActionType={setAuditActionType}
+            auditLevel={auditLevel}
+            setAuditLevel={setAuditLevel}
+            auditActionTypes={auditActionTypes}
+            loadAuditLogs={loadAuditLogs}
+          />
+        )}
 
-            {selectedTab === 'sync' && (
-              <AdminSyncTab
-                sourceConfig={sourceConfig}
-                setSourceConfig={setSourceConfig}
-                sourceTestStatus={sourceTestStatus}
-                handleTestSourceConnection={handleTestSourceConnection}
-                handleSaveSourceConfig={handleSaveSourceConfig}
-                savingSourceConfig={savingSourceConfig}
-                syncEntity={syncEntity}
-                setSyncEntity={setSyncEntity}
-                setSyncPreviewData={setSyncPreviewData}
-                selectedSyncIds={selectedSyncIds}
-                setSelectedSyncIds={setSelectedSyncIds}
-                syncConflictStrategy={syncConflictStrategy}
-                setSyncConflictStrategy={setSyncConflictStrategy}
-                syncShVarId={syncShVarId}
-                setSyncShVarId={setSyncShVarId}
-                handleRunSyncPreview={handleRunSyncPreview}
-                previewLoading={previewLoading}
-                syncPreviewData={syncPreviewData}
-                syncResultReport={syncResultReport}
-                handleExecuteSync={handleExecuteSync}
-                executingSync={executingSync}
-              />
-            )}
+        {selectedTab === 'monitoring' && <AdminMonitoringTab />}
 
-            {selectedTab === 'logs' && (
-              <AdminLogsTab
-                monitoringData={monitoringData}
-                activeScreensCount={activeScreensCount}
-                config={config}
-                kioskStats={kioskStats}
-                isLogWsConnected={isLogWsConnected}
-                logFilter={logFilter}
-                setLogFilter={setLogFilter}
-                autoscrollLogs={autoscrollLogs}
-                setAutoscrollLogs={setAutoscrollLogs}
-                setLogs={setLogs}
-                logTerminalRef={logTerminalRef}
-                filteredLogs={filteredLogs}
-              />
-            )}
+        {selectedTab === 'gameRestrictions' && <AdminGameRestrictionsTab />}
 
-            {selectedTab === 'audit' && allowedTabKeys.includes('audit') && (
-              <AdminAuditTab
-                auditLogs={auditLogs}
-                auditTotal={auditTotal}
-                auditPage={auditPage}
-                auditTotalPages={auditTotalPages}
-                auditLoading={auditLoading}
-                auditDateFrom={auditDateFrom}
-                setAuditDateFrom={setAuditDateFrom}
-                auditDateTo={auditDateTo}
-                setAuditDateTo={setAuditDateTo}
-                auditUsername={auditUsername}
-                setAuditUsername={setAuditUsername}
-                auditActionType={auditActionType}
-                setAuditActionType={setAuditActionType}
-                auditLevel={auditLevel}
-                setAuditLevel={setAuditLevel}
-                auditActionTypes={auditActionTypes}
-                loadAuditLogs={loadAuditLogs}
-              />
-            )}
-
-            {selectedTab === 'monitoring' && allowedTabKeys.includes('monitoring') && <AdminMonitoringTab />}
-
-            {selectedTab === 'gameRestrictions' && canManageGameRestrictions && <AdminGameRestrictionsTab />}
-
-            {selectedTab === 'security' && allowedTabKeys.includes('security') && (
-              <AdminSecurityTab
-                currentUserRole={effectiveRole}
-                securityNotice={securityNotice}
-                securityConfig={securityConfig}
-                setSecurityConfig={setSecurityConfig}
-                savingSecurity={savingSecurity}
-                handleSaveSecurity={handleSaveSecurity}
-                handleAddAdmin={handleAddAdmin}
-                adminsList={adminsList}
-                loadingUsers={loadingUsers}
-                refreshUsers={loadAdminUsers}
-                pendingPermissions={pendingPermissions}
-                savingUsers={savingUsers}
-                handleChangeUserRole={handleChangeUserRole}
-                handleToggleUserActive={handleToggleUserActive}
-                handleToggleAdminPermission={handleToggleAdminPermission}
-                handleToggleTavernAccess={handleToggleTavernAccess}
-                handleDeleteAdmin={handleDeleteAdmin}
-                dbNotice={dbNotice}
-                dbConfig={dbConfig}
-                setDbConfig={setDbConfig}
-                testingDb={testingDb}
-                handleTestDb={handleTestDb}
-                savingDb={savingDb}
-                handleSaveDb={handleSaveDb}
-              />
-            )}
-            </Suspense>
-          </main>
-        </div>
-      </div>
+        {(selectedTab === 'security' || selectedTab === 'settings') && (
+          <AdminSecurityTab
+            section={selectedTab === 'settings' ? 'settings' : 'users'}
+            currentUserRole={effectiveRole}
+            securityNotice={securityNotice}
+            securityConfig={securityConfig}
+            setSecurityConfig={setSecurityConfig}
+            savingSecurity={savingSecurity}
+            handleSaveSecurity={handleSaveSecurity}
+            handleAddAdmin={handleAddAdmin}
+            adminsList={adminsList}
+            loadingUsers={loadingUsers}
+            refreshUsers={loadAdminUsers}
+            pendingPermissions={pendingPermissions}
+            savingUsers={savingUsers}
+            handleChangeUserRole={handleChangeUserRole}
+            handleToggleUserActive={handleToggleUserActive}
+            handleToggleAdminPermission={handleToggleAdminPermission}
+            handleToggleTavernAccess={handleToggleTavernAccess}
+            handleDeleteAdmin={handleDeleteAdmin}
+            dbNotice={dbNotice}
+            dbConfig={dbConfig}
+            setDbConfig={setDbConfig}
+            testingDb={testingDb}
+            handleTestDb={handleTestDb}
+            savingDb={savingDb}
+            handleSaveDb={handleSaveDb}
+          />
+        )}
+      </Suspense>
     </div>
   )
 }
