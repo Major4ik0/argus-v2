@@ -1,3 +1,4 @@
+import { argusDateKey, argusNow, formatArgusTime } from '../utils/argusTime'
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import {
   Clock,
@@ -41,9 +42,19 @@ import {
   findLesson,
 } from '../utils/kioskHelpers'
 
-export const KioskDisplay: React.FC = () => {
+function KioskClock() {
+  const [now, setNow] = useState(argusNow)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(argusNow()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <span>{formatArgusTime(now, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+}
+
+export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
   // Время и дата
-  const [currentTime, setCurrentTime] = useState<Date>(new Date())
+  const [dateKey, setDateKey] = useState(argusDateKey)
+  const currentTime = useMemo(() => new Date(dateKey + "T00:00:00Z"), [dateKey])
 
   // Режим экрана: 'carousel' (общая сводка) или 'teacher' (личный диалог DialogNeiroSet)
   const [mode, setMode] = useState<'carousel' | 'teacher'>('carousel')
@@ -210,11 +221,11 @@ export const KioskDisplay: React.FC = () => {
 
   // 1. Часы реального времени
   useEffect(() => {
-    const clockTimer = setInterval(() => {
-      setCurrentTime(new Date())
-    }, 1000)
+    const updateDate = () => setDateKey(argusDateKey())
+    updateDate()
+    const clockTimer = setInterval(updateDate, 1000)
     return () => clearInterval(clockTimer)
-  }, [])
+  }, [timeZone])
 
   // 2. Загрузка настроек темы и расписания кафедры
   const loadKioskData = async () => {
@@ -305,7 +316,7 @@ export const KioskDisplay: React.FC = () => {
   }, [fontScaleSchedule, fontScale])
 
   // Определяем сегодняшний день недели (1..7, где 7 - Воскресенье)
-  const todayJs = currentTime.getDay() // 0 - Вс, 1 - Пн ... 6 - Сб
+  const todayJs = currentTime.getUTCDay() // 0 - Вс, 1 - Пн ... 6 - Сб
   const currentDayId = todayJs === 0 ? 7 : todayJs
 
   // 3. Вычисление ровно 7 отображаемых колонок дней недели:
@@ -313,28 +324,28 @@ export const KioskDisplay: React.FC = () => {
   // При 'today' — 7 дней начиная со сегодняшнего дня со сдвигом и датами месяца.
   const orderedDays = useMemo(() => {
     const now = currentTime
-    const currentDay = now.getDay() === 0 ? 7 : now.getDay() // 1=Пн ... 7=Вс
+    const currentDay = now.getUTCDay() === 0 ? 7 : now.getUTCDay() // 1=Пн ... 7=Вс
 
     if (startDayMode === 'monday') {
       const monday = new Date(now)
-      monday.setDate(now.getDate() - (currentDay - 1))
+      monday.setUTCDate(now.getUTCDate() - (currentDay - 1))
 
       return Array.from({ length: 7 }, (_, i) => {
         const d = new Date(monday)
-        d.setDate(monday.getDate() + i)
-        const id = d.getDay() === 0 ? 7 : d.getDay()
+        d.setUTCDate(monday.getUTCDate() + i)
+        const id = d.getUTCDay() === 0 ? 7 : d.getUTCDay()
         const base = BASE_DAYS.find((b) => b.id === id) || BASE_DAYS[i]
         const isToday =
-          d.getDate() === now.getDate() &&
-          d.getMonth() === now.getMonth() &&
-          d.getFullYear() === now.getFullYear()
+          d.getUTCDate() === now.getUTCDate() &&
+          d.getUTCMonth() === now.getUTCMonth() &&
+          d.getUTCFullYear() === now.getUTCFullYear()
 
         return {
           id,
           name: base.name,
           short: base.short,
-          dateNumber: d.getDate(),
-          dateStr: `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`,
+          dateNumber: d.getUTCDate(),
+          dateStr: `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}`,
           isWeekend: id === 7,
           isToday,
         }
@@ -344,8 +355,8 @@ export const KioskDisplay: React.FC = () => {
     // Режим 'today': 7 дней начиная со сегодняшнего дня
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(now)
-      d.setDate(now.getDate() + i)
-      const id = d.getDay() === 0 ? 7 : d.getDay()
+      d.setUTCDate(now.getUTCDate() + i)
+      const id = d.getUTCDay() === 0 ? 7 : d.getUTCDay()
       const base = BASE_DAYS.find((b) => b.id === id) || BASE_DAYS[0]
       const isToday = i === 0
 
@@ -353,8 +364,8 @@ export const KioskDisplay: React.FC = () => {
         id,
         name: base.name,
         short: base.short,
-        dateNumber: d.getDate(),
-        dateStr: `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`,
+        dateNumber: d.getUTCDate(),
+        dateStr: `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}`,
         isWeekend: id === 7,
         isToday,
       }
@@ -708,17 +719,12 @@ export const KioskDisplay: React.FC = () => {
 
   // Форматирование даты
   const dateFormatted = currentTime.toLocaleDateString('ru-RU', {
+    timeZone: 'UTC',
     weekday: 'long',
     day: 'numeric',
     month: 'long',
     year: 'numeric',
   })
-  const timeFormatted = currentTime.toLocaleTimeString('ru-RU', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-
   // Легенда факультетов
   const faculties =
     carouselData?.faculties && carouselData.faculties.length > 0
@@ -852,7 +858,7 @@ export const KioskDisplay: React.FC = () => {
           <div className={`text-right pl-2 border-l ${isDark ? 'border-slate-800' : 'border-slate-300'}`}>
             <div className="text-base 2xl:text-xl font-black font-mono tracking-tight flex items-center gap-1.5 justify-end">
               <Clock className="w-3.5 h-3.5 2xl:w-4 2xl:h-4 text-sky-500" />
-              <span>{timeFormatted}</span>
+              <KioskClock />
             </div>
             <div
               className={`text-[10px] 2xl:text-[11px] capitalize font-medium hidden sm:block ${
@@ -1713,7 +1719,7 @@ export const KioskDisplay: React.FC = () => {
                   : 'bg-slate-100 text-slate-900 border-slate-300'
               }`}
             >
-              {carouselData?.date_str || currentTime.toLocaleDateString('ru-RU')}
+              {carouselData?.date_str || currentTime.toLocaleDateString('ru-RU', { timeZone: 'UTC' })}
             </span>
           </div>
 

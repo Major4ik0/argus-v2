@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import sys
 import json
 import logging
@@ -12,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import asyncpg
 from starlette.responses import RedirectResponse
 
+from .core.time_format import time_snapshot
 from .core.config import settings
 from .core import database as db_module
 from .core.database import init_db_pool, close_db_pool, get_db_connection
@@ -164,6 +166,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
+    version=(Path(__file__).resolve().parents[2] / "VERSION").read_text().strip(),
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -242,6 +245,11 @@ app.add_middleware(
 )
 
 # Подключение роутера API v1
+@app.get(settings.API_V1_STR + "/time")
+async def server_time():
+    return JSONResponse(time_snapshot(), headers={"Cache-Control": "no-store"})
+
+
 app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(game_hub_router)
 app.include_router(tavern_router)

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
+import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo, useSyncExternalStore } from 'react'
 
 export interface WebSocketMessage {
   event?: string
@@ -23,9 +23,28 @@ interface WebSocketContextType {
 
 const WebSocketContext = createContext<WebSocketContextType | null>(null)
 
+interface KioskEvents {
+  latest: Map<string, WebSocketMessage>
+  listeners: Set<() => void>
+}
+
+const KioskEventsContext = createContext<KioskEvents | null>(null)
+
+export function useKioskEvent(topic: string) {
+  const events = useContext(KioskEventsContext)
+  if (!events) throw new Error('useKioskEvent must be used within a WebSocketProvider')
+  const subscribe = useCallback((listener: () => void) => {
+    events.listeners.add(listener)
+    return () => { events.listeners.delete(listener) }
+  }, [events])
+  return useSyncExternalStore(subscribe, () => events.latest.get(topic) ?? null)
+}
+
 export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isConnected, setIsConnected] = useState<boolean>(false)
   const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null)
+
+  const events = useMemo<KioskEvents>(() => ({ latest: new Map(), listeners: new Set() }), [])
 
   const socketRef = useRef<WebSocket | null>(null)
   const reconnectTimeoutRef = useRef<any>(null)
@@ -98,6 +117,14 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
           try {
             const data = JSON.parse(event.data)
+            if (!data || typeof data !== 'object') return
+            // Retain only the topics used by selective subscribers.
+            for (const topic of ['FACE_RECOGNITION', 'SETTINGS_UPDATED', 'SCHEDULE_UPDATED', 'TEACHER_NOTIFICATION']) {
+              if (data.event === topic || data.type === topic) {
+                events.latest.set(topic, data)
+                events.listeners.forEach(listener => listener())
+              }
+            }
             setLastMessage(data)
           } catch {}
         }
@@ -162,11 +189,11 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         socketRef.current = null
       }
     }
-  }, [])
+  }, [events])
 
   return (
     <WebSocketContext.Provider value={{ isConnected, lastMessage, sendMessage }}>
-      {children}
+      <KioskEventsContext.Provider value={events}>{children}</KioskEventsContext.Provider>
     </WebSocketContext.Provider>
   )
 }

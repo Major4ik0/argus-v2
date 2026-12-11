@@ -1,3 +1,4 @@
+from ...core.time_format import iso_timestamp
 # -*- coding: utf-8 -*-
 import json
 from typing import Any, Dict, List
@@ -30,8 +31,8 @@ async def list_import_batches(conn: asyncpg.Connection, limit: int = 20) -> List
             "imported_count": r["imported_count"],
             "updated_count": r["updated_count"],
             "status": r["status"],
-            "created_at": r["created_at"].strftime("%Y-%m-%d %H:%M:%S") if r["created_at"] else "",
-            "rolled_back_at": r["rolled_back_at"].strftime("%Y-%m-%d %H:%M:%S") if r["rolled_back_at"] else None,
+            "created_at": iso_timestamp(r["created_at"]),
+            "rolled_back_at": iso_timestamp(r["rolled_back_at"]) or None,
             "rolled_back_by": r["rolled_back_by"],
         }
         for r in rows

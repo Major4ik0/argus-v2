@@ -23,3 +23,6 @@ backend/app/data/argus_sessions.json
 test_venv/
 *.db
 *.sqlite*
+.env
+.env.*
+!.env.example

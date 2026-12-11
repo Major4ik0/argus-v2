@@ -1,3 +1,4 @@
+import { useKioskEvent } from '../../context/WebSocketContext'
 import React from 'react'
 import {
   AlertCircle,
@@ -31,12 +32,6 @@ interface AdminCameraTabProps {
   setStreamKey: React.Dispatch<React.SetStateAction<number>>
   hasStreamError: boolean
   setHasStreamError: React.Dispatch<React.SetStateAction<boolean>>
-  faceRecStatus: {
-    recognized: boolean
-    name: string | null
-    similarity: number
-    teacher_id: number | null
-  }
   teachers: TeacherBiometricStatus[]
   filteredTeachers: TeacherBiometricStatus[]
   loadingTeachers: boolean
@@ -76,7 +71,6 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
   setStreamKey,
   hasStreamError,
   setHasStreamError,
-  faceRecStatus,
   teachers,
   filteredTeachers,
   loadingTeachers,
@@ -106,6 +100,13 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
   handleCaptureSnapshotModal,
   handleSaveSnapshotForTeacher,
 }) => {
+  const faceMessage = useKioskEvent('FACE_RECOGNITION')
+  const faceRecStatus = {
+    recognized: Boolean(faceMessage?.recognized),
+    name: faceMessage?.name ?? null,
+    similarity: Number(faceMessage?.similarity) || 0,
+  }
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -4,11 +4,11 @@ import time
 import shutil
 import socket
 import asyncio
-from datetime import datetime
 from typing import Any, Dict, List
 
 import asyncpg
 
+from ..core.time_format import iso_timestamp, time_snapshot
 from ..core.config import settings
 from .camera import camera_service
 from .pg_event_bus import ensure_worker_status_table
@@ -101,7 +101,7 @@ def get_recent_error_logs(limit: int = 40) -> List[Dict[str, Any]]:
 async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
     """Комплексная диагностика подсистем АРГУС для вкладки «Мониторинг»."""
     # 1. Проверка AD/LDAP (TCP :389)
-    ad_probe_task = asyncio.to_thread(_probe_tcp_sync, settings.ad_server, 389, 1.5)
+    ad_probe_task = asyncio.create_task(asyncio.to_thread(_probe_tcp_sync, settings.ad_server, 389, 1.5))
 
     # 2. Проверка PostgreSQL
     db_t0 = time.perf_counter()
@@ -133,7 +133,7 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
             """
         )
         if audit_row and audit_row["created_at"]:
-            last_spo_sync_at = audit_row["created_at"].strftime("%Y-%m-%d %H:%M:%S")
+            last_spo_sync_at = iso_timestamp(audit_row["created_at"])
             last_spo_sync_type = audit_row["action_type"]
             last_spo_sync_actor = audit_row["actor_username"]
     except Exception:
@@ -150,7 +150,7 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
             """
         )
         if batch_row and batch_row["created_at"]:
-            last_excel_import_at = batch_row["created_at"].strftime("%Y-%m-%d %H:%M:%S")
+            last_excel_import_at = iso_timestamp(batch_row["created_at"])
             last_excel_filename = batch_row["filename"]
             if last_spo_sync_at is None:
                 last_spo_sync_at = last_excel_import_at
@@ -227,11 +227,18 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
     recent_errors = get_recent_error_logs(limit=40)
     errors_only_count = sum(1 for item in recent_errors if str(item.get("level", "")).upper() in ("ERROR", "CRITICAL"))
 
+    clock = time_snapshot()
+    try:
+        clock["postgres_timezone"] = await conn.fetchval("SHOW TimeZone")
+    except Exception:
+        clock["postgres_timezone"] = "unavailable"
+
     overall_ok = db_ok and (disk_info.get("status") != "critical")
 
     return {
         "status": "healthy" if overall_ok else "degraded",
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": clock["utc"],
+        "clock": clock,
         "app_env": settings.env_mode,
         "ad_ldap": ad_status,
         "database": {

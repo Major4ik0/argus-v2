@@ -8,12 +8,13 @@ import asyncio
 import secrets
 import platform
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import cv2
 import asyncpg
 from fastapi import APIRouter, HTTPException, Depends, status, Request, Response
 from pydantic import BaseModel
 
+from ...core.time_format import iso_timestamp, utc_now
 from ...services.ad_auth import authenticate_ad_with_profile, _extract_short_username
 from ...services.admin_service import (
     AdminService,
@@ -30,7 +31,7 @@ from ...services.admin_service import (
     resolve_session_cache,
 )
 from ...core.config import settings, DB_CONFIG_PATH, write_db_config_file, write_security_config_file
-from ...core.database import get_db_connection, restart_db_pool
+from ...core.database import db_connection, get_db_connection, restart_db_pool
 from ...core.sql_utils import MILITARY_RANK_TITLE_EXPR
 from ...services.health_service import build_health_status
 from ...core.security import (
@@ -199,7 +200,6 @@ async def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
-    conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     raw_login = (payload.login or "").strip()
     password = payload.password
@@ -211,85 +211,91 @@ async def login(
             detail="Введите логин и пароль",
         )
 
-    service = AdminService(conn)
-    db_user = await service.get_user_by_username(username)
+    async with db_connection() as conn:
+        db_user = await AdminService(conn).get_user_by_username(username)
 
-    if db_user is not None and not db_user.get("is_active", True):
-        await log_audit_event(
-            conn,
-            request=request,
-            actor_username=username,
-            actor_role=db_user.get("role", "user"),
-            action_type="LOGIN_FAILED",
-            entity_type="auth",
-            entity_id=username,
-            level="warning",
-            details={"reason": "user_disabled"},
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Учетная запись отключена администратором",
-        )
+        if db_user is not None and not db_user.get("is_active", True):
+            await log_audit_event(
+                conn,
+                request=request,
+                actor_username=username,
+                actor_role=db_user.get("role", "user"),
+                action_type="LOGIN_FAILED",
+                entity_type="auth",
+                entity_id=username,
+                level="warning",
+                details={"reason": "user_disabled"},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Учетная запись отключена администратором",
+            )
 
     # Строгая проверка пароля исключительно через ldap3 (OpenLDAP / Windows Active Directory)
     is_authenticated, ldap_display_name = await authenticate_ad_with_profile(raw_login, password)
 
-    if not is_authenticated:
+    async with db_connection() as conn:
+        service = AdminService(conn)
+        if not is_authenticated:
+            await log_audit_event(
+                conn,
+                request=request,
+                actor_username=username,
+                actor_role=db_user["role"] if db_user else "unknown",
+                action_type="LOGIN_FAILED",
+                entity_type="auth",
+                entity_id=username,
+                level="error",
+                details={"reason": "ldap_invalid_credentials", "ad_server": settings.ad_server, "ad_domain": settings.ad_domain},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Неверный доменный логин или пароль",
+            )
+
+        # Определение/создание профиля в public.argus_users + фиксация времени входа
+        try:
+            db_user, prev_seen_at = await service.record_login_and_ensure_user(
+                username,
+                display_name=ldap_display_name,
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        user_role = db_user["role"]
+        user_is_root = user_role == "root"
+        perms_dict = dict(db_user["permissions"])
+        user_is_admin = user_role in ("root", "admin") or any(
+            bool(perms_dict.get(k, False)) for k in ADMIN_ROLE_KEYS
+        )
+        full_name = db_user.get("full_name") or username
+
+        missed_errors: List[Dict[str, Any]] = []
+        if user_role in ("root", "admin"):
+            missed_errors = await AuditService(conn).query_missed_errors(since=prev_seen_at, limit=15)
+
+        token = secrets.token_hex(32)
+        await service.remember_session(token, username)
+        response.set_cookie(
+            ARGUS_SESSION_COOKIE,
+            token,
+            max_age=7 * 24 * 3600,
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="lax",
+            path="/",
+        )
+
         await log_audit_event(
             conn,
             request=request,
             actor_username=username,
-            actor_role=db_user["role"] if db_user else "unknown",
-            action_type="LOGIN_FAILED",
+            actor_role=user_role,
+            action_type="LOGIN_SUCCESS",
             entity_type="auth",
             entity_id=username,
-            level="error",
-            details={"reason": "ldap_invalid_credentials", "ad_server": settings.ad_server, "ad_domain": settings.ad_domain},
+            level="info",
+            details={"role": user_role, "is_admin": user_is_admin, "is_root": user_is_root},
         )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный доменный логин или пароль",
-        )
-
-    # Определение/создание профиля в public.argus_users + фиксация времени входа
-    db_user, prev_seen_at = await service.record_login_and_ensure_user(
-        username,
-        display_name=ldap_display_name,
-    )
-    user_role = db_user["role"]
-    user_is_root = user_role == "root"
-    perms_dict = dict(db_user["permissions"])
-    user_is_admin = user_role in ("root", "admin") or any(
-        bool(perms_dict.get(k, False)) for k in ADMIN_ROLE_KEYS
-    )
-    full_name = db_user.get("full_name") or username
-
-    missed_errors: List[Dict[str, Any]] = []
-    if user_role in ("root", "admin"):
-        missed_errors = await AuditService(conn).query_missed_errors(since=prev_seen_at, limit=15)
-
-    token = secrets.token_hex(32)
-    await service.remember_session(token, username)
-    response.set_cookie(
-        ARGUS_SESSION_COOKIE,
-        token,
-        max_age=7 * 24 * 3600,
-        httponly=True,
-        samesite="lax",
-        path="/",
-    )
-
-    await log_audit_event(
-        conn,
-        request=request,
-        actor_username=username,
-        actor_role=user_role,
-        action_type="LOGIN_SUCCESS",
-        entity_type="auth",
-        entity_id=username,
-        level="info",
-        details={"role": user_role, "is_admin": user_is_admin, "is_root": user_is_root},
-    )
 
     return LoginResponse(
         success=True,
@@ -746,7 +752,7 @@ async def update_site_settings(
                 "event": "THEME_CHANGED",
                 "kiosk_theme": current["kiosk_theme"],
                 "site_theme": current["site_theme"],
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": iso_timestamp(utc_now()),
             },
             conn=conn,
             channel=CHANNEL_SETTINGS_SYNC,
@@ -867,6 +873,13 @@ async def save_security_config(
     return {"success": True, "message": "Параметры LDAP/AD сохранены"}
 
 
+@router.get("/kiosk-clients")
+async def get_kiosk_client_count(
+    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
+):
+    return {"active_clients": len(face_recognition_service.ws_manager.active_connections)}
+
+
 @router.get("/monitoring", summary="Сводный мониторинг работы сайта, БД и камеры")
 async def get_system_monitoring(
     actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
@@ -963,12 +976,12 @@ async def get_system_monitoring(
             "academic_degree": r["military_rank"],
             "military_rank": r["military_rank"],
             "confidence": round(float(r["confidence"] or 0.0), 3),
-            "recognized_at": r["recognized_at"].strftime("%d.%m.%Y %H:%M:%S") if r["recognized_at"] else "",
+            "recognized_at": iso_timestamp(r["recognized_at"]),
         })
 
     return {
         "status": "healthy",
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": iso_timestamp(utc_now()),
         "database": {
             "status": "connected",
             "total_lessons": lessons_count or 0,
@@ -1028,6 +1041,14 @@ async def get_audit_log(
     actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_audit")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
+    try:
+        for value in (date_from, date_to):
+            if value and value.strip():
+                day = date.fromisoformat(value.strip())
+                if day in (date.min, date.max):
+                    raise ValueError
+    except ValueError as exc:
+        raise HTTPException(422, "Некорректная дата аудита") from exc
     return await AuditService(conn).query_logs(
         date_from=date_from,
         date_to=date_to,

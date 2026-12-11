@@ -1,3 +1,4 @@
+import { argusCalendarDate, argusNow, formatArgusTime, formatArgusTimestamp } from './utils/argusTime'
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react'
 import axios from 'axios'
 import type { ReferencesData, ScheduleEvent, KioskSettings } from './types/schedule'
@@ -10,7 +11,7 @@ import {
   type TeacherNotificationItem,
 } from './api'
 import type { AdminTabKey } from './components/admin/types'
-import { useKioskSocket } from './context/WebSocketContext'
+import { useKioskEvent } from './context/WebSocketContext'
 import { ModernCard } from './components/ModernCard'
 import type { FacultyItem } from './components/FacultyColorsModal'
 import {
@@ -75,12 +76,12 @@ import {
   Laptop,
 } from 'lucide-react'
 
-export function App() {
+export function App({ timeZone }: { timeZone: string }) {
   // Прямой переход на автономное информационное табло для монитора
   if (typeof window !== 'undefined' && (window.location.pathname === '/display' || window.location.pathname === '/kiosk')) {
     return (
       <Suspense fallback={<div className="fixed inset-0 bg-slate-950" />}>
-        <KioskDisplay />
+        <KioskDisplay timeZone={timeZone} />
       </Suspense>
     )
   }
@@ -128,7 +129,9 @@ export function App() {
 
   // Глобальные настройки табло и расписания
   const [kioskSettings, setKioskSettings] = useState<KioskSettings | null>(null)
-  const { lastMessage } = useKioskSocket()
+  const settingsMessage = useKioskEvent('SETTINGS_UPDATED')
+  const scheduleMessage = useKioskEvent('SCHEDULE_UPDATED')
+  const notificationMessage = useKioskEvent('TEACHER_NOTIFICATION')
 
   useEffect(() => {
     fetchKioskSettings()
@@ -150,10 +153,10 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (lastMessage?.event === 'SETTINGS_UPDATED' && lastMessage?.settings) {
-      setKioskSettings((prev) => ({ ...prev, ...lastMessage.settings }))
+    if (settingsMessage?.event === 'SETTINGS_UPDATED' && settingsMessage?.settings) {
+      setKioskSettings((prev) => ({ ...prev, ...settingsMessage.settings }))
     }
-  }, [lastMessage])
+  }, [settingsMessage])
 
   // Модальные окна
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false)
@@ -215,7 +218,8 @@ export function App() {
   const [isColorsModalOpen, setIsColorsModalOpen] = useState(false)
 
   // Дата
-  const [currentDate, setCurrentDate] = useState(new Date())
+  const [selectedDate, setCurrentDate] = useState<Date | null>(null)
+  const currentDate = selectedDate ?? argusCalendarDate()
   const year = currentDate.getFullYear()
   const month = currentDate.getMonth()
 
@@ -370,10 +374,10 @@ export function App() {
   loadScheduleRef.current = loadSchedule
 
   useEffect(() => {
-    if (lastMessage?.event === 'SCHEDULE_UPDATED') {
+    if (scheduleMessage?.event === 'SCHEDULE_UPDATED') {
       loadScheduleRef.current()
     }
-  }, [lastMessage])
+  }, [scheduleMessage])
 
   useEffect(() => {
     const onLocalScheduleUpdated = () => {
@@ -389,7 +393,7 @@ export function App() {
 
   const daysList = useMemo(() => {
     const list = []
-    const now = new Date()
+    const now = argusCalendarDate()
     for (let d = 1; d <= daysInMonth; d++) {
       const dt = new Date(year, month, d)
       const dayOfWeek = dt.getDay()
@@ -419,7 +423,7 @@ export function App() {
   }, [scheduleFontScale])
 
   const scrollToTodayColumn = () => {
-    const now = new Date()
+    const now = argusCalendarDate()
     const isCurrentRealMonth = now.getFullYear() === year && now.getMonth() === month
     if (!isCurrentRealMonth || !tableContainerRef.current) return
 
@@ -436,7 +440,7 @@ export function App() {
   }
 
   const scrollToTargetColumn = () => {
-    const now = new Date()
+    const now = argusCalendarDate()
     const isCurrentRealMonth = now.getFullYear() === year && now.getMonth() === month
     if (!isCurrentRealMonth || !tableContainerRef.current) return
 
@@ -455,7 +459,7 @@ export function App() {
   }
 
   useEffect(() => {
-    const now = new Date()
+    const now = argusCalendarDate()
     const isCurrentRealMonth = now.getFullYear() === year && now.getMonth() === month
     if (isCurrentRealMonth && selectedTeachers.length > 0 && currentPage === 'schedule') {
       const timer = setTimeout(() => {
@@ -739,7 +743,7 @@ export function App() {
   const [isNotifMenuOpen, setIsNotifMenuOpen] = useState(false)
   const [notificationsList, setNotificationsList] = useState<TeacherNotificationItem[]>([])
   const [unreadNotifCount, setUnreadNotifCount] = useState(0)
-  const [matchedTeacherIds, setMatchedTeacherIds] = useState<number[]>([])
+  const notifiedIds = useRef<Set<number> | null>(null)
   const [notifToast, setNotifToast] = useState<TeacherNotificationItem | null>(null)
 
   const normalizedLogin = (currentUsername || '').trim().toLowerCase()
@@ -778,22 +782,9 @@ export function App() {
     setUnreadNotifCount(0)
   }
 
-  const loadTeacherNotifications = async () => {
-    if (!isPcTrustedForUser) return
-    try {
-      const res = await fetchMyNotifications(30)
-      setNotificationsList(res.items || [])
-      setUnreadNotifCount(res.unread_count || 0)
-      setMatchedTeacherIds(res.matched_teacher_ids || [])
-    } catch {
-      // Не мешаем работе интерфейса при сетевом сбое
-    }
-  }
-
   useEffect(() => {
-    if (isPcTrustedForUser) {
-      loadTeacherNotifications()
-    } else {
+    notifiedIds.current = null
+    if (!isPcTrustedForUser) {
       setNotificationsList([])
       setUnreadNotifCount(0)
       setNotifToast(null)
@@ -801,34 +792,47 @@ export function App() {
   }, [isPcTrustedForUser, normalizedLogin])
 
   useEffect(() => {
-    if (!isPcTrustedForUser || !lastMessage) return
-    if (lastMessage.event === 'TEACHER_NOTIFICATION' && Array.isArray(lastMessage.notifications)) {
-      const mine = (lastMessage.notifications as TeacherNotificationItem[]).filter((item) => {
-        const recU = (item.recipient_username || '').trim().toLowerCase()
-        if (recU && recU === normalizedLogin) return true
-        if (!recU && item.teacher_id && matchedTeacherIds.includes(item.teacher_id)) return true
-        return false
-      })
-      if (mine.length > 0) {
-        setNotificationsList((prev) => {
-          const seen = new Set(prev.map((x) => x.id))
-          const fresh = mine.filter((x) => !seen.has(x.id))
-          return [...fresh, ...prev].slice(0, 40)
-        })
-        setUnreadNotifCount((prev) => prev + mine.length)
-        const latest = mine[0]
-        setNotifToast(latest)
-        setTimeout(() => setNotifToast((cur) => (cur?.id === latest.id ? null : cur)), 7000)
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          try {
-            new Notification(latest.title, { body: latest.message })
-          } catch {
-            // Браузер заблокировал нативное уведомление
+    if (!isPcTrustedForUser) return
+    const request = new AbortController()
+
+    async function refreshNotifications() {
+      try {
+        const res = await fetchMyNotifications(30, request.signal)
+        if (request.signal.aborted) return
+        const items = res.items || []
+        const previous = notifiedIds.current
+        notifiedIds.current = new Set(items.map(item => item.id))
+        setNotificationsList(items)
+        setUnreadNotifCount(res.unread_count || 0)
+        const latest = previous && items.find(item => !item.is_read && !previous.has(item.id))
+        if (latest) {
+          setNotifToast(latest)
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(latest.title, { body: latest.message })
+            } catch {
+              // Браузер заблокировал нативное уведомление
+            }
           }
         }
+      } catch {
+        // Не мешаем работе интерфейса при сетевом сбое
       }
     }
-  }, [lastMessage, isPcTrustedForUser, normalizedLogin, matchedTeacherIds])
+
+    // Последовательность событий при импорте Excel объединяется в один запрос.
+    const refreshTimer = setTimeout(refreshNotifications, notificationMessage ? 150 : 0)
+    return () => {
+      request.abort()
+      clearTimeout(refreshTimer)
+    }
+  }, [notificationMessage, isPcTrustedForUser, normalizedLogin])
+
+  useEffect(() => {
+    if (!notifToast) return
+    const hideToast = setTimeout(() => setNotifToast(null), 7000)
+    return () => clearTimeout(hideToast)
+  }, [notifToast])
 
   // Гранулярные права пользователя
   const [userPermissions, setUserPermissions] = useState<any>(() => {
@@ -1084,7 +1088,7 @@ export function App() {
 
           <button
             onClick={() => {
-              const now = new Date()
+              const now = argusCalendarDate()
               if (now.getFullYear() !== year || now.getMonth() !== month) {
                 setCurrentDate(now)
               }
@@ -1355,7 +1359,7 @@ export function App() {
                                 <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                                   {n.message}
                                 </p>
-                                <div className="text-[10px] font-mono text-slate-400 mt-1">{n.created_at}</div>
+                                <div className="text-[10px] font-mono text-slate-400 mt-1">{formatArgusTimestamp(n.created_at)}</div>
                               </div>
                             ))
                           )}
@@ -1783,7 +1787,7 @@ export function App() {
                 СПО «АРГУС» — Расписание учебных занятий
               </h1>
               <p className="text-xs text-slate-600 mt-1">
-                {MONTH_NAMES[month]} {year} г. • Сформировано: {new Date().toLocaleDateString('ru-RU')}
+                {MONTH_NAMES[month]} {year} г. • Сформировано: {formatArgusTime(argusNow(), { dateStyle: 'short' })}
               </p>
             </div>
 
@@ -2112,7 +2116,7 @@ export function App() {
                   <div key={err.id} className="py-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-rose-700 dark:text-rose-400">{err.action_type}</span>
-                      <span className="font-mono text-[10px] text-slate-400">{err.created_at}</span>
+                      <span className="font-mono text-[10px] text-slate-400">{formatArgusTimestamp(err.created_at)}</span>
                     </div>
                     <div className="text-slate-600 dark:text-slate-300">
                       {(err.details && (err.details.message || err.details.summary || err.details.reason)) ||

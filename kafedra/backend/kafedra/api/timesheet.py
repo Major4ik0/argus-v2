@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
+from ..clock import local_today
 from .. import repo
 from ..calc import duty as duty_calc
 from ..calc import names, roster, timesheet, vacations
@@ -49,7 +50,7 @@ class TimesheetOut(BaseModel):
 
 @router.get("/timesheet")
 def get_timesheet(dept: ReadDept, db: DB, year: int, month: int, as_of: dt.date | None = None) -> TimesheetOut:
-    as_of = as_of or dt.date.today()
+    as_of = as_of or local_today()
     hol = holidays(db, dept.id)
     n = calendar.monthrange(year, month)[1]
     days = [dt.date(year, month, d) for d in range(1, n + 1)]
@@ -129,7 +130,7 @@ class FormOut(BaseModel):
 
 @router.get("/roster")
 def get_roster(dept: ReadDept, db: DB, day: dt.date | None = None) -> list[FormOut]:
-    day = day or dt.date.today()
+    day = day or local_today()
     people_db = repo.people_ordered(db, dept.id)
     codes = repo.day_codes(db, dept, day)
     ranks = {r.name.lower(): r.short for r in db.scalars(select(m.Rank).where(m.Rank.department_id == dept.id))}
@@ -341,7 +342,7 @@ def detail_titles(db, dept_id: int) -> dict[str, str]:
 @router.get("/duty/board")
 def duty_board(dept: ReadDept, db: DB, day: dt.date | None = None) -> BoardOut:
     """Режим демонстрации: дежурный по кафедре и наряды на день и на следующий день."""
-    day = day or dt.date.today()
+    day = day or local_today()
     nxt = day + dt.timedelta(days=1)
     persons = {p.id: p for p in db.scalars(select(m.Person).where(m.Person.department_id == dept.id))}
     phones = {c.number: c.phone for c in db.scalars(select(m.Cabinet).where(m.Cabinet.department_id == dept.id))}
@@ -374,7 +375,7 @@ def on_duty(dept: ReadDept, db: DB, day: dt.date | None = None) -> dict:
 
     Нет в графике или не назначен — name: null.
     """
-    day = day or dt.date.today()
+    day = day or local_today()
     e = db.scalar(select(m.DutyEntry).where(m.DutyEntry.department_id == dept.id, m.DutyEntry.day == day,
                                              m.DutyEntry.kind == m.DutyKind.DEPARTMENT))  # fmt: skip
     out = {"day": day, "name": None, "rank_short": "", "cabinet": "", "phone": ""}

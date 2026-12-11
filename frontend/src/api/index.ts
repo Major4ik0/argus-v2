@@ -238,13 +238,13 @@ export const clearAdminLogs = async (): Promise<{ success: boolean; message: str
   return data
 }
 
-export const fetchSecurityConfig = async (): Promise<{
+export const fetchSecurityConfig = async (signal?: AbortSignal): Promise<{
   app_env?: string
   ad_server: string
   ad_domain: string
   auth_mode?: string
 }> => {
-  const { data } = await api.get('/admin/security/config')
+  const { data } = await api.get('/admin/security/config', { signal })
   return data
 }
 
@@ -469,7 +469,7 @@ export const fetchAuditLogs = async (params: {
   level?: string
   page?: number
   limit?: number
-}): Promise<AuditLogResponse> => {
+}, signal?: AbortSignal): Promise<AuditLogResponse> => {
   const query = new URLSearchParams()
   if (params.date_from) query.append('date_from', params.date_from)
   if (params.date_to) query.append('date_to', params.date_to)
@@ -479,7 +479,7 @@ export const fetchAuditLogs = async (params: {
   if (params.level) query.append('level', params.level)
   if (params.page) query.append('page', String(params.page))
   if (params.limit) query.append('limit', String(params.limit))
-  const { data } = await api.get<AuditLogResponse>(`/admin/audit?${query.toString()}`)
+  const { data } = await api.get<AuditLogResponse>(`/admin/audit?${query.toString()}`, { signal })
   return data
 }
 
@@ -520,12 +520,12 @@ export interface TeacherNotificationItem {
   created_at: string
 }
 
-export const fetchMyNotifications = async (limit: number = 30): Promise<{
+export const fetchMyNotifications = async (limit: number = 30, signal?: AbortSignal): Promise<{
   matched_teacher_ids: number[]
   unread_count: number
   items: TeacherNotificationItem[]
 }> => {
-  const { data } = await api.get(`/notifications/?limit=${limit}`)
+  const { data } = await api.get(`/notifications/?limit=${limit}`, { signal })
   return data
 }
 
@@ -536,6 +536,7 @@ export const markNotificationsRead = async (notificationId?: number): Promise<{ 
 }
 
 export interface AdminHealthStatus {
+  clock?: { timezone: string; utc: string; local: string; postgres_timezone: string }
   status: 'healthy' | 'degraded' | string
   timestamp: string
   app_env: string
@@ -603,8 +604,8 @@ export interface AdminHealthStatus {
   warnings_count: number
 }
 
-export const fetchAdminHealthStatus = async (): Promise<AdminHealthStatus> => {
-  const { data } = await api.get<AdminHealthStatus>('/admin/health-status')
+export const fetchAdminHealthStatus = async (signal?: AbortSignal): Promise<AdminHealthStatus> => {
+  const { data } = await api.get<AdminHealthStatus>('/admin/health-status', { signal, timeout: 15_000 })
   return data
 }
 

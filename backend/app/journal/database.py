@@ -1,3 +1,4 @@
+from ..core.time_format import local_today, local_now, iso_timestamp, utc_now
 # -*- coding: utf-8 -*-
 import os
 import sqlite3
@@ -48,7 +49,7 @@ def init_db(initial_admin: Optional[str] = None) -> None:
                 INSERT OR IGNORE INTO admins (username, created_at)
                 VALUES (?, ?)
                 """,
-                (initial_admin.lower().strip(), datetime.now().isoformat()),
+                (initial_admin.lower().strip(), iso_timestamp(utc_now())),
             )
         conn.commit()
 
@@ -70,7 +71,7 @@ def add_admin(username: str) -> None:
             INSERT OR IGNORE INTO admins (username, created_at)
             VALUES (?, ?)
             """,
-            (username.lower().strip(), datetime.now().isoformat()),
+            (username.lower().strip(), iso_timestamp(utc_now())),
         )
         conn.commit()
 
@@ -97,8 +98,8 @@ def mark_attendance(
 ) -> None:
     """Отметка или обновление статуса посещаемости и причины отсутствия."""
     if not target_date:
-        target_date = date.today().isoformat()
-    current_time = datetime.now().strftime("%H:%M:%S")
+        target_date = local_today().isoformat()
+    current_time = local_now().strftime("%H:%M:%S")
 
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()

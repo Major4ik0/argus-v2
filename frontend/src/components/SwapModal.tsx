@@ -1,3 +1,4 @@
+import { argusDateKey } from '../utils/argusTime'
 import React, { useState, useEffect, useMemo } from 'react'
 import axios from 'axios'
 import {
@@ -93,8 +94,8 @@ export const SwapModal: React.FC<SwapModalProps> = ({
     setRecError(null)
 
     try {
-      const dateObj = new Date(targetDate || event.event_date || new Date())
-      let dayOfWeek = dateObj.getDay()
+      const dateObj = new Date((targetDate || event.event_date || argusDateKey()) + 'T00:00:00Z')
+      let dayOfWeek = dateObj.getUTCDay()
       if (dayOfWeek === 0) dayOfWeek = 7
 
       const endpoint = type === 'math' ? '/api/v1/recommendations/math' : '/api/v1/recommendations/ai'
@@ -142,7 +143,7 @@ export const SwapModal: React.FC<SwapModalProps> = ({
   useEffect(() => {
     if (!isOpen || !event) return
 
-    const initialDate = event.event_date || new Date().toISOString().split('T')[0]
+    const initialDate = event.event_date || argusDateKey()
     setTargetDate(initialDate)
 
     const initialPeriod = Number(event.period_lid ?? event.period_id ?? 1)

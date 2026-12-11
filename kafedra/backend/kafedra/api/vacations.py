@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from ..clock import local_today
 from .. import repo
 from ..calc import duty, names, personnel, vacations
 from ..db import models as m
@@ -64,7 +65,7 @@ def _service(p: m.Person, as_of: dt.date) -> tuple[float | None, str | None]:
 
 @router.get("/vacations")
 def list_vacations(dept: ReadDept, db: DB, year: int, as_of: dt.date | None = None) -> list[PlanOut]:
-    as_of = as_of or dt.date.today()
+    as_of = as_of or local_today()
     people = repo.people_ordered(db, dept.id)
     db.scalars(select(m.Person).options(selectinload(m.Person.service_periods))
                .where(m.Person.id.in_([p.id for p in people]))).all()  # fmt: skip

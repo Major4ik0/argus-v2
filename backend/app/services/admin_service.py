@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import asyncpg
 
+from ..core.time_format import iso_timestamp
 from ..services.audit_service import ensure_audit_table
 
 # Гарантированный root по умолчанию
@@ -153,8 +154,8 @@ def _row_to_user_dict(row: asyncpg.Record) -> Dict[str, Any]:
         "is_active": bool(row.get("is_active", True)),
         "is_superadmin": role == "root",
         "added_by": row.get("added_by") or "LDAP",
-        "created_at": created_at.strftime("%Y-%m-%d %H:%M") if created_at else "",
-        "updated_at": updated_at.strftime("%Y-%m-%d %H:%M") if updated_at else "",
+        "created_at": iso_timestamp(created_at),
+        "updated_at": iso_timestamp(updated_at),
         "last_login_at": last_login_at,
         "last_seen_errors_at": last_seen_errors_at,
         "permissions": perms,
@@ -569,13 +570,15 @@ class AdminService:
                 SET full_name = $2,
                     last_login_at = NOW(),
                     updated_at = NOW()
-                WHERE LOWER(username) = $1
+                WHERE LOWER(username) = $1 AND is_active
                 RETURNING id, username, full_name, role, permissions, custom_permissions,
                           is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
                 """,
                 u,
                 next_name[:255],
             )
+            if row is None:
+                raise PermissionError("Учетная запись отключена или удалена")
             user_dict = _row_to_user_dict(row)
             _update_user_cache_entry(user_dict)
             return user_dict, prev_seen
@@ -589,6 +592,8 @@ class AdminService:
             INSERT INTO public.argus_users (
                 username, full_name, role, permissions, custom_permissions, is_active, added_by, last_login_at
             ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, TRUE, 'LDAP', NOW())
+            ON CONFLICT (LOWER(username)) DO UPDATE SET last_login_at = NOW(), updated_at = NOW()
+            WHERE argus_users.is_active
             RETURNING id, username, full_name, role, permissions, custom_permissions,
                       is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
             """,
@@ -597,6 +602,8 @@ class AdminService:
             default_role,
             perms_json,
         )
+        if row is None:
+            raise PermissionError("Учетная запись отключена")
         user_dict = _row_to_user_dict(row)
         _update_user_cache_entry(user_dict)
         return user_dict, None

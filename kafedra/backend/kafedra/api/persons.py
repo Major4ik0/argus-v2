@@ -11,6 +11,7 @@ from pydantic import BaseModel, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
+from ..clock import local_today
 from ..calc import excel, names, personnel
 from ..db import models as m
 from ..integration.argus_sync import FIELDS as ARGUS_FIELDS
@@ -142,7 +143,7 @@ def to_out(p: m.Person, as_of: dt.date, lk) -> PersonOut:
 def list_persons(
     dept: ReadDept, db: DB, as_of: dt.date | None = None, include_inactive: bool = False
 ) -> list[PersonOut]:
-    as_of = as_of or dt.date.today()
+    as_of = as_of or local_today()
     q = (select(m.Person).options(selectinload(m.Person.service_periods))
          .where(m.Person.department_id == dept.id).order_by(m.Person.sort, m.Person.id))  # fmt: skip
     if not include_inactive:
@@ -181,7 +182,7 @@ def suggest(dept: ReadDept, db: DB) -> dict:
 
 @router.get("/{person_id}")
 def get_person(person_id: int, dept: ReadDept, db: DB, as_of: dt.date | None = None) -> PersonOut:
-    return to_out(_get(db, dept, person_id), as_of or dt.date.today(), _lookups(db, dept.id))
+    return to_out(_get(db, dept, person_id), as_of or local_today(), _lookups(db, dept.id))
 
 
 @router.post("", status_code=201)
@@ -190,7 +191,7 @@ def create_person(data: PersonIn, dept: WriteDept, db: DB) -> PersonOut:
     p = m.Person(department_id=dept.id, sort=sort, extra={}, **data.model_dump())
     db.add(p)
     db.commit()
-    return to_out(p, dt.date.today(), _lookups(db, dept.id))
+    return to_out(p, local_today(), _lookups(db, dept.id))
 
 
 @router.put("/{person_id}")
@@ -208,7 +209,7 @@ def update_person(person_id: int, data: PersonIn, dept: WriteDept, db: DB) -> Pe
     if leaving:
         release_positions(db, p.id)
     db.commit()
-    return to_out(p, dt.date.today(), _lookups(db, dept.id))
+    return to_out(p, local_today(), _lookups(db, dept.id))
 
 
 def release_positions(db, person_id: int) -> None:

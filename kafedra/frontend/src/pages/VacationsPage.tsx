@@ -1,3 +1,4 @@
+import { kafedraNow } from "../clock";
 import { Button, Group, Loader, NumberInput, Stack, Tabs, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -93,7 +94,7 @@ export default function VacationsPage() {
   const dept = useDepartment();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const year = Number(params.get("year") ?? dayjs().year());
+  const year = Number(params.get("year") ?? kafedraNow().year());
   const key = ["vacations", year];
   const q = useQuery({ queryKey: key, queryFn: () => api.get<Plan[]>(`/api/vacations?year=${year}`) });
   const onlyMe = useOnlyMe();

@@ -1,9 +1,9 @@
+import { kafedraNow } from "../clock";
 // Простые разделы на общей таблице: задачи, ветераны, справочники.
 
 import { Button, Group, NumberInput, Stack, Table, Tabs, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import dayjs from "dayjs";
 import { useEffect, useMemo, useState } from "react";
 
 import { api, ApiError } from "../api";
@@ -12,7 +12,7 @@ import CrudGrid, { type Field } from "../components/CrudGrid";
 import { OnlyMeSwitch, useOnlyMe } from "../components/OnlyMe";
 import { rankNames, usePeople, useRanks } from "../lookups";
 
-const today = () => dayjs().format("YYYY-MM-DD");
+const today = () => kafedraNow().format("YYYY-MM-DD");
 
 const taskFields = (people: string[]): Field[] => [
   { field: "source", header: "Тип", width: 80, suggest: true },

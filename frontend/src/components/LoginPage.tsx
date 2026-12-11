@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import axios from 'axios'
 import { User, Lock, Eye, EyeOff, Sparkles, ArrowRight } from 'lucide-react'
 
@@ -19,14 +19,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const submitting = useRef(false)
 
   // Нарезка эмблем
   const [emblems, setEmblems] = useState<{ left: string; right: string } | null>(null)
 
   useEffect(() => {
     const img = new Image()
-    img.src = '/assets/layer-2.png'
-    img.onload = () => {
+    let mounted = true
+    let urls: string[] = []
+    img.onload = async () => {
       const w = img.naturalWidth || 1920
       const h = img.naturalHeight || 1080
 
@@ -46,15 +48,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         ctxR.drawImage(img, w * 0.84, h * 0.065, w * 0.135, h * 0.31, 0, 0, 280, 340)
       }
 
-      setEmblems({
-        left: canvasLeft.toDataURL('image/png'),
-        right: canvasRight.toDataURL('image/png'),
-      })
+      const [left, right] = await Promise.all(
+        [canvasLeft, canvasRight].map(canvas => new Promise<Blob | null>(resolve => canvas.toBlob(resolve))),
+      )
+      if (!mounted || !left || !right) return
+      urls = [URL.createObjectURL(left), URL.createObjectURL(right)]
+      setEmblems({ left: urls[0], right: urls[1] })
+    }
+    img.src = '/assets/layer-2.png'
+    return () => {
+      mounted = false
+      img.onload = null
+      urls.forEach(url => URL.revokeObjectURL(url))
     }
   }, [])
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (submitting.current) return
     setError(null)
 
     const formData = new FormData(e.currentTarget)
@@ -66,6 +77,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       return
     }
 
+    submitting.current = true
     try {
       setLoading(true)
       const res = await axios.post('/api/v1/admin/login', {
@@ -98,6 +110,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         setError('Ошибка соединения с сервером авторизации')
       }
     } finally {
+      submitting.current = false
       setLoading(false)
     }
   }

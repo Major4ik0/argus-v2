@@ -4,11 +4,13 @@ services:
     container_name: argus-postgres
     restart: unless-stopped
     environment:
+      TZ: UTC
+      PGTZ: UTC
       POSTGRES_DB: ${DB_NAME:-organaizer12}
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-12345678}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
     ports:
-      - "${PG_EXPOSED_PORT:-5432}:5432"
+      - "${PG_BIND_ADDRESS:-127.0.0.1}:${PG_EXPOSED_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -19,6 +21,7 @@ services:
       start_period: 10s
 
   app:
+    image: ${ARGUS_IMAGE:-argus-v2:local}
     build:
       context: .
       dockerfile: Dockerfile
@@ -30,15 +33,20 @@ services:
     ports:
       - "${APP_PORT:-8000}:8000"
     environment:
+      ARGUS_TIMEZONE: ${ARGUS_TIMEZONE:-Europe/Moscow}
+      TZ: ${ARGUS_TIMEZONE:-Europe/Moscow}
       APP_ENV: ${APP_ENV:-dev} # Для боевого сервера задайте APP_ENV=prod, ненулевой DB_PASSWORD и ADMIN_INITIAL_PASSWORD
       VISION_MODE: worker
       DB_HOST: ${DB_HOST:-db}
       DB_PORT: ${DB_PORT:-5432}
       DB_USER: ${DB_USER:-postgres}
-      DB_PASSWORD: ${DB_PASSWORD:-12345678}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_NAME: ${DB_NAME:-organaizer12}
       AD_SERVER: ${AD_SERVER:-127.0.0.1}
       AD_DOMAIN: ${AD_DOMAIN:-academy.org}
+    env_file:
+      - path: .env
+        required: false
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${UVICORN_WORKERS:-2}"]
     volumes:
       # Постоянные тома: пользовательские файлы, БД-конфиг и загрузки переживают пересборку контейнера
@@ -47,24 +55,27 @@ services:
       - ./models:/app/models
 
   vision-worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ${ARGUS_IMAGE:-argus-v2:local}
     container_name: argus-vision-worker
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
+      ARGUS_TIMEZONE: ${ARGUS_TIMEZONE:-Europe/Moscow}
+      TZ: ${ARGUS_TIMEZONE:-Europe/Moscow}
       APP_ENV: ${APP_ENV:-dev}
       VISION_JOURNAL_ENABLED: "true"
       DB_HOST: ${DB_HOST:-db}
       DB_PORT: ${DB_PORT:-5432}
       DB_USER: ${DB_USER:-postgres}
-      DB_PASSWORD: ${DB_PASSWORD:-12345678}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_NAME: ${DB_NAME:-organaizer12}
       AD_SERVER: ${AD_SERVER:-127.0.0.1}
       AD_DOMAIN: ${AD_DOMAIN:-academy.org}
+    env_file:
+      - path: .env
+        required: false
     command: ["python", "-m", "app.workers.vision_worker"]
     volumes:
       - argus_data:/app/backend/data

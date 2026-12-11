@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 import asyncpg
 from fastapi import HTTPException
@@ -17,8 +18,8 @@ async def init_kiosk_tables() -> None:
         teacher_id INTEGER PRIMARY KEY REFERENCES public.people(mid) ON DELETE CASCADE,
         photo_path VARCHAR(255),
         embedding BYTEA NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
     ALTER TABLE public.teacher_biometrics ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
@@ -52,7 +53,7 @@ async def init_kiosk_tables() -> None:
         id SERIAL PRIMARY KEY,
         teacher_id INTEGER NOT NULL REFERENCES public.people(mid) ON DELETE CASCADE,
         confidence REAL NOT NULL,
-        recognized_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        recognized_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS public.kiosk_settings (
@@ -180,6 +181,7 @@ async def init_db_pool() -> Optional[asyncpg.Pool]:
             max_size=10,
             timeout=5.0,
             command_timeout=10.0,
+            server_settings={"timezone": "UTC"},
         )
         await init_kiosk_tables()
         await init_auth_tables()
@@ -229,14 +231,15 @@ async def restart_db_pool() -> asyncpg.Pool:
         max_size=10,
         timeout=5.0,
         command_timeout=10.0,
+        server_settings={"timezone": "UTC"},
     )
     await init_kiosk_tables()
     await init_auth_tables()
     return pool
 
 
-async def get_db_connection() -> AsyncGenerator[asyncpg.Connection, None]:
-    """Dependency для эндпоинтов FastAPI: выдает соединение из пула."""
+@asynccontextmanager
+async def db_connection() -> AsyncGenerator[asyncpg.Connection, None]:
     global pool
     if pool is None:
         try:
@@ -250,4 +253,9 @@ async def get_db_connection() -> AsyncGenerator[asyncpg.Connection, None]:
         )
 
     async with pool.acquire() as connection:
+        yield connection
+
+async def get_db_connection() -> AsyncGenerator[asyncpg.Connection, None]:
+    """FastAPI dependency for endpoints that hold a connection through the request."""
+    async with db_connection() as connection:
         yield connection

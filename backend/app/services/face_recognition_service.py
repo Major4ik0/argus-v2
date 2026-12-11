@@ -10,6 +10,8 @@ from typing import List, Dict, Any, Optional, Tuple, Callable
 import cv2
 import numpy as np
 
+from ..core.time_format import iso_timestamp, local_now, utc_now
+
 logger = logging.getLogger("argus.kiosk")
 logger.setLevel(logging.INFO)
 
@@ -548,7 +550,7 @@ class FaceRecognitionService:
 
         cv2.putText(frame, "ARGUS KIOSK VISION", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (56, 189, 248), 2)
         cv2.putText(frame, text, (140, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (226, 232, 240), 2)
-        t_str = time.strftime("%H:%M:%S")
+        t_str = local_now().strftime("%H:%M:%S")
         cv2.putText(frame, f"STATUS: IDLE | TIME: {t_str}", (20, 450), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (148, 163, 184), 1)
         return frame
 
@@ -627,7 +629,7 @@ class FaceRecognitionService:
                         self._last_detected_id = None
                         self.ws_manager.broadcast_from_thread({
                             "event": "TIMEOUT_EXPIRED",
-                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "timestamp": iso_timestamp(utc_now()),
                         })
                 time.sleep(0.02)
                 continue
@@ -736,7 +738,7 @@ class FaceRecognitionService:
                             "teacher_name": detected_cand_name,
                             "confidence": round(max_sim, 3),
                             "photo_url": f"/api/v1/kiosk/photos/{detected_cand_id}",
-                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "timestamp": iso_timestamp(utc_now()),
                         })
 
                         # Фиксация визита в логах БД (с кулдауном 30 секунд)
@@ -751,7 +753,7 @@ class FaceRecognitionService:
                         self._last_detected_id = None
                         self.ws_manager.broadcast_from_thread({
                             "event": "TIMEOUT_EXPIRED",
-                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "timestamp": iso_timestamp(utc_now()),
                         })
 
     def get_raw_snapshot(self) -> Optional[np.ndarray]:

@@ -1,3 +1,4 @@
+from ..core.time_format import local_today
 # -*- coding: utf-8 -*-
 import os
 import json
@@ -294,7 +295,7 @@ async def index(request: Request, selected_date: Optional[str] = None, token: Op
     cam.touch_viewer()
 
     if not selected_date:
-        selected_date = date.today().isoformat()
+        selected_date = local_today().isoformat()
 
     all_students = get_all_students()
     records = db.get_attendance_by_date(selected_date, all_students)
@@ -392,7 +393,7 @@ async def export_attendance(
     if not _is_journal_admin(user):
         return _redirect(request, "/")
 
-    today_str = date.today().isoformat()
+    today_str = local_today().isoformat()
     if not start_date:
         start_date = today_str
     if not end_date:

@@ -56,15 +56,8 @@ def extract_argus_token(request: Request) -> Optional[str]:
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("X-Forwarded-For", "").strip()
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
-    real_ip = request.headers.get("X-Real-IP", "").strip()
-    if real_ip:
-        return real_ip[:64]
-    if request.client and request.client.host:
-        return str(request.client.host)[:64]
-    return ""
+    # Uvicorn resolves forwarding headers only for configured trusted proxies.
+    return str(request.client.host)[:64] if request.client else ""
 
 
 async def resolve_authenticated_user(

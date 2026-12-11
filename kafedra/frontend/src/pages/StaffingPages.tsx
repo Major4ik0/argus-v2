@@ -1,10 +1,10 @@
+import { kafedraNow } from "../clock";
 // Укомплектованность: «Ученые», «ИТОГ», подразделения («Структура кафедры»), «Сводная», «Прил. 1», штат.
 
 import { Accordion, Badge, Button, Group, Loader, NumberInput, Paper, SimpleGrid, Stack, Table, Tabs, Text, Title } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import dayjs from "dayjs";
 import { useState } from "react";
 
 import { api, ApiError } from "../api";
@@ -227,7 +227,7 @@ function StaffTree({ units }: { units: Unit[] }) {
 }
 
 export function StaffingPage() {
-  const [asOf, setAsOf] = useState<string | null>(dayjs().format("YYYY-MM-DD"));
+  const [asOf, setAsOf] = useState<string | null>(kafedraNow().format("YYYY-MM-DD"));
   const rep = useQuery({ queryKey: ["staffing-report", asOf], queryFn: () => api.get<Report>(`/api/staffing/report?as_of=${asOf}`), enabled: !!asOf });
   const tree = useQuery({ queryKey: ["staffing"], queryFn: () => api.get<Unit[]>("/api/staffing") });
   const r = rep.data;

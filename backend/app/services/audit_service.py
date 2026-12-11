@@ -1,8 +1,9 @@
+from ..core.time_format import iso_timestamp, local_day_start
 # backend/app/services/audit_service.py
 # -*- coding: utf-8 -*-
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import asyncpg
@@ -45,12 +46,6 @@ def infer_audit_level(action_type: str, explicit_level: Optional[str] = None) ->
 def extract_client_ip(request: Optional[Request]) -> str:
     if request is None:
         return ""
-    forwarded = request.headers.get("X-Forwarded-For", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-    real_ip = request.headers.get("X-Real-IP", "").strip()
-    if real_ip:
-        return real_ip[:64]
     if request.client and request.client.host:
         return str(request.client.host)[:64]
     return ""
@@ -143,12 +138,12 @@ class AuditService:
         idx = 1
 
         if date_from and date_from.strip():
-            clauses.append(f"a.created_at::date >= ${idx}::date")
-            params.append(date_from.strip())
+            clauses.append(f"a.created_at >= ${idx}")
+            params.append(local_day_start(date.fromisoformat(date_from.strip())))
             idx += 1
         if date_to and date_to.strip():
-            clauses.append(f"a.created_at::date <= ${idx}::date")
-            params.append(date_to.strip())
+            clauses.append(f"a.created_at < ${idx}")
+            params.append(local_day_start(date.fromisoformat(date_to.strip()) + timedelta(days=1)))
             idx += 1
         if username and username.strip():
             clauses.append(
@@ -216,7 +211,7 @@ class AuditService:
                     raw_details = {"raw": raw_details}
             items.append({
                 "id": r["id"],
-                "created_at": r["created_at"].strftime("%Y-%m-%d %H:%M:%S") if r["created_at"] else "",
+                "created_at": iso_timestamp(r["created_at"]),
                 "actor_username": r["actor_username"],
                 "actor_full_name": r["actor_full_name"] or r["actor_username"],
                 "actor_role": r["actor_role"],
@@ -278,7 +273,7 @@ class AuditService:
                     raw_details = {"raw": raw_details}
             items.append({
                 "id": r["id"],
-                "created_at": r["created_at"].strftime("%Y-%m-%d %H:%M:%S") if r["created_at"] else "",
+                "created_at": iso_timestamp(r["created_at"]),
                 "actor_username": r["actor_username"],
                 "actor_full_name": r["actor_full_name"] or r["actor_username"],
                 "actor_role": r["actor_role"],

@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, create_model
 from sqlalchemy import select
 
+from ..clock import local_today
 from .deps import DB, ReadDept, WriteDept
 
 
@@ -42,14 +43,14 @@ def crud(
     @router.get(path, response_model=list[Out], name=f"{model.__name__}: список")
     def list_(dept: ReadDept, db: DB, as_of: dt.date | None = None):
         q = select(model).where(model.department_id == dept.id).order_by(*order_by, model.id)
-        return [to_out(o, as_of or dt.date.today()) for o in db.scalars(q)]
+        return [to_out(o, as_of or local_today()) for o in db.scalars(q)]
 
     @router.post(path, response_model=Out, status_code=201, name=f"{model.__name__}: создать")
     def create(data: schema, dept: WriteDept, db: DB):  # type: ignore[valid-type]
         obj = model(department_id=dept.id, **data.model_dump())
         db.add(obj)
         db.commit()
-        return to_out(obj, dt.date.today())
+        return to_out(obj, local_today())
 
     @router.put(path + "/{obj_id}", response_model=Out, name=f"{model.__name__}: изменить")
     def update(obj_id: int, data: schema, dept: WriteDept, db: DB):  # type: ignore[valid-type]
@@ -57,7 +58,7 @@ def crud(
         for k, v in data.model_dump().items():
             setattr(obj, k, v)
         db.commit()
-        return to_out(obj, dt.date.today())
+        return to_out(obj, local_today())
 
     @router.delete(path + "/{obj_id}", status_code=204, name=f"{model.__name__}: удалить")
     def delete(obj_id: int, dept: WriteDept, db: DB) -> None:

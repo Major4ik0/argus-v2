@@ -27,6 +27,7 @@ interface Rule {
 interface RulesResponse {
   rules: Rule[]
   server_now: string
+  timezone: string
 }
 const inputClass = 'mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900'
 const secondary = 'inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50'
@@ -45,6 +46,7 @@ function message(error: unknown) {
 
 export default function AdminGameRestrictionsTab() {
   const [rules, setRules] = useState<Rule[]>([])
+  const [timeZone, setTimeZone] = useState('')
   const [serverTime, setServerTime] = useState('')
   const [editing, setEditing] = useState<Rule | null>(null)
   const [kind, setKind] = useState<Kind>('all')
@@ -62,6 +64,7 @@ export default function AdminGameRestrictionsTab() {
       const { data } = await axios.get<RulesResponse>(endpoint, { ...timeout, signal })
       if (signal?.aborted) return
       setRules(data.rules)
+      setTimeZone(data.timezone)
       setServerTime(data.server_now)
     } catch (error) {
       if (!signal?.aborted) setError(message(error))
@@ -80,8 +83,8 @@ export default function AdminGameRestrictionsTab() {
     setEditing(rule)
     setKind(rule?.kind ?? 'all')
     setTarget(rule?.target ?? '')
-    setStarts(rule?.starts_at ?? '')
-    setEnds(rule?.ends_at ?? '')
+    setStarts(rule?.starts_at.slice(0, 19) ?? '')
+    setEnds(rule?.ends_at?.slice(0, 19) ?? '')
     setDuration(null)
     setError('')
   }
@@ -106,7 +109,10 @@ export default function AdminGameRestrictionsTab() {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const payload = {
-      kind, target, starts_at: starts || null, ends_at: ends || null, duration_minutes: duration,
+      kind, target,
+      starts_at: editing && starts === editing.starts_at.slice(0, 19) ? editing.starts_at : starts || null,
+      ends_at: editing?.ends_at && ends === editing.ends_at.slice(0, 19) ? editing.ends_at : ends || null,
+      duration_minutes: duration,
     }
     void change(
       () => editing
@@ -125,7 +131,7 @@ export default function AdminGameRestrictionsTab() {
           <h2 className="text-2xl font-bold tracking-tight">Запреты</h2>
           <p className="mt-1 text-sm text-slate-300">Ограничения для всех игроков, по сети или по учётной записи.</p>
         </div>
-        {serverTime && <p className="flex items-center gap-2 text-xs text-slate-300"><Clock className="h-4 w-4" /> Время сервера {dateLabel(serverTime)}</p>}
+        {serverTime && <p className="flex items-center gap-2 text-xs text-slate-300"><Clock className="h-4 w-4" /> Время сервера {dateLabel(serverTime)} ({timeZone})</p>}
       </section>
 
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}

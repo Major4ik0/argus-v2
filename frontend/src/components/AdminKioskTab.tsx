@@ -1,3 +1,4 @@
+import { formatArgusTimestamp } from '../utils/argusTime'
 import React, { useState, useEffect, useRef } from 'react'
 import {
   Camera,
@@ -666,7 +667,7 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
                       </div>
                       {t.last_visit && (
                         <div className="text-[10px] text-slate-500 mt-1 text-right">
-                          Посл. визит: {t.last_visit}
+                          Посл. визит: {formatArgusTimestamp(t.last_visit)}
                         </div>
                       )}
                     </div>
@@ -819,7 +820,7 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
                           </span>
                           {teacher.last_visit && (
                             <div className="text-[10px] text-slate-500 mt-0.5">
-                              {teacher.last_visit}
+                              {formatArgusTimestamp(teacher.last_visit)}
                             </div>
                           )}
                         </div>
@@ -849,7 +850,7 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
                       >
                         <div>
                           <div className="font-semibold text-slate-900 dark:text-white">{log.teacher_name}</div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{log.recognized_at}</div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{formatArgusTimestamp(log.recognized_at)}</div>
                         </div>
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30">
                           {Math.round(log.confidence * 100)}%

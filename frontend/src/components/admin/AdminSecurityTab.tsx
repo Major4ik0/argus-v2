@@ -1,6 +1,10 @@
+import { formatArgusTimestamp } from '../../utils/argusTime'
 import React, { memo, useCallback, useMemo, useState } from 'react'
-import { KeyRound, Loader2, Lock, Save, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react'
-import type { AdminPermissions, AdminUserItem, UserRoleType } from './types'
+import { Loader2, Lock, Save, ShieldCheck, Trash2 } from 'lucide-react'
+import { AdminUserForm, type AddAdminUser } from './AdminUserForm'
+import { RootCodeDialog } from './RootCodeDialog'
+import { ACTION_PERMS, TAB_PERMS } from './userPermissionLabels'
+import type { AdminPermissions, AdminUserItem } from './types'
 
 interface AdminSecurityTabProps {
   currentUserRole: string
@@ -17,15 +21,7 @@ interface AdminSecurityTabProps {
   >
   savingSecurity: boolean
   handleSaveSecurity: () => Promise<void> | void
-  handleAddAdmin: (e: React.FormEvent, rootCode?: string) => Promise<boolean> | Promise<void> | void
-  newAdminLogin: string
-  setNewAdminLogin: React.Dispatch<React.SetStateAction<string>>
-  newAdminFullName: string
-  setNewAdminFullName: React.Dispatch<React.SetStateAction<string>>
-  newAdminRole: UserRoleType
-  setNewAdminRole: (role: UserRoleType) => void
-  newAdminPerms: AdminPermissions
-  setNewAdminPerms: React.Dispatch<React.SetStateAction<AdminPermissions>>
+  handleAddAdmin: AddAdminUser
   adminsList: AdminUserItem[]
   loadingUsers: boolean
   refreshUsers: () => Promise<void>
@@ -71,27 +67,6 @@ const ROLE_LABELS: Record<string, { label: string; cls: string }> = {
   user: { label: 'user', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
 }
 
-const ACTION_PERMS: Array<[keyof AdminPermissions, string]> = [
-  ['can_view_admin', 'Вход в админку'],
-  ['can_edit_schedule', 'Правка расписания'],
-  ['can_manage_kiosk', 'Камера и киоск'],
-  ['can_manage_theming', 'Темы и цвета'],
-  ['can_view_kafedra', 'Личный состав'],
-  ['can_view_journal', 'Эл. журнал'],
-]
-
-const TAB_PERMS: Array<[keyof AdminPermissions, string]> = [
-  ['tab_screen', 'Табло'],
-  ['tab_camera', 'Камера'],
-  ['tab_schedule', 'Расписание'],
-  ['tab_tables', 'Таблицы БД'],
-  ['tab_sync', 'Импорт БД'],
-  ['tab_monitoring', 'Мониторинг'],
-  ['tab_logs', 'Логи'],
-  ['tab_audit', 'Аудит'],
-  ['tab_security', 'Доступ'],
-]
-
 const USERS_PER_PAGE = 25
 
 type AdminUsersTableProps = Pick<
@@ -122,7 +97,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
   const [source, setSource] = useState('all')
 
   const newestFirst = useMemo(() => [...adminsList].sort((a, b) =>
-    b.created_at.localeCompare(a.created_at) || (b.id ?? 0) - (a.id ?? 0)
+    (Date.parse(b.created_at) - Date.parse(a.created_at)) || (b.id ?? 0) - (a.id ?? 0)
   ), [adminsList])
   const filteredUsers = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -210,7 +185,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
                     <div className="text-[11px] text-slate-500 mt-0.5">
                       {a.full_name && a.full_name !== a.username ? `${a.full_name} · ` : ''}
                       {a.added_by === 'LDAP' ? 'LDAP / AD' : `Добавил: ${a.added_by}`}
-                      {a.created_at && ` · ${a.created_at}`}
+                      {a.created_at && ` · ${formatArgusTimestamp(a.created_at)}`}
                     </div>
                   </td>
                   <td data-label="Роль и статус" className="py-2.5 px-4 align-top">
@@ -345,7 +320,7 @@ const AdminUsersTable = memo(function AdminUsersTable({
   )
 })
 
-export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
+export const AdminSecurityTab = memo(function AdminSecurityTab({
   currentUserRole,
   securityNotice,
   securityConfig,
@@ -353,14 +328,6 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   savingSecurity,
   handleSaveSecurity,
   handleAddAdmin,
-  newAdminLogin,
-  setNewAdminLogin,
-  newAdminFullName,
-  setNewAdminFullName,
-  newAdminRole,
-  setNewAdminRole,
-  newAdminPerms,
-  setNewAdminPerms,
   adminsList,
   loadingUsers,
   refreshUsers,
@@ -378,53 +345,21 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
   handleTestDb,
   savingDb,
   handleSaveDb,
-}) => {
+}: AdminSecurityTabProps) {
   const isActorRoot = currentUserRole === 'root'
 
-  const [rootCodeModal, setRootCodeModal] = useState<{
-    mode: 'add' | 'promote'
-    username: string
-  } | null>(null)
-  const [rootCodeInput, setRootCodeInput] = useState('')
-  const [rootCodeSubmitting, setRootCodeSubmitting] = useState(false)
-
-  const handleSubmitForm = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!newAdminLogin.trim()) return
-    if (newAdminRole === 'root') {
-      setRootCodeInput('')
-      setRootCodeModal({ mode: 'add', username: newAdminLogin.trim().toLowerCase() })
-      return
-    }
-    await handleAddAdmin(e)
-  }
+  const [promoteUsername, setPromoteUsername] = useState<string | null>(null)
 
   const onRoleSelectChange = useCallback((username: string, currentRole: string, nextRole: string) => {
     if (nextRole === currentRole) return
     if (nextRole === 'root') {
-      setRootCodeInput('')
-      setRootCodeModal({ mode: 'promote', username })
+      setPromoteUsername(username)
       return
     }
-    handleChangeUserRole(username, nextRole)
+    void Promise.resolve(handleChangeUserRole(username, nextRole)).catch(() => {
+      // Ошибка уже показана обработчиком смены роли.
+    })
   }, [handleChangeUserRole])
-
-  const handleConfirmRootCode = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!rootCodeModal || !rootCodeInput.trim()) return
-    setRootCodeSubmitting(true)
-    try {
-      if (rootCodeModal.mode === 'add') {
-        await handleAddAdmin(e, rootCodeInput.trim())
-      } else {
-        await handleChangeUserRole(rootCodeModal.username, 'root', rootCodeInput.trim())
-      }
-      setRootCodeModal(null)
-      setRootCodeInput('')
-    } finally {
-      setRootCodeSubmitting(false)
-    }
-  }
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -511,79 +446,12 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleSubmitForm} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-            <input
-              type="text"
-              placeholder="Доменный логин (например: ivanov.i.i)"
-              value={newAdminLogin}
-              onChange={(e) => setNewAdminLogin(e.target.value)}
-              className="sm:col-span-4 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <input
-              type="text"
-              placeholder="ФИО (для отображения и уведомлений)"
-              value={newAdminFullName}
-              onChange={(e) => setNewAdminFullName(e.target.value)}
-              className="sm:col-span-4 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <select
-              value={newAdminRole}
-              onChange={(e) => setNewAdminRole(e.target.value as UserRoleType)}
-              className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="user">user</option>
-              <option value="laborant">laborant</option>
-              <option value="admin">admin</option>
-              {isActorRoot && <option value="root">root (по коду CLI)</option>}
-            </select>
-            <button
-              type="submit"
-              disabled={!newAdminLogin.trim() || pendingPermissions.has(newAdminLogin.trim().toLowerCase()) ||
-                savingUsers.has(newAdminLogin.trim().toLowerCase())}
-              className="sm:col-span-2 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50 flex items-center justify-center gap-1.5"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Сохранить</span>
-            </button>
-          </div>
-
-          <div className="space-y-2 pt-1">
-            <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
-              Базовые разрешения
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs">
-              {ACTION_PERMS.map(([permKey, label]) => (
-                <label key={permKey} className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(newAdminPerms[permKey])}
-                    onChange={(e) => setNewAdminPerms({ ...newAdminPerms, [permKey]: e.target.checked })}
-                    className="rounded text-blue-600"
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide pt-1">
-              Видимые вкладки админ-панели (custom_permissions)
-            </div>
-            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2 text-xs">
-              {TAB_PERMS.map(([tabKey, label]) => (
-                <label key={tabKey} className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(newAdminPerms[tabKey])}
-                    onChange={(e) => setNewAdminPerms({ ...newAdminPerms, [tabKey]: e.target.checked })}
-                    className="rounded text-indigo-600"
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        </form>
+        <AdminUserForm
+          isActorRoot={isActorRoot}
+          handleAddAdmin={handleAddAdmin}
+          pendingPermissions={pendingPermissions}
+          savingUsers={savingUsers}
+        />
 
         <AdminUsersTable
           isActorRoot={isActorRoot}
@@ -700,76 +568,20 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({
         </div>
       )}
 
-      {rootCodeModal && (
-        <div className="fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleConfirmRootCode}
-            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
-                  <KeyRound className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900">Подтверждение назначения роли ROOT</h4>
-                  <p className="text-xs text-slate-500">Пользователь: {rootCodeModal.username}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRootCodeModal(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 space-y-1.5">
-              <div>Для выдачи максимальных прав выполните в консоли сервера команду:</div>
-              <code className="block px-2.5 py-1.5 bg-slate-900 text-emerald-400 rounded-lg font-mono text-[11px]">
-                python -m app.cli get-root-code
-              </code>
-              <div className="text-[11px] text-slate-500">
-                Полученный одноразовый код действует 10 минут.
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Одноразовый код подтверждения</label>
-              <input
-                type="text"
-                required
-                autoFocus
-                placeholder="ARGUS-XXXX-XXXX-XXXX"
-                value={rootCodeInput}
-                onChange={(e) => setRootCodeInput(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono uppercase focus:ring-2 focus:ring-rose-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setRootCodeModal(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition"
-              >
-                Отмена
-              </button>
-              <button
-                type="submit"
-                disabled={rootCodeSubmitting || !rootCodeInput.trim()}
-                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {rootCodeSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Подтвердить и выдать ROOT</span>
-              </button>
-            </div>
-          </form>
-        </div>
+      {promoteUsername && (
+        <RootCodeDialog username={promoteUsername} onClose={() => setPromoteUsername(null)}
+          onConfirm={async code => {
+            try {
+              await handleChangeUserRole(promoteUsername, 'root', code)
+              return true
+            } catch {
+              return false
+            }
+          }}
+        />
       )}
     </div>
   )
-}
+})
 
 export default AdminSecurityTab

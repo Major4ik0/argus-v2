@@ -1,3 +1,4 @@
+from ..core.time_format import format_local_timestamp, iso_timestamp, local_today
 # backend/app/services/schedule_meta_service.py
 # -*- coding: utf-8 -*-
 import json
@@ -210,7 +211,7 @@ async def list_variants_with_calendar(conn: asyncpg.Connection) -> List[Dict[str
             "s_year_id": r["s_year_id"],
             "week_start": r["week_start"].isoformat() if r["week_start"] else None,
             "week_end": r["week_end"].isoformat() if r["week_end"] else None,
-            "updated_at": r["updated_at"].strftime("%Y-%m-%d %H:%M:%S") if r["updated_at"] else None,
+            "updated_at": iso_timestamp(r["updated_at"]) or None,
             "lessons_count": int(r["lessons_count"] or 0),
         })
     return res
@@ -372,7 +373,7 @@ async def record_operational_alert_if_today(
     Фиксирует плашку оперативной замены/переноса в public.argus_operational_alerts,
     если изменение относится к текущему календарному дню.
     """
-    today = date.today()
+    today = local_today()
     resolved_date = event_date or await resolve_lesson_date(conn, sh_var_id, day_of_week)
     if resolved_date != today:
         return False
@@ -399,7 +400,7 @@ async def get_today_operational_alerts(
     target_date: Optional[date] = None,
 ) -> List[Dict[str, Any]]:
     await ensure_stage2_tables(conn)
-    d = target_date or date.today()
+    d = target_date or local_today()
     rows = await conn.fetch(
         """
         SELECT id, sheid, event_date, change_type, title, details_json, actor_username, created_at
@@ -426,6 +427,6 @@ async def get_today_operational_alerts(
             "title": r["title"],
             "details": det if isinstance(det, dict) else {},
             "actor_username": r["actor_username"],
-            "created_at": r["created_at"].strftime("%H:%M") if r["created_at"] else "",
+            "created_at": format_local_timestamp(r["created_at"], "%H:%M"),
         })
     return alerts

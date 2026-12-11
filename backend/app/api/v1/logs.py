@@ -3,11 +3,12 @@ import json
 import logging
 import asyncio
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from collections import deque
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query
 
+from ...core.time_format import iso_timestamp
 from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, require_permission
 from ...services.admin_service import get_user_permissions_sync, is_superadmin_sync, resolve_session_cache
 
@@ -101,7 +102,7 @@ class BroadcastLogHandler(logging.Handler):
 
             msg = self.format(record)
             entry = {
-                "timestamp": datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": iso_timestamp(datetime.fromtimestamp(record.created, timezone.utc)),
                 "level": record.levelname,
                 "logger": record.name,
                 "message": msg,

@@ -1,3 +1,4 @@
+import { kafedraNow } from "../clock";
 // Режим демонстрации раздела «Дежурства» (как табло АРГУСа): на весь экран — дежурный по кафедре и суточный наряд.
 // Открывается в отдельной вкладке, сам обновляется раз в минуту и в полночь переходит на новый день.
 
@@ -38,9 +39,9 @@ function readDark() {
 }
 
 function useNow() {
-  const [now, setNow] = useState(() => dayjs());
+  const [now, setNow] = useState(() => kafedraNow());
   useEffect(() => {
-    const t = setInterval(() => setNow(dayjs()), 1000);
+    const t = setInterval(() => setNow(kafedraNow()), 1000);
     return () => clearInterval(t);
   }, []);
   return now;
