@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { browserHarness } from '../sandbox/browserSupport.mjs'
 import { ROLE_PRESETS } from '../../src/components/admin/userRolePresets.ts'
 
-const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.6' }
+const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.7' }
 const root = {
   authenticated: true, username: 'admin-fixture', full_name: 'Тестовый администратор',
   role: 'root', is_admin: true, is_superadmin: true, permissions: ROLE_PRESETS.root,
@@ -171,7 +171,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       }))
     })
     await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
-    await admin.getByText('2.2.6.6', { exact: true }).waitFor()
+    await admin.getByText('2.2.6.7', { exact: true }).waitFor()
     await admin.getByText('Хранилище стенда').waitFor()
     assert.equal(new URL(admin.url()).pathname, '/admin')
     assert.equal(new URL(admin.url()).search, '')
@@ -276,7 +276,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.getByRole('button', { name: 'Включить тёмную тему' }).click()
     await expectDark(main, true)
     await admin.getByRole('button', { name: 'Свернуть меню' }).click()
-    await admin.getByRole('link', { name: 'Пользователи, роли и права' }).click()
+    await admin.getByRole('link', { name: 'Пользователи' }).click()
     await admin.getByText('fixture-user', { exact: true }).waitFor()
     const userSearch = admin.getByPlaceholder('Поиск по логину или ФИО')
     await userSearch.fill('unknown-user')
@@ -289,19 +289,20 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.goForward()
     await admin.getByText('fixture-user', { exact: true }).waitFor()
     await admin.goto(origin + '/admin/roles')
-    await admin.getByText('fixture-user', { exact: true }).waitFor()
+    await admin.getByRole('table', { name: 'Матрица разрешений' }).waitFor()
+    await admin.goto(origin + '/admin/users')
 
     await admin.getByRole('button', { name: 'Открыть fixture-user' }).click()
     await admin.getByRole('dialog', { name: 'Карточка пользователя' }).getByRole('combobox', { name: 'Роль', exact: true }).selectOption('root')
     await admin.getByRole('button', { name: 'Сохранить изменения' }).click()
     const rootDialog = admin.getByRole('dialog', { name: /Подтверждение назначения роли ROOT/ })
-    await rootDialog.getByPlaceholder('ARGUS-XXXX-XXXX-XXXX').waitFor()
+    await rootDialog.getByPlaceholder('ARGUS-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX').waitFor()
     assert.equal(await rootDialog.evaluate(node => getComputedStyle(node).colorScheme), 'dark')
     await rootDialog.getByRole('button', { name: 'Отмена' }).click()
 
     const pages = [
-      ['users', 'Пользователи, роли и права', 'fixture-user'],
-      ['roles', 'Пользователи, роли и права', 'fixture-user'],
+      ['users', 'Пользователи', 'fixture-user'],
+      ['roles', 'Роли и шаблоны', 'Основные модули'],
       ['settings', 'LDAP и PostgreSQL', 'Подключение к PostgreSQL (Основная база)'],
       ['schedule', 'Расписание', 'Календарь вариантов расписания (недели)'],
       ['sync', 'Импорт и синхронизация', 'Параметры селективного импорта'],

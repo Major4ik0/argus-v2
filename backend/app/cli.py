@@ -1,79 +1,59 @@
-from .core.time_format import format_local_timestamp
-# backend/app/cli.py
-# -*- coding: utf-8 -*-
-"""
-Консольная утилита управления безопасностью АРГУС.
-Запуск из директории backend/:
-  python -m app.cli get-root-code
-"""
+"""ARGUS server console tools."""
 import argparse
 import asyncio
+import json
 import sys
 
 import asyncpg
 
 from .core.config import settings
-from .services.admin_service import AdminService
+from .core.time_format import format_local_timestamp
+from .services.protected_config import canonical_config
+from .services.secure_approval import CONFIG_TARGETS, USER_ACTIONS, ApprovalDenied, issue
 
 
-async def _cmd_get_root_code(ttl_seconds: int, target_username: str | None) -> int:
+async def generate(args):
+    action = "grant_root" if args.command == "get-root-code" else args.action
+    if args.command == "get-root-code":
+        target = args.user
+    elif action in USER_ACTIONS:
+        target = args.target
+    else:
+        target = CONFIG_TARGETS[action]
+    if not target:
+        raise ValueError("Укажите целевой логин")
+    params = canonical_config(action, json.load(sys.stdin)) if action in CONFIG_TARGETS else None
     conn = await asyncpg.connect(
-        host=settings.DB_HOST,
-        port=settings.DB_PORT,
-        user=settings.DB_USER,
-        password=settings.DB_PASSWORD,
-        database=settings.DB_NAME,
+        host=settings.DB_HOST, port=settings.DB_PORT, user=settings.DB_USER, password=settings.DB_PASSWORD,
+        database=settings.DB_NAME, timeout=5,
     )
     try:
-        service = AdminService(conn)
-        await service.init_tables_and_seed()
-        code, expires_at = await service.create_root_code(
-            ttl_seconds=ttl_seconds,
-            created_by="cli",
-            target_username=target_username,
-        )
-        exp_local = format_local_timestamp(expires_at, "%Y-%m-%d %H:%M:%S %Z")
-        print("\n============================================================")
-        print("  АРГУС — Одноразовый код подтверждения назначения роли ROOT")
-        print("============================================================")
-        print(f"  Код подтверждения : {code}")
-        print(f"  Действует до      : {exp_local} ({ttl_seconds // 60} мин)")
-        if target_username:
-            print(f"  Целевой логин     : {target_username.strip().lower()}")
-        else:
-            print("  Целевой логин     : любой пользователь (одноразово)")
-        print("  Важно             : код одноразовый и действует только 1 раз.")
-        print("============================================================\n")
-        return 0
+        async with conn.transaction():
+            code, expires = await issue(conn, args.actor, action, target, params, ttl=args.ttl)
     finally:
         await conn.close()
+    print(code)
+    print("Действует до", format_local_timestamp(expires, "%Y-%m-%d %H:%M:%S %Z"))
+    return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m app.cli", description="Утилита администратора АРГУС")
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
-
-    root_code_cmd = sub.add_parser(
-        "get-root-code",
-        help="Сгенерировать одноразовый код подтверждения для назначения роли root",
-    )
-    root_code_cmd.add_argument(
-        "--ttl",
-        type=int,
-        default=600,
-        help="Время жизни кода в секундах (по умолчанию 600 = 10 минут)",
-    )
-    root_code_cmd.add_argument(
-        "--user",
-        dest="target_user",
-        default=None,
-        help="Опциональная привязка кода к конкретному логину",
-    )
-
+    legacy = sub.add_parser("get-root-code", help="Подтверждение назначения ROOT")
+    legacy.add_argument("--user", required=True)
+    approval = sub.add_parser("get-approval-code", help="Подтверждение критического действия")
+    approval.add_argument("--action", required=True, choices=sorted(USER_ACTIONS | CONFIG_TARGETS.keys()))
+    approval.add_argument("--target")
+    for command in (legacy, approval):
+        command.add_argument("--actor", required=True, help="Логин инициатора ROOT")
+        command.add_argument("--ttl", type=int, default=300, help="Срок действия в секундах")
     args = parser.parse_args(argv)
-    if args.command == "get-root-code":
-        return asyncio.run(_cmd_get_root_code(max(60, args.ttl), args.target_user))
-    return 1
+    try:
+        return asyncio.run(generate(args))
+    except (ApprovalDenied, ValueError, KeyError, TypeError, OSError, asyncpg.PostgresError):
+        print("Код не выпущен. Проверьте действие, параметры, активный ROOT и подключение к БД.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

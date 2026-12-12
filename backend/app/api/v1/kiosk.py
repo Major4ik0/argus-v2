@@ -323,7 +323,7 @@ async def delete_teacher_biometrics(
 
 @router.get("/biometrics/status", response_model=List[TeacherBiometricStatusItem], summary="Статус биометрии всех преподавателей")
 async def get_teachers_biometrics_status(
-    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Возвращает список преподавателей с отметкой о наличии фото и эмбеддинга."""
@@ -333,7 +333,7 @@ async def get_teachers_biometrics_status(
 
 @router.get("/teachers-biometrics", response_model=List[TeacherBiometricStatusItem], summary="Список преподавателей с биометрией и визитами", include_in_schema=False)
 async def get_teachers_biometrics_alias(
-    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     return await get_teachers_biometrics_status(actor=actor, conn=conn)
@@ -422,7 +422,7 @@ async def get_kiosk_settings(
 async def update_kiosk_settings(
     payload: KioskSettingsSchema,
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Обновление параметров камеры и табло с авто-перезапуском видеопотока при необходимости."""

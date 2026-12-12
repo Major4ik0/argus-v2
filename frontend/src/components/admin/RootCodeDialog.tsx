@@ -1,102 +1,84 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { KeyRound, Loader2, X } from 'lucide-react'
 
-interface Props {
-  username: string
-  onClose: () => void
-  onConfirm: (code: string) => Promise<boolean>
+export type ApprovalAction = 'grant_root' | 'revoke_root' | 'disable_root' | 'delete_root' | 'database' | 'source_database' | 'ldap'
+
+const TITLES: Record<ApprovalAction, string> = {
+  grant_root: 'Подтверждение назначения роли ROOT',
+  revoke_root: 'Подтверждение снятия роли ROOT',
+  disable_root: 'Подтверждение отключения ROOT',
+  delete_root: 'Подтверждение удаления ROOT',
+  database: 'Подтверждение изменения основной PostgreSQL',
+  source_database: 'Подтверждение изменения источника PostgreSQL',
+  ldap: 'Подтверждение изменения LDAP/AD',
 }
 
-export function RootCodeDialog({ username, onClose, onConfirm }: Props) {
-  const [rootCodeInput, setRootCodeInput] = useState('')
-  const [rootCodeSubmitting, setRootCodeSubmitting] = useState(false)
+interface Props {
+  username?: string
+  action?: ApprovalAction
+  summary?: string
+  onClose: () => void
+  onConfirm: (code: string, verificationPassword: string) => Promise<boolean>
+}
+
+export function RootCodeDialog({ username, action = 'grant_root', summary, onClose, onConfirm }: Props) {
+  const [code, setCode] = useState('')
+  const [password, setPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [failure, setFailure] = useState('')
   const pending = useRef(false)
 
-  async function handleConfirmRootCode(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault()
-    if (pending.current || !rootCodeInput.trim()) return
+    if (pending.current || !code.trim()) return
     pending.current = true
-    setRootCodeSubmitting(true)
+    setSubmitting(true)
+    setFailure('')
     try {
-      if (await onConfirm(rootCodeInput.trim())) onClose()
+      if (await onConfirm(code.trim(), password)) onClose()
+      else setFailure('Действие отклонено. Проверьте код и параметры операции.')
     } finally {
       pending.current = false
-      setRootCodeSubmitting(false)
+      setSubmitting(false)
+      setCode('')
+      setPassword('')
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-[100] bg-slate-950/60 flex items-center justify-center p-4">
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="root-code-title"
-        onSubmit={handleConfirmRootCode}
-        className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 space-y-4"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-800 flex items-center justify-center text-rose-600 dark:text-rose-300">
-              <KeyRound className="w-5 h-5" />
-            </div>
-            <div>
-              <h4 id="root-code-title" className="text-sm font-bold text-slate-900 dark:text-slate-100">Подтверждение назначения роли ROOT</h4>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Пользователь: {username}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            aria-label="Закрыть"
-            onClick={onClose}
-            disabled={rootCodeSubmitting}
-            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
-          <div>Для выдачи максимальных прав выполните в консоли сервера команду:</div>
-          <code className="block px-2.5 py-1.5 bg-slate-900 text-emerald-400 rounded-lg font-mono text-[11px]">
-            python -m app.cli get-root-code
-          </code>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Полученный одноразовый код действует 10 минут.
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Одноразовый код подтверждения</label>
-          <input
-            type="text"
-            required
-            autoFocus
-            placeholder="ARGUS-XXXX-XXXX-XXXX"
-            value={rootCodeInput}
-            onChange={(e) => setRootCodeInput(e.target.value)}
-            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-mono uppercase focus:ring-2 focus:ring-rose-500 focus:outline-none"
-          />
-        </div>
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={rootCodeSubmitting}
-            className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition"
-          >
-            Отмена
-          </button>
-          <button
-            type="submit"
-            disabled={rootCodeSubmitting || !rootCodeInput.trim()}
-            className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition disabled:opacity-50 flex items-center gap-1.5"
-          >
-            {rootCodeSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>Подтвердить и выдать ROOT</span>
-          </button>
-        </div>
-      </form>
-    </div>
-  )
+  return <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4">
+    <form role="dialog" aria-modal="true" aria-labelledby="root-code-title" onSubmit={submit}
+      className="w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+      <div className="flex items-start justify-between gap-2">
+        <h4 id="root-code-title" className="flex items-center gap-2 text-sm font-semibold">
+          <KeyRound size={17} />{TITLES[action]}
+        </h4>
+        <button type="button" className="admin-button" aria-label="Закрыть" onClick={onClose} disabled={submitting}><X size={15} /></button>
+      </div>
+      {summary && <p className="break-all text-xs text-slate-600 dark:text-slate-300">{summary}</p>}
+      {username && <p className="break-all text-xs text-slate-600 dark:text-slate-300">{username}</p>}
+      <p className="text-xs">Получите одноразовый код в консоли сервера. Срок действия по умолчанию — 5 минут.</p>
+      <code className="block rounded bg-slate-100 p-2 text-xs dark:bg-slate-800">
+        python -m app.cli get-approval-code --action {action} --actor "$ROOT_LOGIN"
+            {username ? ' --target "$TARGET_LOGIN"' : ' < "$PROTECTED_JSON"'}
+      </code>
+      <label className="grid gap-1 text-xs font-medium">Одноразовый код
+        <input type="password" autoComplete="off" required autoFocus value={code} maxLength={50}
+          placeholder="ARGUS-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX" onChange={event => setCode(event.target.value)}
+          className="rounded border border-slate-300 bg-white p-2 font-mono dark:border-slate-700 dark:bg-slate-950" />
+      </label>
+      {action === 'ldap' && <label className="grid gap-1 text-xs font-medium">Доменный пароль инициатора ROOT
+        <input type="password" autoComplete="current-password" required value={password}
+          onChange={event => setPassword(event.target.value)}
+          className="rounded border border-slate-300 bg-white p-2 dark:border-slate-700 dark:bg-slate-950" />
+      </label>}
+      {failure && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{failure}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" disabled={submitting} onClick={onClose} className="admin-button">Отмена</button>
+        <button type="submit" disabled={submitting || !code.trim()}
+          className="flex items-center gap-2 rounded bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
+          {submitting && <Loader2 className="animate-spin" size={15} />}Подтвердить
+        </button>
+      </div>
+    </form>
+  </div>
 }

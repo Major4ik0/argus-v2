@@ -3,7 +3,8 @@ import axios from 'axios'
 import { History, Lock, Save, ShieldCheck, Trash2 } from 'lucide-react'
 import { InlineNotice } from '../InlineNotice'
 import { formatArgusTimestamp } from '../../utils/argusTime'
-import { RootCodeDialog } from './RootCodeDialog'
+import { roleName, type AccessEntry } from './accessControl'
+import { RootCodeDialog, type ApprovalAction } from './RootCodeDialog'
 import { ACTION_PERMS, TAB_PERMS } from './userPermissionLabels'
 import { requestError, userPath, usersApi } from '../../api'
 import type { AdminPermissions, AdminUserItem } from './types'
@@ -64,8 +65,8 @@ function UserRules({ username }: { username: string }) {
   </ul> : <p className="text-sm">Действующих ограничений для пользователя нет.</p>
 }
 
-function ProfileForm({ user, isRoot, busy, onSave }: {
-  user: Detail; isRoot: boolean; busy: boolean
+function ProfileForm({ user, isRoot, busy, onSave, roles }: {
+  user: Detail; isRoot: boolean; busy: boolean; roles: AccessEntry[]
   onSave: (fields: Record<string, string | boolean>, nextRole: string) => void
 }) {
   const [name, setName] = useState(user.full_name ?? '')
@@ -91,7 +92,8 @@ function ProfileForm({ user, isRoot, busy, onSave }: {
       <label className="grid gap-1 text-xs font-medium">ФИО<input className={field} value={name} maxLength={255} onChange={event => setName(event.target.value)} /></label>
       <label className="grid gap-1 text-xs font-medium">Роль
         <select aria-label="Роль" className={field} value={role} onChange={event => setRole(event.target.value)}>
-          {['user', 'laborant', 'admin', ...(isRoot || user.role === 'root' ? ['root'] : [])].map(value => <option key={value}>{value}</option>)}
+          {['user', 'laborant', 'admin', ...roles.filter(item => !item.system).map(item => item.id),
+            ...(isRoot || user.role === 'root' ? ['root'] : [])].map(value => <option value={value} key={value}>{roleName(value, roles)}</option>)}
         </select>
       </label>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)} />Активная учётная запись</label>
@@ -100,8 +102,9 @@ function ProfileForm({ user, isRoot, busy, onSave }: {
   </form>
 }
 
-function PermissionForm({ user, disabled, save }: {
+function PermissionForm({ user, disabled, save, reset, isRoot }: {
   user: Detail; disabled: boolean; save: (patch: Partial<AdminPermissions>) => Promise<boolean>
+  reset: () => Promise<boolean>; isRoot: boolean
 }) {
   const [edits, setEdits] = useState<Partial<AdminPermissions>>({})
   const displayed = { ...user.permissions, ...edits }
@@ -124,21 +127,38 @@ function PermissionForm({ user, disabled, save }: {
         <section key={title} className="space-y-2">
           <h4 className="text-sm font-semibold">{title}</h4>
           <div className="grid grid-cols-2 gap-2 text-xs">
-            {permissions.map(([permission, label]) => <label key={permission} className="flex items-center gap-2">
-              <input type="checkbox" checked={Boolean(displayed[permission])}
-                onChange={event => change(permission, event.target.checked)} />{label}
-            </label>)}
+            {permissions.map(([permission, label]) => {
+              const individual = edits[permission] ?? user.permission_overrides?.[permission]
+              const inherited = user.role_permissions?.[permission] ?? user.permissions[permission]
+              const source = individual === undefined ? 'От роли' : individual ? 'Индивидуально разрешено' : 'Индивидуально запрещено'
+              return <label key={permission} className="flex items-start gap-2">
+                <input type="checkbox" className="mt-0.5" checked={Boolean(displayed[permission])}
+                  disabled={permission === 'tab_security' && !isRoot}
+                  onChange={event => change(permission, event.target.checked)} />
+                <span>{label}{permission === 'tab_security' && <Lock size={12} className="ml-1 inline" aria-label="Защищено" />}
+                  <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                    {source} · роль: {inherited ? 'да' : 'нет'}
+                  </span>
+                </span>
+              </label>
+            })}
           </div>
         </section>)}
-      <button type="submit" className="admin-button disabled:opacity-40" disabled={!Object.keys(edits).length}>
-        <Save size={16} /> Сохранить разрешения
-      </button>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="admin-button disabled:opacity-40" disabled={!Object.keys(edits).length}>
+          <Save size={16} /> Сохранить разрешения
+        </button>
+        {Object.keys(user.permission_overrides ?? {}).length > 0 && <button type="button" className="admin-button"
+          onClick={async () => { if (window.confirm('Сбросить индивидуальные разрешения и запреты?') && await reset()) setEdits({}) }}>
+          Сбросить до значений роли
+        </button>}
+      </div>
     </fieldset>
   </form>
 }
 
-export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDeleted }: {
-  username: string; isRoot: boolean; canAudit: boolean; onProfileSaved: () => void; onDeleted: () => void
+export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDeleted, roles }: {
+  username: string; isRoot: boolean; canAudit: boolean; onProfileSaved: () => void; onDeleted: () => void; roles: AccessEntry[]
 }) {
   const [user, setUser] = useState<Detail>()
   const [section, setSection] = useState<Section>('profile')
@@ -146,7 +166,7 @@ export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDele
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string }>()
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [rootDraft, setRootDraft] = useState<Record<string, string | boolean>>()
+  const [rootDraft, setRootDraft] = useState<{ action: ApprovalAction; fields?: Record<string, string | boolean> }>()
   const pending = useRef(false)
   const path = userPath(username)
 
@@ -201,13 +221,23 @@ export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDele
     return saved
   }
 
-  function changePermissions(patch: Partial<AdminPermissions>) {
+  function changePermissions(patch?: Partial<AdminPermissions>) {
     return mutation(async () => {
       const { data } = await axios.put<{ user: Partial<Detail> }>(path + '/permissions',
-        { permission_patch: patch }, requestOptions)
+        patch ? { permission_patch: patch } : { reset_overrides: true }, requestOptions)
       setUser(current => current && { ...current, ...data.user })
       success('Разрешения обновлены')
     }, 'Не удалось сохранить разрешение')
+  }
+
+  function deleteAccount(code?: string) {
+    return mutation(async () => {
+      await axios.delete(path, {
+        ...requestOptions, params: { expected_updated_at: revision },
+        headers: code ? { 'X-Argus-Approval': code } : undefined,
+      })
+      onDeleted()
+    }, 'Не удалось удалить пользователя')
   }
 
   function changeTavern(enabled: boolean) {
@@ -238,8 +268,10 @@ export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDele
     {notice?.type === 'error' && <button className="admin-button" disabled={busy}
       onClick={() => setReload(value => value + 1)}>Обновить карточку</button>}
     {section === 'profile' && <>
-      <ProfileForm key={revision} user={user} isRoot={isRoot} busy={busy} onSave={(fields, role) => {
-        if (role === 'root' && user.role !== 'root') setRootDraft(fields)
+      <ProfileForm key={revision} user={user} isRoot={isRoot} roles={roles} busy={busy} onSave={(fields, role) => {
+        if (role === 'root' && user.role !== 'root') setRootDraft({ action: 'grant_root', fields })
+        else if (role !== 'root' && user.role === 'root') setRootDraft({ action: 'revoke_root', fields })
+        else if (user.role === 'root' && fields.is_active === false) setRootDraft({ action: 'disable_root', fields })
         else void saveProfile(fields)
       }} />
       {!canEdit && <p className="flex items-center gap-2 text-xs"><Lock size={15} /> Изменять ROOT может только ROOT.</p>}
@@ -247,17 +279,17 @@ export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDele
         {confirmDelete ? <div className="flex flex-wrap items-center gap-2 text-xs">
           <span>Удалить учётную запись?</span>
           <button type="button" className="admin-button text-rose-700 dark:text-rose-300" disabled={busy}
-            onClick={() => void mutation(async () => {
-              await axios.delete(path, { ...requestOptions, params: { expected_updated_at: revision } })
-              onDeleted()
-            }, 'Не удалось удалить пользователя')}>Подтвердить удаление</button>
+            onClick={() => {
+              if (user.role === 'root') setRootDraft({ action: 'delete_root' })
+              else void deleteAccount()
+            }}>Подтвердить удаление</button>
           <button type="button" className="admin-button" disabled={busy} onClick={() => setConfirmDelete(false)}>Отмена</button>
         </div> : <button type="button" className="admin-button text-rose-700 dark:text-rose-300" disabled={busy}
           onClick={() => setConfirmDelete(true)}><Trash2 size={15} /> Удалить пользователя</button>}
       </div>}
     </>}
     {section === 'permissions' && <PermissionForm user={user} disabled={busy || !canEdit || user.role === 'root'}
-      save={changePermissions} />}
+      save={changePermissions} reset={() => changePermissions()} isRoot={isRoot} />}
     {section === 'games' && isRoot && <div className="space-y-4">
       {typeof user.tavern_access === 'boolean' && <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={user.tavern_access} disabled={busy} onChange={event => changeTavern(event.target.checked)} />
@@ -266,11 +298,8 @@ export function UserDetails({ username, isRoot, canAudit, onProfileSaved, onDele
       <UserRules username={username} />
     </div>}
     {section === 'history' && canAudit && <UserHistory username={username} />}
-    {rootDraft && isRoot && <RootCodeDialog username={username} onClose={() => setRootDraft(undefined)}
-      onConfirm={async code => {
-        const saved = await saveProfile(rootDraft, code)
-        if (!saved) setRootDraft(undefined)
-        return saved
-      }} />}
+    {rootDraft && isRoot && <RootCodeDialog action={rootDraft.action} username={username}
+      onClose={() => setRootDraft(undefined)}
+      onConfirm={code => rootDraft.fields ? saveProfile(rootDraft.fields, code) : deleteAccount(code)} />}
   </div>
 }

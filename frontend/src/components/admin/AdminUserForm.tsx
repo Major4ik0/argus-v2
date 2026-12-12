@@ -4,12 +4,13 @@ import { UserPlus } from 'lucide-react'
 import { RootCodeDialog } from './RootCodeDialog'
 import { ACTION_PERMS, TAB_PERMS } from './userPermissionLabels'
 import { ROLE_PRESETS } from './userRolePresets'
+import { roleName, type AccessEntry } from './accessControl'
 import type { AdminPermissions, UserRoleType } from './types'
 
 interface NewUser {
   username: string
   fullName: string
-  role: UserRoleType
+  role: string
   permissions: AdminPermissions
 }
 
@@ -18,14 +19,15 @@ export type AddAdminUser = (user: NewUser, rootCode?: string) => Promise<boolean
 interface Props {
   isActorRoot: boolean
   handleAddAdmin: AddAdminUser
+  roles: AccessEntry[]
 }
 
 export const AdminUserForm = memo(function AdminUserForm({
-  isActorRoot, handleAddAdmin,
+  isActorRoot, handleAddAdmin, roles,
 }: Props) {
   const [newAdminLogin, setNewAdminLogin] = useState('')
   const [newAdminFullName, setNewAdminFullName] = useState('')
-  const [newAdminRole, setRole] = useState<UserRoleType>('user')
+  const [newAdminRole, setRole] = useState('user')
   const [newAdminPerms, setNewAdminPerms] = useState(ROLE_PRESETS.user)
   const [rootDraft, setRootDraft] = useState<NewUser | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -33,9 +35,16 @@ export const AdminUserForm = memo(function AdminUserForm({
   const pending = useRef(false)
   const username = newAdminLogin.trim().toLowerCase()
 
-  function setNewAdminRole(role: UserRoleType) {
+  function setNewAdminRole(role: string) {
     setRole(role)
-    setNewAdminPerms(ROLE_PRESETS[role])
+    const custom = roles.find(entry => entry.id === role && !entry.system)
+    if (custom) {
+      const flags = { ...ROLE_PRESETS.user }
+      for (const [key] of [...ACTION_PERMS, ...TAB_PERMS]) flags[key] = Boolean(custom.permissions[key])
+      setNewAdminPerms(flags)
+    } else {
+      setNewAdminPerms(ROLE_PRESETS[role as UserRoleType])
+    }
   }
 
   async function submit(user: NewUser, rootCode?: string) {
@@ -102,13 +111,11 @@ export const AdminUserForm = memo(function AdminUserForm({
             aria-label="Роль нового пользователя"
             disabled={submitting}
             value={newAdminRole}
-            onChange={(e) => setNewAdminRole(e.target.value as UserRoleType)}
+            onChange={(e) => setNewAdminRole(e.target.value)}
             className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
-            <option value="user">user</option>
-            <option value="laborant">laborant</option>
-            <option value="admin">admin</option>
-            {isActorRoot && <option value="root">root (по коду CLI)</option>}
+            {['user', 'laborant', 'admin', ...roles.filter(item => !item.system).map(item => item.id),
+              ...(isActorRoot ? ['root'] : [])].map(role => <option value={role} key={role}>{roleName(role, roles)}</option>)}
           </select>
           <button
             type="submit"

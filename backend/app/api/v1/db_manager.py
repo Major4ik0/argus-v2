@@ -356,7 +356,7 @@ async def create_table_row(
     table_name: str,
     payload: Dict[str, Any],
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -441,7 +441,7 @@ async def update_table_row(
     record_id: int,
     payload: Dict[str, Any],
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_edit_schedule")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Обновление строки по ее первичному ключу."""

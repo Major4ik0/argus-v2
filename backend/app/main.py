@@ -79,6 +79,7 @@ async def lifespan(app: FastAPI):
         on_biometrics_sync=_on_biometrics_sync,
         on_settings_sync=_on_settings_sync,
     )
+    app.state.event_bus_listener = event_bus_listener
     event_bus_listener.start()
 
     def db_log_callback(teacher_id: int, confidence: float):

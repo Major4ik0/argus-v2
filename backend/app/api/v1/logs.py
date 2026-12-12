@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
+import re
 import asyncio
 import threading
 from datetime import datetime, timezone
@@ -118,6 +119,27 @@ broadcast_log_handler = BroadcastLogHandler(log_buffer, log_ws_manager)
 broadcast_log_handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
 
 
+class RedactQueryCredentials(logging.Filter):
+    # Credentials still accepted in legacy URL parameters must stay out of both
+    # access logging and the administrative WebSocket stream.
+    secret_query = re.compile(r"""([?&](?:token|auth_token|session_token|password|root_code|approval_code)=)[^&\s"']+""", re.I)
+
+    @classmethod
+    def redact(cls, value):
+        return cls.secret_query.sub(lambda match: match[1] + "[redacted]", value)
+
+    def filter(self, record):
+        if isinstance(record.msg, str):
+            record.msg = self.redact(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self.redact(argument) if isinstance(argument, str) else argument
+                                for argument in record.args)
+        return True
+
+
+redact_query_credentials = RedactQueryCredentials()
+
+
 def setup_log_broadcaster(loop: asyncio.AbstractEventLoop):
     """Регистрация обработчика логов в корневом логгере и настройка цикла событий."""
     log_ws_manager.set_loop(loop)
@@ -127,6 +149,7 @@ def setup_log_broadcaster(loop: asyncio.AbstractEventLoop):
     # Также подключаем к логгерам uvicorn (у которых propagate=False) и argus
     for log_name in ("uvicorn", "uvicorn.error", "uvicorn.access", "argus", "fastapi"):
         l = logging.getLogger(log_name)
+        l.addFilter(redact_query_credentials)
         if not l.propagate and broadcast_log_handler not in l.handlers:
             l.addHandler(broadcast_log_handler)
 
@@ -136,7 +159,7 @@ async def logs_websocket_endpoint(
     websocket: WebSocket,
     token: Optional[str] = Query(None),
 ):
-    tok = (token or "").strip() or (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip()
+    tok = (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip() or (token or "").strip()
 
     async def authorized() -> bool:
         if not tok:

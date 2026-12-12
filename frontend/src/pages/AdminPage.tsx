@@ -9,11 +9,13 @@ import { InlineNotice } from '../components/InlineNotice'
 import { ArgusBrand } from '../components/ArgusBrand'
 import { SiteThemeButton } from '../components/SiteThemeButton'
 import { useSiteTheme } from '../utils/siteTheme'
+import { roleNames } from '../components/admin/accessControl'
 import type { AdminPermissions, AdminTabKey } from '../components/admin/types'
 import { argusNow, formatArgusTime, useArgusClock } from '../utils/argusTime'
 import '../components/admin/adminLayout.css'
 
 const AdminPanel = lazy(() => import('./AdminPanel'))
+const AccessRoles = lazy(() => import('../components/admin/AccessRoles'))
 const AdminUserManager = lazy(() => import('../components/admin/AdminUserManager'))
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview'))
 
@@ -22,6 +24,7 @@ interface Identity {
   username: string
   full_name: string
   role: string
+  role_name?: string
   permissions: AdminPermissions
 }
 
@@ -38,7 +41,8 @@ const groups: Array<{ title: string; items: NavigationItem[] }> = [
     { path: '/admin', label: 'Главная', icon: House },
   ] },
   { title: 'Пользователи и доступ', items: [
-    { path: '/admin/users', label: 'Пользователи, роли и права', icon: Users, tab: 'security', permission: 'tab_security' },
+    { path: '/admin/users', label: 'Пользователи', icon: Users, tab: 'security', permission: 'tab_security' },
+    { path: '/admin/roles', label: 'Роли и шаблоны', icon: Shield, tab: 'roles', permission: 'tab_security' },
     { path: '/admin/access', label: 'Ограничения доступа и игр', icon: Shield, tab: 'gameRestrictions' },
   ] },
   { title: 'Учебный процесс', items: [
@@ -62,7 +66,7 @@ const groups: Array<{ title: string; items: NavigationItem[] }> = [
 
 function pathName() {
   const path = location.pathname.replace(/\/+$/, '')
-  return path === '/admin/roles' ? '/admin/users' : path
+  return path
 }
 
 type Access = Identity | 'loading' | 'signedOut' | 'unavailable'
@@ -256,10 +260,10 @@ function AdminWorkspace({ identity, siteTheme }: {
             <ServerClock ready={ready} timeZone={timeZone} />
             <div className="admin-identity">
               <strong title={identity.username}>{identity.full_name || identity.username}</strong>
-              <span>{identity.role.toUpperCase()}</span>
+              <span>{identity.role_name || roleNames[identity.role] || identity.role}</span>
             </div>
             <SiteThemeButton theme={siteTheme.theme} onToggle={() => siteTheme.toggleTheme(allows('can_manage_theming'))} />
-            {(allows('can_view_admin') || allows('can_manage_kiosk')) && <ReloadScreens />}
+            {allows('can_manage_kiosk') && <ReloadScreens />}
             <a href="/" className="admin-return"><ArrowLeft size={16} aria-hidden="true" /> Расписание</a>
           </div>
         </header>
@@ -267,7 +271,8 @@ function AdminWorkspace({ identity, siteTheme }: {
           <h1 className="admin-page-title">{title}</h1>
           <Suspense fallback={<p role="status">Загрузка раздела…</p>}>
             {tab === 'security' && <AdminUserManager isRoot={identity.role === 'root'} canAudit={allows('tab_audit')} />}
-            {tab && tab !== 'security' && <AdminPanel selectedTab={tab} effectiveRole={identity.role} />}
+            {tab === 'roles' && <AccessRoles isRoot={root} />}
+            {tab && tab !== 'security' && tab !== 'roles' && <AdminPanel selectedTab={tab} effectiveRole={identity.role} />}
             {path === '/admin' && <AdminOverview version={version}
               canSeeUserCount={allows('tab_security')} canMonitor={allows('tab_monitoring')} />}
             {!item && <p role="alert" className="admin-card">

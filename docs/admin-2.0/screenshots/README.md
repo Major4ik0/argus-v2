@@ -1,5 +1,16 @@
 # Скриншоты АРГУС Admin 2.0
 
+## Этап 004 · v2.2.6.7
+
+Playwright/Chromium, production-сборка. Учётные записи, роли, параметры служб и изменения вымышлены. Снимки сделаны в области просмотра 1366×768.
+
+| Экран | Светлая тема | Тёмная тема |
+| --- | --- | --- |
+| Матрица разрешений | [PNG](stage-004-light-matrix.png) | [PNG](stage-004-dark-matrix.png) |
+| Шаблоны | [PNG](stage-004-light-templates.png) | [PNG](stage-004-dark-templates.png) |
+| Просмотр массовых изменений | [PNG](stage-004-light-bulk.png) | [PNG](stage-004-dark-bulk.png) |
+| Secure Approval для LDAP | [PNG](stage-004-light-approval.png) | [PNG](stage-004-dark-approval.png) |
+
 ## Этап 003 · v2.2.6.6
 
 Playwright/Chromium, production-сборка и синтетические учётные записи. Указаны размеры области просмотра.

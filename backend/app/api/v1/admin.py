@@ -11,8 +11,8 @@ from typing import List, Dict, Any, Literal, Optional
 from datetime import date, datetime, timedelta, timezone
 import cv2
 import asyncpg
-from fastapi import APIRouter, HTTPException, Depends, status, Query, Request, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Depends, status, Header, Query, Request, Response
+from pydantic import BaseModel, SecretStr
 
 from ...core.time_format import iso_timestamp, utc_now
 from ...services.ad_auth import authenticate_ad_with_profile, _extract_short_username
@@ -31,11 +31,17 @@ from ...services.admin_service import (
     normalize_role,
     resolve_session_cache,
 )
-from ...core.config import settings, DB_CONFIG_PATH, write_db_config_file, write_security_config_file
-from ...core.database import db_connection, get_db_connection, restart_db_pool
+from ...core.config import (
+    settings, DB_CONFIG_PATH, _write_json_file, write_db_config_file, write_security_config_file,
+)
+from ...core import database as db_module
+from ...core.database import db_connection, get_db_connection
 from ...core.sql_utils import MILITARY_RANK_TITLE_EXPR
 from ...services.health_service import build_health_status, get_server_disk_status
 from ...services.resource_monitor import resource_monitor
+from ...services.protected_config import (
+    CONFIG_LOCK, approve_config, authorize_config_write, connection_options, record_config_result, test_postgres, validated_config, verify_config_actor,
+)
 from ...core.security import (
     ARGUS_SESSION_COOKIE,
     AuthenticatedUser,
@@ -53,9 +59,11 @@ from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_ev
 from ...services.settings_service import settings_service, UnifiedConfigSchema
 from ...repositories.kiosk import KioskRepository
 from .logs import router as logs_router
+from .access_control import router as access_control_router
 
 router = APIRouter()
 router.include_router(logs_router)
+router.include_router(access_control_router, prefix="/access-control")
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "site_settings.json")
@@ -173,6 +181,7 @@ class AddAdminRequest(BaseModel):
 
 
 class UpdatePermissionsRequest(BaseModel):
+    reset_overrides: bool = False
     permission_patch: Optional[AdminPermissions] = None
     permissions: Optional[AdminPermissions] = None
     custom_permissions: Optional[AdminPermissions] = None
@@ -397,6 +406,7 @@ async def get_my_permissions(
         "username": username,
         "full_name": db_user.get("full_name") or username,
         "role": user_role,
+        "role_name": db_user.get("role_name"),
         "is_admin": user_is_admin,
         "is_superadmin": user_is_root,
         "permissions": perms,
@@ -442,7 +452,7 @@ async def list_user_page(
     actor: AuthenticatedUser = Depends(require_user_manager),
     conn: asyncpg.Connection = Depends(get_db_connection),
     q: str = Query("", max_length=100),
-    role: Literal["root", "admin", "laborant", "user"] | None = None,
+    role: str | None = Query(None, pattern=r"^(root|admin|laborant|user|role_[0-9a-f]{24})$"),
     active: bool | None = None,
     source: Literal["ldap", "other"] | None = None,
     page: int = Query(1, ge=1),
@@ -662,13 +672,17 @@ async def update_permissions(
     u = username.strip().lower()
     raw_perms = payload.custom_permissions or payload.permissions
     patch = payload.permission_patch
+    if payload.reset_overrides and (raw_perms is not None or patch is not None or any(
+        value is not None for value in (payload.role, payload.full_name, payload.is_active, payload.root_code)
+    )):
+        raise HTTPException(400, "Сброс индивидуальных настроек должен быть отдельным запросом")
     if patch is not None and (raw_perms is not None or any(
         value is not None for value in (payload.role, payload.full_name, payload.is_active, payload.root_code)
     )):
         raise HTTPException(400, "Частичное изменение прав должно быть отдельным запросом")
-    if raw_perms is None and patch is None:
+    if raw_perms is None and patch is None and not payload.reset_overrides:
         raise HTTPException(status_code=400, detail="Не передан объект прав permissions")
-    perms_dump = patch.model_dump(exclude_unset=True) if patch is not None else raw_perms.model_dump()
+    perms_dump = patch.model_dump(exclude_unset=True) if patch is not None else raw_perms.model_dump() if raw_perms is not None else None
 
     service = AdminService(conn)
     try:
@@ -676,6 +690,7 @@ async def update_permissions(
             username=u,
             permissions=perms_dump,
             merge_permissions=patch is not None,
+            reset_permissions=payload.reset_overrides,
             role=payload.role,
             full_name=payload.full_name,
             is_active=payload.is_active,
@@ -684,7 +699,7 @@ async def update_permissions(
             root_code=payload.root_code,
         )
         if not updated:
-            if patch is not None:
+            if patch is not None or payload.reset_overrides:
                 raise HTTPException(404, "Пользователь не найден")
             updated = await service.upsert_user(
                 username=u,
@@ -709,7 +724,7 @@ async def update_permissions(
         action_type="USER_PERMISSIONS_UPDATE",
         entity_type="argus_users",
         entity_id=u,
-        details={"role": payload.role, "permissions": perms_dump},
+        details={"role": payload.role, "permissions": perms_dump, "reset": payload.reset_overrides},
     )
     return {
         "success": True,
@@ -719,6 +734,8 @@ async def update_permissions(
             "permissions": updated["permissions"],
             "custom_permissions": updated["custom_permissions"],
             "updated_at": updated["updated_at"],
+            "role_permissions": updated["role_permissions"],
+            "permission_overrides": updated["permission_overrides"],
         },
     }
 
@@ -730,6 +747,7 @@ async def remove_admin(
     actor: AuthenticatedUser = Depends(require_user_manager),
     conn: asyncpg.Connection = Depends(get_db_connection),
     expected_updated_at: str | None = None,
+    approval_code: str | None = Header(None, alias="X-Argus-Approval"),
 ):
     u = username.strip().lower()
     service = AdminService(conn)
@@ -739,6 +757,7 @@ async def remove_admin(
             actor_username=actor.username,
             actor_role=actor.role,
             expected_updated_at=expected_updated_at,
+            root_code=approval_code,
         )
     except UserConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -837,7 +856,7 @@ async def update_site_settings(
 
 @router.get("/config", summary="Получить полную конфигурацию терминала")
 async def get_admin_config(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "can_manage_kiosk", "tab_screen", "tab_camera")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_screen", "tab_camera")),
     conn: Optional[asyncpg.Connection] = Depends(get_db_connection),
 ):
     """
@@ -851,7 +870,7 @@ async def get_admin_config(
 async def update_admin_config(
     payload: Dict[str, Any],
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "can_manage_kiosk", "tab_screen", "tab_camera")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: Optional[asyncpg.Connection] = Depends(get_db_connection),
 ):
     """
@@ -875,7 +894,7 @@ async def update_admin_config(
 @router.post("/kiosk/reload", summary="Перезагрузка всех подключенных экранов табло")
 async def reload_kiosk_screens(
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "can_manage_kiosk")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """
@@ -901,6 +920,7 @@ async def reload_kiosk_screens(
 class SecurityConfigPayload(BaseModel):
     ad_server: str
     ad_domain: str
+    verification_password: SecretStr
 
 
 @router.get("/security/config", summary="Параметры доменной авторизации LDAP/AD")
@@ -918,32 +938,32 @@ async def get_security_config(
 @router.post("/security/config", summary="Сохранение параметров доменной авторизации LDAP/AD")
 async def save_security_config(
     payload: SecurityConfigPayload,
-    request: Request,
-    actor: AuthenticatedUser = Depends(require_root),
-    conn: asyncpg.Connection = Depends(get_db_connection),
+    actor: AuthenticatedUser = Depends(authorize_config_write),
+    approval_code: str | None = Header(None, alias="X-Argus-Approval"),
 ):
-    data = {
-        "ad_server": payload.ad_server.strip(),
-        "ad_domain": payload.ad_domain.strip(),
-    }
-    write_security_config_file(data)
-    settings.apply_custom_security_config(respect_env=True)
-    await log_audit_event(
-        conn,
-        request=request,
-        actor=actor,
-        action_type="SECURITY_CONFIG_UPDATE",
-        entity_type="security_config",
-        entity_id="ad",
-        level="warning",
-        details={"ad_server": data["ad_server"], "ad_domain": data["ad_domain"]},
-    )
+    async with CONFIG_LOCK:
+        proposed = validated_config("ldap", payload.model_dump())
+        await approve_config(actor, "ldap", proposed, approval_code)
+        verified, _ = await authenticate_ad_with_profile(
+            actor.username, payload.verification_password.get_secret_value(), proposed,
+        )
+        if not verified:
+            await record_config_result(actor, "ldap", False)
+            raise HTTPException(422, "Вход инициатора через предложенный LDAP не подтверждён")
+        await verify_config_actor(actor)
+        try:
+            write_security_config_file({**proposed, "_argus_approved": True})
+            settings.apply_custom_security_config(respect_env=True)
+        except OSError as error:
+            await record_config_result(actor, "ldap", False)
+            raise HTTPException(503, "Не удалось сохранить параметры LDAP") from error
+        await record_config_result(actor, "ldap", True)
     return {"success": True, "message": "Параметры LDAP/AD сохранены"}
 
 
 @router.get("/kiosk-clients")
 async def get_kiosk_client_count(
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin", "tab_monitoring")),
+    actor: AuthenticatedUser = Depends(require_permission("tab_monitoring", "tab_logs")),
 ):
     return {"active_clients": len(face_recognition_service.ws_manager.active_connections)}
 
@@ -1171,134 +1191,83 @@ async def test_database_connection(
     payload: DatabaseConfigPayload,
     actor: AuthenticatedUser = Depends(require_owner),
 ):
-    """Тестовое подключение к PostgreSQL с переданными реквизитами."""
-    actual_password = payload.password
-    if not actual_password or actual_password == "••••••••":
-        actual_password = settings.DB_PASSWORD
-
+    config = validated_config("database", payload.model_dump())
     try:
-        conn = await asyncio.wait_for(
-            asyncpg.connect(
-                host=payload.host.strip(),
-                port=int(payload.port),
-                user=payload.user.strip(),
-                password=str(actual_password),
-                database=payload.db_name.strip(),
-                timeout=3.0,
-            ),
-            timeout=3.5,
-        )
-        await conn.fetchval("SELECT 1")
-        await conn.close()
-        return {
-            "success": True,
-            "message": "Соединение с базой данных успешно установлено",
-        }
-    except asyncio.TimeoutError:
-        return {
-            "success": False,
-            "detail": "Превышено время ожидания ответа от сервера БД (таймаут 3 сек)",
-        }
-    except Exception as e:
-        err_msg = str(e).strip() or type(e).__name__
-        return {
-            "success": False,
-            "detail": f"Ошибка подключения к БД: {err_msg}",
-        }
+        await test_postgres(config)
+    except (OSError, asyncpg.PostgresError, TimeoutError, ValueError):
+        return {"success": False, "detail": "Соединение с PostgreSQL не подтверждено"}
+    return {"success": True, "message": "Соединение с базой данных успешно установлено"}
 
 
 @router.post("/database/save")
 async def save_database_config(
     payload: DatabaseConfigPayload,
     request: Request,
-    actor: AuthenticatedUser = Depends(require_owner),
+    actor: AuthenticatedUser = Depends(authorize_config_write),
+    approval_code: str | None = Header(None, alias="X-Argus-Approval"),
 ):
-    """Сохранение конфигурации БД, перезапуск пула и автозагрузка биометрии."""
-    if not payload.host or not payload.db_name or not payload.user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Поля 'Хост', 'Имя базы данных' и 'Пользователь' обязательны для заполнения",
-        )
-
-    actual_password = payload.password
-    if not actual_password or actual_password == "••••••••":
-        actual_password = settings.DB_PASSWORD
-
-    # 1. Проверяем соединение перед сохранением
-    try:
-        conn = await asyncio.wait_for(
-            asyncpg.connect(
-                host=payload.host.strip(),
-                port=int(payload.port),
-                user=payload.user.strip(),
-                password=str(actual_password),
-                database=payload.db_name.strip(),
-                timeout=3.0,
-            ),
-            timeout=3.5,
-        )
-        await conn.fetchval("SELECT 1")
-        await conn.close()
-    except asyncio.TimeoutError:
-        return {
-            "success": False,
-            "detail": "Не удалось подключиться: превышено время ожидания ответа сервера (таймаут 3 сек)",
-        }
-    except Exception as e:
-        err_msg = str(e).strip() or type(e).__name__
-        return {
-            "success": False,
-            "detail": f"Не удалось подключиться с указанными параметрами: {err_msg}",
-        }
-
-    # 2. Сохраняем в backend/data/db_config.json
-    config_dict = {
-        "host": payload.host.strip(),
-        "port": int(payload.port),
-        "db_name": payload.db_name.strip(),
-        "user": payload.user.strip(),
-        "password": str(actual_password),
-    }
-    write_db_config_file(config_dict)
-
-    # 3. Обновляем settings в памяти
-    settings.DB_HOST = config_dict["host"]
-    settings.DB_PORT = config_dict["port"]
-    settings.DB_NAME = config_dict["db_name"]
-    settings.DB_USER = config_dict["user"]
-    settings.DB_PASSWORD = config_dict["password"]
-
-    # 4. Горячая перезагрузка пула соединений
-    try:
-        new_pool = await restart_db_pool()
-        request.app.state.db_pool = new_pool
-    except Exception as e:
-        return {
-            "success": False,
-            "detail": f"Конфигурация сохранена, но возникла ошибка при перезапуске пула: {str(e)}",
-        }
-
-    # 5. Автозагрузка биометрии из новой базы данных
-    try:
-        await face_recognition_service.load_biometrics_from_db(new_pool)
-    except Exception as e:
-        print(f"Предупреждение: ошибка перезагрузки биометрии после смены БД: {e}")
-
-    try:
-        async with new_pool.acquire() as audit_conn:
-            await log_audit_event(
-                audit_conn,
-                request=request,
-                actor=actor,
-                action_type="DB_CONFIG_UPDATE",
-                entity_type="database_config",
-                entity_id=config_dict["db_name"],
-                details={"host": config_dict["host"], "port": config_dict["port"], "user": config_dict["user"]},
+    async with CONFIG_LOCK:
+        config = validated_config("database", payload.model_dump())
+        await approve_config(actor, "database", config, approval_code)
+        candidate = None
+        try:
+            candidate = await asyncpg.create_pool(
+                **connection_options(config), min_size=1, max_size=10, server_settings={"timezone": "UTC"},
             )
-    except Exception:
-        pass
+            async with candidate.acquire() as conn:
+                active = await conn.fetchval(
+                    "SELECT is_active AND role = 'root' FROM public.argus_users WHERE lower(username)=$1",
+                    actor.username,
+                )
+                schema_ready = await conn.fetchval("""
+                    SELECT bool_and(to_regclass(name) IS NOT NULL AND has_table_privilege(name, privilege))
+                    FROM (VALUES
+                        ('public.argus_users','SELECT'), ('public.argus_users','INSERT'),
+                        ('public.argus_users','UPDATE'), ('public.argus_users','DELETE'),
+                        ('public.argus_sessions','SELECT'), ('public.argus_sessions','INSERT'),
+                        ('public.argus_sessions','DELETE'),
+                        ('public.argus_audit_log','INSERT'), ('public.argus_roles','SELECT'),
+                        ('public.argus_permission_templates','SELECT'), ('public.argus_system_codes','UPDATE'),
+                        ('public.argus_approval_attempts','INSERT'), ('public.kiosk_settings','SELECT'),
+                        ('public.nnz_schedule','SELECT')
+                    ) required(name, privilege)
+                """)
+                if not active or not schema_ready:
+                    raise ValueError("Target schema or ROOT unavailable")
+            await verify_config_actor(actor)
+            previous = {
+                "host": settings.DB_HOST, "port": settings.DB_PORT, "db_name": settings.DB_NAME,
+                "user": settings.DB_USER, "password": settings.DB_PASSWORD, "_argus_approved": True,
+            }
+            _write_json_file(DB_CONFIG_PATH.with_suffix(".previous.json"), previous)
+            write_db_config_file({**config, "_argus_approved": True})
+        except (OSError, asyncpg.PostgresError, TimeoutError, ValueError) as error:
+            if candidate is not None:
+                candidate.terminate()
+            await record_config_result(actor, "database", False)
+            raise HTTPException(422, "Новая БД не прошла проверку. Действующее подключение сохранено") from error
+        except (HTTPException, asyncio.CancelledError):
+            if candidate is not None:
+                candidate.terminate()
+            raise
 
-    return {
-        "success": True,
-        "message": "Настройки сохранены. Пул соединений обновлен.",
-    }
+        previous_pool = db_module.pool
+        settings.apply_custom_db_config(respect_env=True)
+        db_module.pool = candidate
+        request.app.state.db_pool = candidate
+        await record_config_result(actor, "database", True)
+
+        listener = getattr(request.app.state, "event_bus_listener", None)
+        if listener is not None:
+            await listener.stop()
+            listener.start()
+        if previous_pool:
+            try:
+                await asyncio.wait_for(previous_pool.close(), timeout=10)
+            except TimeoutError:
+                previous_pool.terminate()
+        try:
+            await face_recognition_service.load_biometrics_from_db(candidate)
+        except Exception:
+            pass
+    return {"success": True, "message": "Настройки сохранены. Пул соединений обновлен."}
