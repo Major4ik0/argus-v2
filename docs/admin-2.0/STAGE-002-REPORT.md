@@ -13,9 +13,9 @@
 
 | Проверка | Результат |
 | --- | --- |
-| Production-сборка | `cd frontend && npm ci && npm run build` |
-| Backend с одноразовой PostgreSQL 16 | `python -m unittest discover -s backend/tests -v` с `ARGUS_TEST_DATABASE_URL`. Проверены cgroup v1/v2, дробная квота и лимиты родителя, SWAP, пороги дисков, несколько файловых систем и их дубликаты, отсутствие метрик, одно измерение для параллельных клиентов, отмена клиента и отзыв прав на API |
-| Playwright / Chromium | `cd frontend && CHROMIUM_PATH=/usr/bin/chromium ARGUS_MONITORING_SCREENSHOTS=1 node --test --test-reporter=tap tests/admin/browser.test.mjs`. Обе темы, 1024×768, 1366×768, 1920×1080, две вкладки, скрытие вкладки, независимая частота служб, устаревшие и недоступные данные, отказ в доступе, отмена активного запроса и действующие маршруты |
+| Production-сборка | Прошла. `cd frontend && npm ci && npm run build` |
+| Backend с одноразовой PostgreSQL 16 | 14 из 14 прошли. `python -m unittest discover -s backend/tests -v` с `ARGUS_TEST_DATABASE_URL`. Проверены cgroup v1/v2, дробная квота и лимиты родителя, SWAP, пороги дисков, несколько файловых систем и их дубликаты, отсутствие метрик, одно измерение для параллельных клиентов, отмена клиента и отзыв прав на API |
+| Playwright / Chromium | Сценарий прошёл. `cd frontend && CHROMIUM_PATH=/usr/bin/chromium ARGUS_MONITORING_SCREENSHOTS=1 node --test --test-reporter=tap tests/admin/browser.test.mjs`. Обе темы, 1024×768, 1366×768, 1920×1080, две вкладки, скрытие вкладки, независимая частота служб, устаревшие и недоступные данные, отказ в доступе, отмена активного запроса и действующие маршруты |
 | Docker smoke в GitHub Actions | В сценарий добавлены `--cpus 1.5`, `--memory 3g`, простой и повторный bind mount, отдельная tmpfs, отсутствующий mount и отзыв `tab_monitoring`. Результат запуска для ветки доступен в проверках PR. [Workflow](../../.github/workflows/docker-build.yml) · [Сценарий](../../scripts/smoke-docker-release.sh) |
 
 [Детали backend-проверок](../../backend/tests/test_resource_monitor.py) · [Проверка прав API](../../backend/tests/test_admin_concurrency.py) · [Браузерный сценарий](../../frontend/tests/admin/browser.test.mjs) · [Восемь снимков Playwright](screenshots/README.md#этап-002--v2265)
