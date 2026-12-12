@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import axios from 'axios'
-import { Activity, AlertTriangle, HardDrive, Layers, Users } from 'lucide-react'
-import { fetchAdminHealthStatus, type AdminHealthStatus } from '../../api'
+import { Activity, AlertTriangle, Layers, Users } from 'lucide-react'
+import { fetchAdminHealthStatus } from '../../api'
+import ResourceMetrics from './ResourceMetrics'
+import { useMonitoringPoll } from './useMonitoringPoll'
 import { formatArgusTimestamp } from '../../utils/argusTime'
 
 interface Props {
@@ -12,7 +14,7 @@ interface Props {
 
 export default function AdminOverview({ version, canSeeUserCount, canMonitor }: Props) {
   const [count, setCount] = useState<number | 'error'>()
-  const [health, setHealth] = useState<AdminHealthStatus | 'error'>()
+  const { data: snapshot, error } = useMonitoringPoll(fetchAdminHealthStatus, 60_000, canMonitor)
   useEffect(() => {
     const request = new AbortController()
     if (canSeeUserCount) {
@@ -20,14 +22,8 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
         .then(({ data }) => setCount(data.count))
         .catch(() => { if (!request.signal.aborted) setCount('error') })
     }
-    if (canMonitor) {
-      fetchAdminHealthStatus(request.signal).then(setHealth)
-        .catch(() => { if (!request.signal.aborted) setHealth('error') })
-    }
     return () => request.abort()
-  }, [canSeeUserCount, canMonitor])
-
-  const snapshot = typeof health === 'object' ? health : undefined
+  }, [canSeeUserCount])
 
   return (
     <div className="space-y-4">
@@ -53,12 +49,13 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
           </section>
         )}
       </div>
-      {canMonitor && !snapshot && (
-        <p className="admin-card" role="status">{health === 'error' ? 'Показатели мониторинга недоступны.' : 'Загрузка показателей мониторинга…'}</p>
+      {canMonitor && <ResourceMetrics />}
+      {canMonitor && (error || !snapshot) && (
+        <p className="admin-card" role="status">{error ? 'Обновление состояния служб недоступно.' : 'Загрузка состояния служб…'}</p>
       )}
       {snapshot && (
         <>
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-4">
             <section className="admin-card">
               <h2 className="flex items-center gap-2 text-sm font-semibold"><Activity size={17} /> Состояние служб</h2>
               <dl className="mt-2 divide-y divide-slate-100 dark:divide-slate-800 text-sm">
@@ -66,16 +63,6 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
                 <div className="flex justify-between gap-2 py-2"><dt>Active Directory / LDAP</dt><dd>{snapshot.ad_ldap.reachable ? 'Доступен' : 'Недоступен'}</dd></div>
                 <div className="flex justify-between gap-2 py-2"><dt>Камера</dt><dd>{snapshot.camera_rtsp.camera_connected ? 'Есть сигнал' : 'Нет сигнала'}</dd></div>
               </dl>
-            </section>
-            <section className="admin-card">
-              <h2 className="flex items-center gap-2 text-sm font-semibold"><HardDrive size={17} /> Диск</h2>
-              {snapshot.disk.error ? <p className="mt-2 text-sm">Данные диска недоступны</p> : (
-                <>
-                  <p className="mt-2 text-2xl font-bold tabular-nums">{snapshot.disk.used_pct}%</p>
-                  <progress className="mt-2 w-full accent-sky-700" aria-label="Занято на диске" max={100} value={snapshot.disk.used_pct} />
-                  <p className="text-sm text-slate-600 dark:text-slate-300">{snapshot.disk.free_gb} ГБ свободно из {snapshot.disk.total_gb} ГБ</p>
-                </>
-              )}
             </section>
           </div>
           <section className="admin-card">

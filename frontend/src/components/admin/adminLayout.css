@@ -184,3 +184,16 @@
 }
 
 .dark :is(.admin-shell, .admin-gate) { color-scheme: dark; }
+
+.admin-resource-progress {
+  appearance: none;
+  --resource-fill: var(--color-sky-700);
+  @apply block h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700;
+}
+
+.dark .admin-resource-progress { --resource-fill: var(--color-sky-400); }
+.admin-resource-progress[data-level="warning"] { --resource-fill: var(--color-amber-600); }
+.admin-resource-progress[data-level="critical"] { --resource-fill: var(--color-rose-600); }
+.admin-resource-progress::-webkit-progress-bar { background-color: transparent; }
+.admin-resource-progress::-webkit-progress-value { background-color: var(--resource-fill); }
+.admin-resource-progress::-moz-progress-bar { background-color: var(--resource-fill); }

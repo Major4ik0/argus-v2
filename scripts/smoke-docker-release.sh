@@ -64,6 +64,11 @@ docker run --pull never -d --name "$sender" --network "$network" --entrypoint /b
 start_app() {
   docker run --pull never -d --name "$app" --network "$network" \
     --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
+    --cpus 1.5 --memory 3g \
+    -e 'ARGUS_MONITOR_DISKS={"data":{"name":"Fixture data","mount":"/test/data"},"duplicate":{"name":"Fixture duplicate","mount":"/test/repeat"},"second":{"name":"Fixture second","mount":"/test/second"},"missing":{"name":"Fixture missing","mount":"/test/missing"}}' \
+    --mount "type=bind,src=$scratch/data,dst=/run/argus-disks/data,readonly" \
+    --mount "type=bind,src=$scratch/data,dst=/run/argus-disks/duplicate,readonly" \
+    --mount 'type=tmpfs,destination=/run/argus-disks/second,tmpfs-size=16777216' \
     -e APP_ENV=prod -e VISION_MODE=embedded -e ARGUS_TIMEZONE=Europe/Moscow -e TZ=Europe/Moscow \
     -e DB_HOST=argus-db -e DB_PORT=5432 -e DB_NAME=argus_smoke -e DB_USER=postgres \
     -e DB_PASSWORD=release-smoke-password -e AD_SERVER=127.0.0.1 \
@@ -108,7 +113,7 @@ start_app
 sql <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
-       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true}');
+       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true}');
 INSERT INTO public.argus_sessions (token_hash, username, expires_at)
 VALUES
  (encode(sha256(convert_to('smoke-root-token','UTF8')), 'hex'), 'smoke-root', now() + interval '10 minutes'),
@@ -144,16 +149,27 @@ else:
     raise RuntimeError(f"Embedded camera did not connect to the RTSP fixture: {status}, {health}")
 assert health["camera_rtsp"]["mode"] == "embedded"
 assert health["camera_rtsp"]["is_rtsp"]
+assert call("resource-status", "invalid-token")[0] == 401
+assert call("resource-status", "smoke-admin-token")[0] == 200
+status, resources = call("resource-status", "smoke-root-token")
+assert status == 200 and resources["status"] == "fresh", resources
+sample = resources["sample"]
+assert sample["container"]["cpu_quota"] == {"status": "limited", "value": 1.5}, sample["container"]
+assert sample["container"]["memory_limit"] == {"status": "limited", "value": 3 * 1024**3}, sample["container"]
+disks = {disk["id"]: disk for disk in sample["disks"]}
+assert set(disks) == {"data", "second", "missing"}, disks
+assert disks["second"]["filesystem"] == "tmpfs" and disks["second"]["total_bytes"] == 16 * 1024**2
+assert disks["missing"]["status"] == "unavailable"
 assert call("logs", "smoke-admin-token")[0] == 200
 assert call("users", "smoke-admin-token")[0] == 200
 async def check_revocation():
     async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
         status, _ = await asyncio.to_thread(
             call, "users/smoke-admin/permissions", "smoke-root-token",
-            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False}}, "PUT",
+            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False, "tab_monitoring": False}}, "PUT",
         )
         assert status == 200
-        for endpoint in ("logs", "audit", "users"):
+        for endpoint in ("logs", "audit", "users", "resource-status", "health-status"):
             assert (await asyncio.to_thread(call, endpoint, "smoke-admin-token"))[0] == 403, endpoint
         await asyncio.wait_for(logs.wait_closed(), timeout=12)
         assert logs.close_code == 1008

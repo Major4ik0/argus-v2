@@ -144,3 +144,52 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(get_cached_user("subject"), before)
         self.assertFalse((await self.admin2.get_user_by_username("subject"))["permissions"]["tab_audit"])
+
+    async def test_resource_endpoint_checks_revocation_with_released_connection(self):
+        from contextlib import asynccontextmanager
+
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from backend.app.api.v1 import admin
+
+        await self.admin1.update_user_permissions(
+            "admin-b", {"tab_monitoring": True}, merge_permissions=True,
+            actor_username="root-a", actor_role="root",
+        )
+        await self.admin1.remember_session("monitor-fixture-token", "admin-b")
+        held = False
+        snapshots = 0
+
+        @asynccontextmanager
+        async def connection():
+            nonlocal held
+            held = True
+            try:
+                yield self.second
+            finally:
+                held = False
+
+        async def collect():
+            nonlocal snapshots
+            self.assertFalse(held)
+            snapshots += 1
+            return {"status": "unavailable", "sample": None}
+
+        app = FastAPI(version="2.2.6.5")
+        app.include_router(admin.router)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch.object(admin, "db_connection", connection), patch.object(admin.resource_monitor, "get", collect):
+                self.assertEqual((await client.get("/resource-status")).status_code, 401)
+                headers = {"Authorization": "Bearer monitor-fixture-token"}
+                response = await client.get("/resource-status", headers=headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertEqual(response.json()["version"], "2.2.6.5")
+                await self.admin1.update_user_permissions(
+                    "admin-b", {"tab_monitoring": False}, merge_permissions=True,
+                    actor_username="root-a", actor_role="root",
+                )
+                self.assertEqual((await client.get("/resource-status", headers=headers)).status_code, 403)
+        self.assertEqual(snapshots, 1)

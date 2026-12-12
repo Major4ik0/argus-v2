@@ -1,10 +1,14 @@
-name: Sandbox checks
+name: Sandbox and Admin browser checks
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - frontend/src/sandbox/**
+      - frontend/src/components/admin/**
+      - frontend/src/pages/Admin*.tsx
+      - frontend/src/api/**
+      - frontend/tests/admin/**
       - frontend/src/AppEntry.tsx
       - frontend/src/main.tsx
       - frontend/tests/sandbox/**
@@ -31,3 +35,5 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: ./node_modules/.bin/oxlint src/sandbox src/AppEntry.tsx src/main.tsx
       - run: npm run sandbox:test
+      - name: Admin 2.0 browser checks
+        run: node --test --test-reporter=tap tests/admin/browser.test.mjs

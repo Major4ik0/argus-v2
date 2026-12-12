@@ -1,12 +1,11 @@
 import { formatArgusTimestamp } from '../../utils/argusTime'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   Activity,
   AlertTriangle,
   Camera,
   CheckCircle2,
   Database,
-  HardDrive,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -14,52 +13,13 @@ import {
   WifiOff,
   Clock,
 } from 'lucide-react'
-import { fetchAdminHealthStatus, type AdminHealthStatus } from '../../api'
+import { fetchAdminHealthStatus } from '../../api'
+import ResourceMetrics from './ResourceMetrics'
+import { useMonitoringPoll } from './useMonitoringPoll'
 
-export const AdminMonitoringTab: React.FC = () => {
-  const [health, setHealth] = useState<AdminHealthStatus | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [autoRefresh, setAutoRefresh] = useState(true)
-
-  const pending = useRef<AbortController | null>(null)
-  const loadHealth = useCallback(async () => {
-    if (pending.current) return
-    const request = new AbortController()
-    pending.current = request
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await fetchAdminHealthStatus(request.signal)
-      if (request.signal.aborted) return
-      setHealth(data)
-    } catch (err: any) {
-      if (!request.signal.aborted) setError(err?.response?.data?.detail || 'Не удалось получить статус систем')
-    } finally {
-      if (!request.signal.aborted) {
-        pending.current = null
-        setLoading(false)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadHealth()
-    return () => {
-      pending.current?.abort()
-      pending.current = null
-    }
-  }, [loadHealth])
-
-  useEffect(() => {
-    if (!autoRefresh) return
-    const timer = setInterval(loadHealth, 15000)
-    return () => clearInterval(timer)
-  }, [autoRefresh, loadHealth])
-
-  const diskPct = health?.disk?.used_pct ?? 0
-  const diskBarColor =
-    diskPct >= 90 ? 'bg-rose-500' : diskPct >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
+export function AdminMonitoringTab() {
+  const [interval, setInterval] = useState(5000)
+  const { data: health, error, loading, denied, refresh } = useMonitoringPoll(fetchAdminHealthStatus, 60_000)
 
   return (
     <div className="max-w-6xl mx-auto space-y-5">
@@ -68,34 +28,34 @@ export const AdminMonitoringTab: React.FC = () => {
         <div>
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <Activity className="w-4 h-4 text-sky-700 dark:text-sky-300" />
-            <span>Мониторинг сервисов и инфраструктуры АРГУС</span>
+            <span>Ресурсы сервера</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Состояние AD/LDAP, видеокамеры и RTSP, последней синхронизации со СПО, диска и ошибок ({formatArgusTimestamp(health?.timestamp) || '—'})
+            Проверка служб: {formatArgusTimestamp(health?.timestamp) || 'ожидается'}
           </p>
         </div>
 
         <div className="flex items-center gap-3">
           <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-              className="rounded text-sky-700 dark:text-sky-300"
-            />
-            <span>Автообновление (15с)</span>
+            Интервал ресурсов
+            <select value={interval} onChange={event => setInterval(Number(event.target.value))}
+              className="rounded border border-slate-300 bg-white px-2 py-1 dark:border-slate-600 dark:bg-slate-900">
+              {[5, 10, 15, 30].map(seconds => <option key={seconds} value={seconds * 1000}>{seconds} с</option>)}
+            </select>
           </label>
           <button
             type="button"
-            onClick={loadHealth}
+            onClick={refresh}
             disabled={loading}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-700 hover:bg-sky-700 text-white text-xs font-bold rounded-lg transition disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Проверить сейчас</span>
+            <span>Проверить службы</span>
           </button>
         </div>
       </div>
+
+      {!denied && <ResourceMetrics interval={interval} detailed />}
 
       {health?.clock && (
         <dl className="flex flex-wrap gap-x-6 gap-y-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-xs">
@@ -108,12 +68,13 @@ export const AdminMonitoringTab: React.FC = () => {
       {error && (
         <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs font-medium flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-300" />
-          <span>{error}</span>
+          <span>{denied ? 'Доступ к мониторингу отозван.' : health ? 'Показано последнее состояние служб. Обновление недоступно.' : 'Состояние служб недоступно.'}</span>
         </div>
       )}
 
+      {health && <>
       {/* Основные карточки */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* 1. AD / LDAP */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-sm space-y-2.5">
           <div className="flex items-center justify-between">
@@ -175,6 +136,7 @@ export const AdminMonitoringTab: React.FC = () => {
             {health?.camera_rtsp?.is_rtsp ? 'RTSP-поток' : `Камера #${health?.camera_rtsp?.camera_source ?? '0'}`}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
+            <div className="break-words">Модели: {health.camera_rtsp.detector_model || 'Недоступно'} / {health.camera_rtsp.recognizer_model || 'Недоступно'}</div>
             <div className="flex justify-between">
               <span>Режим / PID:</span>
               <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
@@ -231,36 +193,6 @@ export const AdminMonitoringTab: React.FC = () => {
           </div>
         </div>
 
-        {/* 4. Диск сервера */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-sm space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">
-              <HardDrive className="w-4 h-4 text-sky-700 dark:text-sky-300" />
-              <span>Диск сервера</span>
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                health?.disk?.status === 'ok'
-                  ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                  : health?.disk?.status === 'warning'
-                  ? 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                  : 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-              }`}
-            >
-              Свободно {health?.disk?.free_pct ?? 0}%
-            </span>
-          </div>
-          <div className="text-sm font-black text-slate-900 dark:text-slate-100">
-            {health?.disk?.free_gb ?? 0} ГБ свободно
-          </div>
-          <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden border border-slate-200 dark:border-slate-700">
-            <div className={`h-full ${diskBarColor} transition-all`} style={{ width: `${Math.min(100, diskPct)}%` }} />
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex justify-between">
-            <span>Занято: {health?.disk?.used_gb ?? 0} ГБ</span>
-            <span>Всего: {health?.disk?.total_gb ?? 0} ГБ</span>
-          </div>
-        </div>
       </div>
 
       {/* Информация об окружении + последние ошибки */}
@@ -313,6 +245,7 @@ export const AdminMonitoringTab: React.FC = () => {
           </div>
         )}
       </div>
+      </>}
     </div>
   )
 }
