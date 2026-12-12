@@ -162,6 +162,10 @@ assert disks["second"]["filesystem"] == "tmpfs" and disks["second"]["total_bytes
 assert disks["missing"]["status"] == "unavailable"
 assert call("logs", "smoke-admin-token")[0] == 200
 assert call("users", "smoke-admin-token")[0] == 200
+status, directory = call("users/page?q=smoke-admin&limit=10&sort=name", "smoke-admin-token")
+assert status == 200 and directory["total"] == 1 and directory["limit"] == 10, directory
+assert directory["items"][0]["username"] == "smoke-admin" and "permissions" not in directory["items"][0]
+assert call("users/detail?username=smoke-admin", "smoke-admin-token")[1]["permissions"]["tab_security"]
 async def check_revocation():
     async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
         status, _ = await asyncio.to_thread(
@@ -169,7 +173,7 @@ async def check_revocation():
             {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False, "tab_monitoring": False}}, "PUT",
         )
         assert status == 200
-        for endpoint in ("logs", "audit", "users", "resource-status", "health-status"):
+        for endpoint in ("logs", "audit", "users", "users/page", "users/detail?username=smoke-admin", "resource-status", "health-status"):
             assert (await asyncio.to_thread(call, endpoint, "smoke-admin-token"))[0] == 403, endpoint
         await asyncio.wait_for(logs.wait_closed(), timeout=12)
         assert logs.close_code == 1008

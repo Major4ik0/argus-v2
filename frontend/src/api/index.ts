@@ -743,3 +743,10 @@ export const fetchAdminResourceStatus = async (signal: AbortSignal): Promise<Adm
   const { data } = await api.get<AdminResourceStatus>('/admin/resource-status', { signal, timeout: 10_000 })
   return data
 }
+
+export const usersApi = '/api/v1/admin/users'
+export const userPath = (username: string) => usersApi + '/' + encodeURIComponent(username)
+export const requestError = (failure: unknown, fallback: string) => {
+  const detail = axios.isAxiosError(failure) && failure.response?.data?.detail
+  return typeof detail === 'string' ? detail : fallback
+}

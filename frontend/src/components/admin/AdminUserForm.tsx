@@ -18,12 +18,10 @@ export type AddAdminUser = (user: NewUser, rootCode?: string) => Promise<boolean
 interface Props {
   isActorRoot: boolean
   handleAddAdmin: AddAdminUser
-  pendingPermissions: ReadonlyMap<string, AdminPermissions>
-  savingUsers: ReadonlySet<string>
 }
 
 export const AdminUserForm = memo(function AdminUserForm({
-  isActorRoot, handleAddAdmin, pendingPermissions, savingUsers,
+  isActorRoot, handleAddAdmin,
 }: Props) {
   const [newAdminLogin, setNewAdminLogin] = useState('')
   const [newAdminFullName, setNewAdminFullName] = useState('')
@@ -66,7 +64,7 @@ export const AdminUserForm = memo(function AdminUserForm({
 
   function handleSubmitForm(event: FormEvent) {
     event.preventDefault()
-    if (!username || pending.current || rootDraft || pendingPermissions.has(username) || savingUsers.has(username)) return
+    if (!username || pending.current || rootDraft) return
     const draft = { username, fullName: newAdminFullName.trim(), role: newAdminRole, permissions: newAdminPerms }
     if (draft.role === 'root') {
       if (isActorRoot) setRootDraft(draft)
@@ -78,28 +76,34 @@ export const AdminUserForm = memo(function AdminUserForm({
   return (
     <>
       <form onSubmit={handleSubmitForm} className="p-3.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+        <div className="grid gap-3">
           <input
             readOnly={submitting}
             type="text"
-            placeholder="Доменный логин (например: ivanov.i.i)"
+            aria-label="Доменный логин"
+            placeholder="Доменный логин"
+            maxLength={100}
+            autoFocus
             value={newAdminLogin}
             onChange={(e) => setNewAdminLogin(e.target.value)}
-            className="sm:col-span-4 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
+            className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
           />
           <input
             readOnly={submitting}
             type="text"
-            placeholder="ФИО (для отображения и уведомлений)"
+            aria-label="ФИО нового пользователя"
+            placeholder="ФИО"
+            maxLength={255}
             value={newAdminFullName}
             onChange={(e) => setNewAdminFullName(e.target.value)}
-            className="sm:col-span-4 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
+            className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
           />
           <select
+            aria-label="Роль нового пользователя"
             disabled={submitting}
             value={newAdminRole}
             onChange={(e) => setNewAdminRole(e.target.value as UserRoleType)}
-            className="sm:col-span-2 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
+            className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
             <option value="user">user</option>
             <option value="laborant">laborant</option>
@@ -108,8 +112,8 @@ export const AdminUserForm = memo(function AdminUserForm({
           </select>
           <button
             type="submit"
-            disabled={submitting || !username || pendingPermissions.has(username) || savingUsers.has(username)}
-            className="sm:col-span-2 px-4 py-1.5 bg-sky-700 hover:bg-sky-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50 flex items-center justify-center gap-1.5"
+            disabled={submitting || !username}
+            className="px-4 py-1.5 bg-sky-700 hover:bg-sky-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50 flex items-center justify-center gap-1.5"
           >
             <UserPlus className="w-3.5 h-3.5" />
             <span>Сохранить</span>
@@ -120,7 +124,7 @@ export const AdminUserForm = memo(function AdminUserForm({
           <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide">
             Базовые разрешения
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs">
+          <div className="grid grid-cols-2 gap-2 text-xs">
             {ACTION_PERMS.map(([permKey, label]) => (
               <label key={permKey} className="flex items-center gap-1.5 cursor-pointer">
                 <input
@@ -136,9 +140,9 @@ export const AdminUserForm = memo(function AdminUserForm({
           </div>
 
           <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide pt-1">
-            Видимые вкладки админ-панели (custom_permissions)
+            Разделы админки
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2 text-xs">
+          <div className="grid grid-cols-2 gap-2 text-xs">
             {TAB_PERMS.map(([tabKey, label]) => (
               <label key={tabKey} className="flex items-center gap-1.5 cursor-pointer">
                 <input

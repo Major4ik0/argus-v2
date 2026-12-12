@@ -2,9 +2,9 @@ import * as playwright from 'playwright'
 import { pathToFileURL } from 'node:url'
 import { preview } from 'vite'
 
-export async function browserHarness(run, { root = process.cwd(), port = Number(process.env.SANDBOX_PORT || 4174) } = {}) {
+export async function browserHarness(run, { root = process.cwd(), port = Number(process.env.SANDBOX_PORT || 4174), proxy } = {}) {
   const server = await preview({
-    root, configFile: false, logLevel: 'silent', preview: { host: '127.0.0.1', port, strictPort: true },
+    root, configFile: false, logLevel: 'silent', preview: { host: '127.0.0.1', port, strictPort: true, proxy },
   })
   let browser
   try {

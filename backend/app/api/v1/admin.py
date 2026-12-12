@@ -7,17 +7,18 @@ import json
 import asyncio
 import secrets
 import platform
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Literal, Optional
 from datetime import date, datetime, timedelta, timezone
 import cv2
 import asyncpg
-from fastapi import APIRouter, HTTPException, Depends, status, Request, Response
+from fastapi import APIRouter, HTTPException, Depends, status, Query, Request, Response
 from pydantic import BaseModel
 
 from ...core.time_format import iso_timestamp, utc_now
 from ...services.ad_auth import authenticate_ad_with_profile, _extract_short_username
 from ...services.admin_service import (
     AdminService,
+    UserConflictError,
     ADMIN_ROLE_KEYS,
     OWNER_LOGINS,
     PERMISSION_KEYS,
@@ -161,6 +162,7 @@ class TavernAccessUpdate(BaseModel):
 
 
 class AddAdminRequest(BaseModel):
+    create_only: bool = False
     username: str
     full_name: Optional[str] = None
     role: str = "user"
@@ -181,6 +183,7 @@ class UpdatePermissionsRequest(BaseModel):
 
 
 class UpdateUserRequest(BaseModel):
+    expected_updated_at: Optional[str] = None
     full_name: Optional[str] = None
     role: Optional[str] = None
     is_active: Optional[bool] = None
@@ -433,6 +436,48 @@ async def count_users(
     return {"count": await conn.fetchval("SELECT count(*) FROM public.argus_users")}
 
 
+@router.get("/users/page", summary="Страница учётных записей")
+async def list_user_page(
+    response: Response,
+    actor: AuthenticatedUser = Depends(require_user_manager),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+    q: str = Query("", max_length=100),
+    role: Literal["root", "admin", "laborant", "user"] | None = None,
+    active: bool | None = None,
+    source: Literal["ldap", "other"] | None = None,
+    page: int = Query(1, ge=1),
+    limit: int = Query(25, ge=10, le=100),
+    sort: Literal["created", "name", "login", "role", "active", "last_login"] = "created",
+    direction: Literal["asc", "desc"] = "desc",
+):
+    response.headers["Cache-Control"] = "no-store"
+    if limit not in (10, 25, 50, 100):
+        raise HTTPException(422, "Размер страницы должен быть 10, 25, 50 или 100")
+    return await AdminService(conn).list_users_page(
+        query=q, role=role, active=active, source=source, page=page, limit=limit,
+        sort=sort, direction=direction,
+    )
+
+
+@router.get("/users/detail", summary="Карточка учётной записи")
+async def get_user_detail(
+    response: Response,
+    username: str = Query(..., min_length=1, max_length=100),
+    actor: AuthenticatedUser = Depends(require_user_manager),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    user = await AdminService(conn).get_user_by_username(username)
+    if user is None:
+        raise HTTPException(404, "Пользователь не найден")
+    response.headers["Cache-Control"] = "no-store"
+    user = {key: value for key, value in user.items() if key != "last_seen_errors_at"}
+    if actor.role == "root":
+        user["tavern_access"] = await conn.fetchval(
+            "SELECT tavern_access FROM public.argus_users WHERE id = $1", user["id"],
+        )
+    return user
+
+
 @router.get("/users", response_model=List[AdminUserItem], response_model_exclude_unset=True, summary="Список пользователей и прав из PostgreSQL")
 async def list_admins(
     actor: AuthenticatedUser = Depends(require_user_manager),
@@ -466,6 +511,7 @@ async def list_admins(
 @router.post("/users/settings", include_in_schema=False, status_code=204)
 async def set_tavern_access(
     payload: TavernAccessUpdate,
+    request: Request,
     actor: AuthenticatedUser = Depends(require_root),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
@@ -481,6 +527,9 @@ async def set_tavern_access(
     )
     if updated is None:
         raise HTTPException(404, "Пользователь не найден")
+    await log_audit_event(conn, request=request, actor=actor, action_type="USER_TAVERN_ACCESS",
+                          entity_type="argus_users", entity_id=payload.username.strip().lower(),
+                          details={"enabled": payload.enabled})
 
 
 @router.post("/users/add", summary="Создание/обновление пользователя админки в PostgreSQL")
@@ -508,7 +557,10 @@ async def add_admin(
             actor_username=actor.username,
             actor_role=actor.role,
             root_code=payload.root_code,
+            create_only=payload.create_only,
         )
+    except UserConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except ValueError as exc:
@@ -558,9 +610,6 @@ async def update_user(
 ):
     u = username.strip().lower()
     service = AdminService(conn)
-    existing = await service.get_user_by_username(u)
-    if not existing:
-        raise HTTPException(status_code=404, detail=f"Пользователь '{u}' не найден")
 
     raw_perms = payload.custom_permissions or payload.permissions
     next_perms = raw_perms.model_dump() if raw_perms else None
@@ -574,7 +623,10 @@ async def update_user(
             actor_username=actor.username,
             actor_role=actor.role,
             root_code=payload.root_code,
+            expected_updated_at=payload.expected_updated_at,
         )
+    except UserConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except ValueError as exc:
@@ -643,6 +695,8 @@ async def update_permissions(
                 actor_role=actor.role,
                 root_code=payload.root_code,
             )
+    except UserConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except ValueError as exc:
@@ -675,6 +729,7 @@ async def remove_admin(
     request: Request,
     actor: AuthenticatedUser = Depends(require_user_manager),
     conn: asyncpg.Connection = Depends(get_db_connection),
+    expected_updated_at: str | None = None,
 ):
     u = username.strip().lower()
     service = AdminService(conn)
@@ -683,7 +738,10 @@ async def remove_admin(
             u,
             actor_username=actor.username,
             actor_role=actor.role,
+            expected_updated_at=expected_updated_at,
         )
+    except UserConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
 
@@ -1066,6 +1124,7 @@ async def get_audit_log(
     username: Optional[str] = None,
     action_type: Optional[str] = None,
     entity_type: Optional[str] = None,
+    entity_id: Optional[str] = Query(None, max_length=128),
     level: Optional[str] = None,
     page: int = 1,
     limit: int = 50,
@@ -1086,6 +1145,7 @@ async def get_audit_log(
         username=username,
         action_type=action_type,
         entity_type=entity_type,
+        entity_id=entity_id,
         level=level,
         page=max(1, page),
         limit=min(max(10, limit), 200),

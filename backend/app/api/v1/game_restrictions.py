@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ...core.time_format import ARGUS_TIMEZONE, local_iso_timestamp, wall_time_to_utc
@@ -86,8 +86,18 @@ async def rule_values(conn, body: RuleInput):
 
 
 @router.get("")
-async def list_rules(conn: asyncpg.Connection = Depends(get_db_connection)):
-    rows = await conn.fetch("SELECT * FROM public.argus_game_restrictions ORDER BY enabled DESC, starts_at DESC, id DESC")
+async def list_rules(
+    conn: asyncpg.Connection = Depends(get_db_connection),
+    username: str | None = Query(None, max_length=100),
+):
+    rows = await conn.fetch("""
+        SELECT * FROM public.argus_game_restrictions
+        WHERE $1::text IS NULL OR (
+            kind = 'user' AND target = $1 AND enabled AND starts_at <= NOW()
+            AND (ends_at IS NULL OR ends_at > NOW())
+        )
+        ORDER BY enabled DESC, starts_at DESC, id DESC
+        """, username.strip().lower() if username is not None else None)
     now = datetime.now(timezone.utc)
     return {
         "server_now": local_iso_timestamp(now),

@@ -316,6 +316,20 @@ def serialize_user_mutation(method):
     return wrapped
 
 
+class UserConflictError(Exception):
+    """The account changed since the administrator opened it."""
+
+
+USER_SORT_COLUMNS = {
+    "created": "created_at",
+    "name": 'LOWER(full_name)',
+    "login": 'LOWER(username)',
+    "role": "display_role",
+    "active": "is_active",
+    "last_login": "last_login_at",
+}
+
+
 class AdminService:
     """Сервис управления пользователями, ролями (root/admin/laborant/user), кодами и сессиями в PostgreSQL."""
 
@@ -554,17 +568,18 @@ class AdminService:
         )
         return row is not None
 
-    async def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
+    async def get_user_by_username(self, username: str, *, for_update: bool = False) -> Optional[Dict[str, Any]]:
         u = (username or "").strip().lower()
         if not u:
             return None
+        lock = " FOR UPDATE" if for_update else ""
         row = await self.conn.fetchrow(
-            """
+            f"""
             SELECT id, username, full_name, role, permissions, custom_permissions,
                    is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
             FROM public.argus_users
             WHERE LOWER(username) = $1
-            LIMIT 1;
+            LIMIT 1{lock};
             """,
             u,
         )
@@ -592,13 +607,15 @@ class AdminService:
 
         if existing:
             prev_seen = existing.get("last_seen_errors_at") or existing.get("last_login_at")
-            next_name = existing.get("full_name") or u
-            if display_name and (not next_name or next_name.lower() == u or next_name.startswith("Владелец (")):
-                next_name = display_name.strip()
+            ldap_name = (display_name or "").strip()[:255]
             row = await self.conn.fetchrow(
                 """
                 UPDATE public.argus_users
-                SET full_name = $2,
+                SET full_name = CASE
+                        WHEN $2 <> '' AND (full_name = '' OR LOWER(full_name) = $1 OR strpos(full_name, 'Владелец (') = 1)
+                            THEN $2
+                        ELSE COALESCE(NULLIF(full_name, ''), $1)
+                    END,
                     last_login_at = NOW(),
                     updated_at = NOW()
                 WHERE LOWER(username) = $1 AND is_active
@@ -606,7 +623,7 @@ class AdminService:
                           is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
                 """,
                 u,
-                next_name[:255],
+                ldap_name,
             )
             if row is None:
                 raise PermissionError("Учетная запись отключена или удалена")
@@ -654,6 +671,56 @@ class AdminService:
         )
         await self.get_user_by_username(u)
 
+    async def list_users_page(
+        self, *, query: str, role: str | None, active: bool | None, source: str | None,
+        page: int, limit: int, sort: str, direction: str,
+    ) -> dict[str, Any]:
+        # Explicit Cyrillic folding keeps substring matches usable on a C-locale
+        # PostgreSQL cluster. strpos treats %, _ and backslash literally.
+        role_sql = """CASE LOWER(BTRIM(role))
+            WHEN 'owner' THEN 'root' WHEN 'superadmin' THEN 'root'
+            WHEN 'editor' THEN 'laborant' WHEN 'viewer' THEN 'user'
+            WHEN 'root' THEN 'root' WHEN 'admin' THEN 'admin'
+            WHEN 'laborant' THEN 'laborant' ELSE 'user' END"""
+        where = f"""
+            WHERE ($1::text = '' OR
+                CASE WHEN lower('Ё') = 'ё' THEN
+                    strpos(lower(username), $1) > 0 OR strpos(lower(full_name), $1) > 0
+                ELSE
+                    strpos(translate(lower(username), $5, $6), $1) > 0 OR
+                    strpos(translate(lower(full_name), $5, $6), $1) > 0
+                END)
+              AND ($2::text IS NULL OR ({role_sql}) = $2)
+              AND ($3::boolean IS NULL OR is_active = $3)
+              AND ($4::boolean IS NULL OR (added_by = 'LDAP') = $4)
+        """
+        args = (
+            query.strip().lower(), role, active, None if source is None else source == "ldap",
+            "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+        )
+        order = USER_SORT_COLUMNS[sort]
+        order_direction = "ASC" if direction == "asc" else "DESC"
+        async with self.conn.transaction(isolation="repeatable_read", readonly=True):
+            total = await self.conn.fetchval(f"SELECT count(*) FROM public.argus_users {where}", *args)
+            pages = max(1, (total + limit - 1) // limit)
+            page = min(page, pages)
+            rows = await self.conn.fetch(
+                f"""
+                SELECT id, LOWER(username) AS username, full_name, {role_sql} AS display_role,
+                       is_active, last_login_at, created_at
+                FROM public.argus_users {where}
+                ORDER BY {order} {order_direction} NULLS LAST, id {order_direction}
+                LIMIT $7 OFFSET $8
+                """, *args, limit, (page - 1) * limit,
+            )
+        items = [dict(row) for row in rows]
+        for item in items:
+            item["role"] = item.pop("display_role")
+        return {
+            "items": items,
+            "total": total, "total_pages": pages, "page": page, "limit": limit,
+        }
+
     async def list_users(self) -> List[Dict[str, Any]]:
         rows = await self.conn.fetch(
             """
@@ -681,12 +748,15 @@ class AdminService:
         actor_username: Optional[str] = None,
         actor_role: Optional[str] = None,
         root_code: Optional[str] = None,
+        create_only: bool = False,
     ) -> Dict[str, Any]:
         u = username.strip().lower()
         if not u or u == "admin":
             raise ValueError("Недопустимый логин пользователя (встроенная учетная запись 'admin' запрещена)")
 
-        existing = await self.get_user_by_username(u)
+        existing = await self.get_user_by_username(u, for_update=True)
+        if create_only and existing:
+            raise UserConflictError("Учётная запись с таким логином уже существует")
         target_role = normalize_role(role, fallback=(existing["role"] if existing else "user"))
         if u in ROOT_LOGINS:
             target_role = "root"
@@ -735,7 +805,7 @@ class AdminService:
                     permissions = $4::jsonb,
                     custom_permissions = $4::jsonb,
                     is_active = $5,
-                    updated_at = NOW()
+                    updated_at = clock_timestamp()
                 WHERE LOWER(username) = $1
                 RETURNING id, username, full_name, role, permissions, custom_permissions,
                           is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
@@ -752,6 +822,7 @@ class AdminService:
                 INSERT INTO public.argus_users (
                     username, full_name, role, permissions, custom_permissions, is_active, added_by
                 ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, $5, $6)
+                ON CONFLICT (LOWER(username)) DO NOTHING
                 RETURNING id, username, full_name, role, permissions, custom_permissions,
                           is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
                 """,
@@ -762,6 +833,8 @@ class AdminService:
                 next_active,
                 added_by or "Система",
             )
+        if row is None:
+            raise UserConflictError("Учётная запись с таким логином уже существует")
         user_dict = _row_to_user_dict(row)
         return user_dict
 
@@ -778,11 +851,15 @@ class AdminService:
         actor_username: Optional[str] = None,
         actor_role: Optional[str] = None,
         root_code: Optional[str] = None,
+        expected_updated_at: str | None = None,
     ) -> Optional[Dict[str, Any]]:
         u = username.strip().lower()
-        existing = await self.get_user_by_username(u)
+        existing = await self.get_user_by_username(u, for_update=True)
         if not existing:
             return None
+
+        if expected_updated_at is not None and existing["updated_at"] != expected_updated_at:
+            raise UserConflictError("Учётная запись изменилась. Обновите карточку и повторите действие.")
 
         actor_u = (actor_username or "").strip().lower()
         actor_r = normalize_role(actor_role, fallback="user")
@@ -821,7 +898,12 @@ class AdminService:
                 )
 
         if permissions is None:
-            permissions = existing["permissions"]
+            if next_role == existing["role"]:
+                permissions = existing["permissions"]
+            else:
+                defaults = ROLE_DEFAULT_PERMISSIONS[existing["role"]]
+                permissions = {key: value for key, value in existing["permissions"].items()
+                               if value != defaults.get(key)}
         elif merge_permissions:
             permissions = {**existing["permissions"], **permissions}
         next_perms = normalize_permissions(permissions, role=next_role)
@@ -836,7 +918,7 @@ class AdminService:
                 custom_permissions = $3::jsonb,
                 full_name = $4,
                 is_active = $5,
-                updated_at = NOW()
+                updated_at = clock_timestamp()
             WHERE LOWER(username) = $1
             RETURNING id, username, full_name, role, permissions, custom_permissions,
                       is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
@@ -859,11 +941,15 @@ class AdminService:
         *,
         actor_username: Optional[str] = None,
         actor_role: Optional[str] = None,
+        expected_updated_at: str | None = None,
     ) -> bool:
         u = username.strip().lower()
-        existing = await self.get_user_by_username(u)
+        existing = await self.get_user_by_username(u, for_update=True)
         if not existing:
             return False
+
+        if expected_updated_at is not None and existing["updated_at"] != expected_updated_at:
+            raise UserConflictError("Учётная запись изменилась. Обновите карточку и повторите действие.")
 
         actor_u = (actor_username or "").strip().lower()
         actor_r = normalize_role(actor_role, fallback="user")
