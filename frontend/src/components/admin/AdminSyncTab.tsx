@@ -58,11 +58,11 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
 }) => {
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-bold text-slate-900 text-sm">Подключение к внешней (источниковой) базе данных</h3>
-            <p className="text-xs text-slate-500">
+            <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Подключение к внешней (источниковой) базе данных</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Реквизиты общеакадемической или резервной базы данных для выборочного переноса расписания и справочников
             </p>
           </div>
@@ -73,53 +73,53 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
               onChange={(e) => setSourceConfig({ ...sourceConfig, enabled: e.target.checked })}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+            <div className="w-11 h-6 bg-slate-200 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
           </label>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Хост сервера источника</label>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Хост сервера источника</label>
             <input
               type="text"
               value={sourceConfig.host}
               onChange={(e) => setSourceConfig({ ...sourceConfig, host: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Порт</label>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Порт</label>
             <input
               type="number"
               value={sourceConfig.port}
               onChange={(e) => setSourceConfig({ ...sourceConfig, port: Number(e.target.value) })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Имя базы данных источника</label>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Имя базы данных источника</label>
             <input
               type="text"
               value={sourceConfig.db_name}
               onChange={(e) => setSourceConfig({ ...sourceConfig, db_name: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Пользователь источника</label>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Пользователь источника</label>
             <input
               type="text"
               value={sourceConfig.user}
               onChange={(e) => setSourceConfig({ ...sourceConfig, user: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
             />
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
               Пароль источника (оставьте пустым для сохранения текущего)
             </label>
             <input
@@ -127,7 +127,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
               placeholder="••••••••"
               value={sourceConfig.password || ''}
               onChange={(e) => setSourceConfig({ ...sourceConfig, password: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
             />
           </div>
         </div>
@@ -136,18 +136,18 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
           <div
             className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
               sourceTestStatus.status === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
                 : sourceTestStatus.status === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : 'bg-blue-50 border-blue-200 text-blue-800'
+                ? 'bg-rose-50 dark:bg-rose-950 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300'
+                : 'bg-sky-50 dark:bg-sky-950 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300'
             }`}
           >
             {sourceTestStatus.status === 'testing' ? (
-              <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+              <Loader2 className="w-4 h-4 animate-spin text-sky-700 dark:text-sky-300" />
             ) : sourceTestStatus.status === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0" />
             )}
             <span>{sourceTestStatus.message || 'Проверка соединения с источником...'}</span>
           </div>
@@ -158,7 +158,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
             type="button"
             onClick={handleTestSourceConnection}
             disabled={sourceTestStatus.status === 'testing'}
-            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition"
+            className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-bold text-xs transition"
           >
             Проверить соединение
           </button>
@@ -167,7 +167,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
             type="button"
             onClick={handleSaveSourceConfig}
             disabled={savingSourceConfig}
-            className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+            className="flex items-center gap-2 px-5 py-2 bg-sky-700 hover:bg-sky-700 text-white font-bold text-xs rounded-xl transition disabled:opacity-50"
           >
             {savingSourceConfig ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             <span>Сохранить настройки источника</span>
@@ -175,10 +175,10 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div>
-          <h3 className="font-bold text-slate-900 text-sm">Параметры селективного импорта</h3>
-          <p className="text-xs text-slate-500">
+          <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Параметры селективного импорта</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             Выберите категорию данных для сравнительного анализа с локальной базой organaizer12
           </p>
         </div>
@@ -201,8 +201,8 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
               }}
               className={`py-2.5 px-3 rounded-lg border text-xs font-bold transition text-center ${
                 syncEntity === eItem.id
-                  ? 'border-blue-600 bg-blue-50/50 text-blue-900'
-                  : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                  ? 'border-sky-600 bg-sky-50/50 dark:bg-sky-950/50 text-sky-900 dark:text-sky-300'
+                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
               }`}
             >
               {eItem.label}
@@ -212,13 +212,13 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
               Стратегия при несовпадении реквизитов:
             </label>
             <select
               value={syncConflictStrategy}
               onChange={(e) => setSyncConflictStrategy(e.target.value as any)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
             >
               <option value="skip">Пропускать существующие (безопасно)</option>
               <option value="overwrite">Обновлять реквизиты (без затрагивания биометрии)</option>
@@ -227,7 +227,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
 
           {syncEntity === 'schedule' && (
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                 Номер недели варианта расписания (sh_var_id):
               </label>
               <input
@@ -240,7 +240,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                   setSyncPreviewData(null)
                   setSelectedSyncIds(new Set())
                 }}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
               />
             </div>
           )}
@@ -251,7 +251,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
             type="button"
             onClick={handleRunSyncPreview}
             disabled={previewLoading || executingSync}
-            className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+            className="flex items-center gap-2 px-6 py-2.5 bg-sky-700 hover:bg-sky-700 active:scale-95 text-white font-bold text-xs rounded-xl transition disabled:opacity-50"
           >
             {previewLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <GitPullRequest className="w-4 h-4" />}
             <span>Сравнить данные (Diff Preview)</span>
@@ -260,11 +260,11 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
       </div>
 
       {syncPreviewData && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 className="font-bold text-slate-900 text-sm">Расхождения между внешней и локальной БД</h3>
-              <p className="text-xs text-slate-500">
+              <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Расхождения между внешней и локальной БД</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Выделите чекбоксами строки, которые требуется перенести в основную базу
               </p>
             </div>
@@ -276,7 +276,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                   const newIds = new Set(syncPreviewData.items.filter((i) => i.status === 'to_insert').map((i) => i.id))
                   setSelectedSyncIds(newIds)
                 }}
-                className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
+                className="px-3 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold transition"
               >
                 Выбрать только новые
               </button>
@@ -290,7 +290,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                     setSelectedSyncIds(new Set(syncPreviewData.items.map((i) => i.id)))
                   }
                 }}
-                className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
+                className="px-3 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold transition"
               >
                 {selectedSyncIds.size === syncPreviewData.items.length ? 'Снять все' : 'Выбрать все'}
               </button>
@@ -298,27 +298,27 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
           </div>
 
           <div className="grid grid-cols-4 gap-2 text-center">
-            <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50">
-              <div className="text-[10px] text-emerald-600 font-bold uppercase">Новые записи</div>
-              <div className="text-lg font-black text-emerald-700">{syncPreviewData.summary.to_insert}</div>
+            <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950">
+              <div className="text-[10px] text-emerald-600 dark:text-emerald-300 font-bold uppercase">Новые записи</div>
+              <div className="text-lg font-black text-emerald-700 dark:text-emerald-300">{syncPreviewData.summary.to_insert}</div>
             </div>
-            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50">
-              <div className="text-[10px] text-amber-600 font-bold uppercase">Есть отличия</div>
-              <div className="text-lg font-black text-amber-700">{syncPreviewData.summary.conflict}</div>
+            <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950">
+              <div className="text-[10px] text-amber-600 dark:text-amber-300 font-bold uppercase">Есть отличия</div>
+              <div className="text-lg font-black text-amber-700 dark:text-amber-300">{syncPreviewData.summary.conflict}</div>
             </div>
-            <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-              <div className="text-[10px] text-slate-500 font-bold uppercase">Уже в базе</div>
-              <div className="text-lg font-black text-slate-700">{syncPreviewData.summary.identical}</div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase">Уже в базе</div>
+              <div className="text-lg font-black text-slate-700 dark:text-slate-200">{syncPreviewData.summary.identical}</div>
             </div>
-            <div className="p-3 rounded-lg border border-blue-200 bg-blue-50">
-              <div className="text-[10px] text-blue-600 font-bold uppercase">Всего найдено</div>
-              <div className="text-lg font-black text-blue-700">{syncPreviewData.summary.total}</div>
+            <div className="p-3 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950">
+              <div className="text-[10px] text-sky-700 dark:text-sky-300 font-bold uppercase">Всего найдено</div>
+              <div className="text-lg font-black text-sky-700 dark:text-sky-300">{syncPreviewData.summary.total}</div>
             </div>
           </div>
 
-          <div className="admin-records border border-slate-200 rounded-xl max-h-[420px] overflow-y-auto">
+          <div className="admin-records border border-slate-200 dark:border-slate-700 rounded-xl max-h-[420px] overflow-y-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 sticky top-0 z-10">
+              <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700 sticky top-0 z-10">
                 <tr>
                   <th className="py-2.5 px-3 w-10 text-center">
                     <input
@@ -332,7 +332,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                           setSelectedSyncIds(new Set(syncPreviewData.items.map((i) => i.id)))
                         }
                       }}
-                      className="rounded text-blue-600 focus:ring-blue-500"
+                      className="rounded text-sky-700 dark:text-sky-300 focus:ring-sky-500"
                     />
                   </th>
                   <th className="py-2.5 px-3">Сущность / Наименование</th>
@@ -340,11 +340,11 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                   <th className="py-2.5 px-3">Детали сравнения</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {syncPreviewData.items.map((item) => {
                   const isSelected = selectedSyncIds.has(item.id)
                   return (
-                    <tr key={item.id} className={`transition ${isSelected ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}`}>
+                    <tr key={item.id} className={`transition ${isSelected ? 'bg-sky-50/50 dark:bg-sky-950/50' : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/80'}`}>
                       <td data-label="Выбор" className="py-2 px-3 text-center">
                         <input
                           type="checkbox"
@@ -357,33 +357,33 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
                               return next
                             })
                           }}
-                          className="rounded text-blue-600 focus:ring-blue-500"
+                          className="rounded text-sky-700 dark:text-sky-300 focus:ring-sky-500"
                         />
                       </td>
                       <td data-label="Сущность / Наименование" className="py-2 px-3">
-                        <div className="font-bold text-slate-900">{item.label}</div>
+                        <div className="font-bold text-slate-900 dark:text-slate-100">{item.label}</div>
                         <div className="text-[10px] text-slate-400 font-mono">ID #{item.id}</div>
                       </td>
                       <td data-label="Статус расхождения" className="py-2 px-3">
                         {item.status === 'to_insert' ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                             Новая запись
                           </span>
                         ) : item.status === 'conflict' ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                             Есть отличия
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                             Уже в базе
                           </span>
                         )}
                       </td>
-                      <td data-label="Детали сравнения" className="py-2 px-3 text-slate-600 text-[11px]">
+                      <td data-label="Детали сравнения" className="py-2 px-3 text-slate-600 dark:text-slate-300 text-[11px]">
                         {item.differences.length > 0 ? (
                           <div className="space-y-0.5">
                             {item.differences.map((d, dIdx) => (
-                              <div key={dIdx} className="text-amber-700">
+                              <div key={dIdx} className="text-amber-700 dark:text-amber-300">
                                 {d}
                               </div>
                             ))}
@@ -400,12 +400,12 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
           </div>
 
           {syncResultReport && (
-            <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs space-y-2">
+            <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-300 text-xs space-y-2">
               <div className="font-bold flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300" />
                 <span>{syncResultReport.message}</span>
               </div>
-              <div className="flex gap-4 text-[11px] font-semibold text-emerald-800">
+              <div className="flex gap-4 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
                 <span>Добавлено: {syncResultReport.inserted}</span>
                 <span>Обновлено: {syncResultReport.updated}</span>
                 <span>Пропущено: {syncResultReport.skipped}</span>
@@ -415,7 +415,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
           )}
 
           <div className="flex items-center justify-between pt-2">
-            <span className="text-xs font-semibold text-slate-600">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
               Выбрано для импорта: {selectedSyncIds.size} из {syncPreviewData.items.length}
             </span>
 
@@ -423,7 +423,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
               type="button"
               onClick={handleExecuteSync}
               disabled={executingSync || selectedSyncIds.size === 0}
-              className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+              className="flex items-center gap-2 px-6 py-2.5 bg-sky-700 hover:bg-sky-700 active:scale-95 text-white font-bold text-xs rounded-xl transition disabled:opacity-50"
             >
               {executingSync ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
               <span>Выполнить синхронизацию ({selectedSyncIds.size})</span>

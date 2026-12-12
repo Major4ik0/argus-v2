@@ -17,19 +17,34 @@ const health = {
   errors_count: 2, warnings_count: 1, recent_errors: [],
 }
 
+const cameraFrame = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="#334155"/></svg>'
+const groupTable = { table_name: 'groupname', display_name: 'Учебные группы', primary_key: 'id', count: 1 }
+
 test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle', { timeout: 60000 }, async () => {
   await browserHarness(async (browser, origin) => {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } })
     context.setDefaultTimeout(7500)
     let identity = root
+    let theme = 'light'
+    const openCameraSockets = new Set()
+    let kioskConnections = 0
+    let cameraClosed
+    async function waitForCameraClose() {
+      await cameraClosed
+      assert.equal(openCameraSockets.size, 0)
+    }
     const requests = []
     const errors = []
     let closeSocket
     const closedSocket = new Promise(resolve => { closeSocket = resolve })
     context.on('page', page => {
       page.on('pageerror', error => errors.push(error.message))
+      page.on('console', message => {
+        if (message.type() === 'error' && message.text().includes('[ErrorBoundary]')) errors.push(message.text())
+      })
       page.on('request', request => requests.push(new URL(request.url()).pathname))
     })
+    await context.routeWebSocket('**/api/v1/kiosk/ws', () => {})
     await context.routeWebSocket('**/api/v1/admin/ws/logs', socket => {
       assert.equal(new URL(socket.url()).search, '')
       socket.send(JSON.stringify({ type: 'INIT_LOGS', logs: [
@@ -39,9 +54,31 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     })
     await context.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/kiosk/video_feed') {
+        return route.fulfill({ contentType: 'image/svg+xml', body: cameraFrame })
+      }
+      if (path === '/api/v1/admin/settings' && route.request().method() === 'POST') {
+        theme = route.request().postDataJSON().site_theme
+      }
       const fixtures = {
         '/api/v1/admin/me/permissions': identity,
         '/api/v1/admin/game-restrictions': { rules: [], timezone: clock.timezone, server_now: clock.utc },
+        '/api/v1/admin/settings': { site_theme: theme },
+        '/api/v1/kiosk/biometrics/status': [{
+          teacher_id: 1, full_name: 'Профиль стенда', lastname: 'Профиль',
+          cathedra_name: 'Учебный отдел', has_photo: false, visits_today: 1, visits_week: 3,
+        }],
+        '/api/v1/sync/config': { enabled: true, host: 'sync.example.test', port: 5432, user: 'test', db_name: 'test' },
+        '/api/v1/admin/audit': {
+          items: [{ id: 1, created_at: clock.utc, actor_username: root.username, actor_role: 'root',
+            entity_type: 'kiosk', entity_id: 'screens', action_type: 'KIOSK_RELOAD', details: { summary: 'Запись аудита стенда' } }],
+          total: 1, page: 1, total_pages: 1, action_types: ['KIOSK_RELOAD'],
+        },
+        '/api/v1/db/tables/groupname': {
+          ...groupTable, total: 1, page: 1, total_pages: 1, limit: 25,
+          columns: [{ name: 'label', type: 'string', raw_type: 'text', nullable: false, is_pk: false }],
+          rows: [{ id: 1, label: 'Учебная группа стенда' }],
+        },
         '/api/v1/admin/users/count': { count: 5000 },
         '/api/v1/admin/health-status': health,
         '/api/v1/admin/users': [{
@@ -56,7 +93,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
         '/api/v1/admin/monitoring': {},
         '/api/v1/time': clock,
         '/api/v1/references/all': { teachers: [], groups: [], faculties: [], variants: [] },
-        '/api/v1/db/tables': [],
+        '/api/v1/db/tables': [groupTable],
       }
       await route.fulfill({ json: fixtures[path] ?? [] })
     })
@@ -75,6 +112,17 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     const popup = main.waitForEvent('popup')
     await main.getByRole('link', { name: 'Административный центр' }).click()
     const admin = await popup
+    await admin.routeWebSocket('**/api/v1/kiosk/ws', socket => {
+      kioskConnections++
+      openCameraSockets.add(socket)
+      cameraClosed = new Promise(resolve => socket.onClose(() => {
+        openCameraSockets.delete(socket)
+        resolve()
+      }))
+      socket.send(JSON.stringify({
+        event: 'FACE_RECOGNITION', recognized: true, name: 'Профиль стенда', similarity: 0.94,
+      }))
+    })
     await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
     await admin.getByText('2.2.6.4', { exact: true }).waitFor()
     await admin.getByText('75 ГБ свободно из 100 ГБ').waitFor()
@@ -87,6 +135,20 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       await admin.setViewportSize({ width, height: width === 1920 ? 1080 : 768 })
       assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth === innerWidth))
     }
+    const lightSidebar = await admin.locator('.admin-sidebar').evaluate(node => getComputedStyle(node).backgroundColor)
+    async function expectDark(page, expected) {
+      await page.waitForFunction(value => document.documentElement.classList.contains('dark') === value, expected)
+    }
+    await main.getByRole('button', { name: 'Включить тёмную тему' }).click()
+    await expectDark(admin, true)
+    assert.notEqual(await admin.locator('.admin-sidebar').evaluate(node => getComputedStyle(node).backgroundColor), lightSidebar)
+    await admin.reload()
+    await expectDark(admin, true)
+    await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
+    await admin.getByRole('button', { name: 'Включить светлую тему' }).click()
+    await expectDark(main, false)
+    await admin.getByRole('button', { name: 'Включить тёмную тему' }).click()
+    await expectDark(main, true)
     await admin.getByRole('button', { name: 'Свернуть меню' }).click()
     await admin.getByRole('link', { name: 'Пользователи, роли и права' }).click()
     await admin.getByText('fixture-user', { exact: true }).waitFor()
@@ -103,19 +165,60 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.goto(origin + '/admin/roles')
     await admin.getByText('fixture-user', { exact: true }).waitFor()
 
-    await admin.goto(origin + '/admin/settings')
-    await admin.locator('input').filter({ visible: true }).first().waitFor()
-    await admin.waitForFunction(() => [...document.querySelectorAll('input')].some(input => input.value === 'ad.example.test'))
-    for (const [path, title] of [
-      ['schedule', 'Расписание'], ['sync', 'Импорт и синхронизация'], ['screens', 'Информационные табло'],
-      ['cameras', 'Камеры и биометрия'], ['monitoring', 'Мониторинг'], ['database', 'База данных'],
-      ['audit', 'Журнал аудита'], ['access', 'Ограничения доступа и игр'],
-    ]) {
-      assert.equal((await admin.goto(origin + '/admin/' + path)).status(), 200)
-      await admin.getByRole('heading', { level: 1, name: title, exact: true }).waitFor()
+    await admin.getByRole('row').filter({ hasText: 'fixture-user' }).locator('select').selectOption('root')
+    const rootDialog = admin.getByRole('dialog', { name: /Подтверждение назначения роли ROOT/ })
+    await rootDialog.getByPlaceholder('ARGUS-XXXX-XXXX-XXXX').waitFor()
+    assert.equal(await rootDialog.evaluate(node => getComputedStyle(node).colorScheme), 'dark')
+    await rootDialog.getByRole('button', { name: 'Отмена' }).click()
+
+    const pages = [
+      ['users', 'Пользователи, роли и права', 'fixture-user'],
+      ['roles', 'Пользователи, роли и права', 'fixture-user'],
+      ['settings', 'LDAP и PostgreSQL', 'Подключение к PostgreSQL (Основная база)'],
+      ['schedule', 'Расписание', 'Календарь вариантов расписания (недели)'],
+      ['sync', 'Импорт и синхронизация', 'Параметры селективного импорта'],
+      ['screens', 'Информационные табло', 'Вариант расписания для табло'],
+      ['monitoring', 'Мониторинг', '75 ГБ свободно'],
+      ['database', 'База данных', 'Учебная группа стенда'],
+      ['audit', 'Журнал аудита', 'Запись аудита стенда'],
+      ['access', 'Ограничения доступа и игр', 'Новый запрет'],
+      ['logs', 'Системные логи', 'Fixture log'],
+    ]
+    for (const [visit, dark] of [true, false].entries()) {
+      await expectDark(admin, dark)
+      for (const [path, title, content] of pages) {
+        assert.equal((await admin.goto(origin + '/admin/' + path)).status(), 200)
+        await admin.getByRole('heading', { level: 1, name: title, exact: true }).waitFor()
+        await admin.getByText(content, { exact: true }).first().waitFor()
+        assert.deepEqual(errors, [], path)
+        assert.equal(openCameraSockets.size, 0)
+        assert.equal(kioskConnections, visit)
+      }
+      await admin.goto(origin + '/admin/settings')
+      const host = admin.locator('input').filter({ visible: true }).first()
+      await host.waitFor()
+      await admin.waitForFunction(() => [...document.querySelectorAll('input')].some(input => input.value === 'ad.example.test'))
+      const scheme = await host.evaluate(node => getComputedStyle(node).colorScheme)
+      assert.equal(scheme, dark ? 'dark' : 'normal')
+
+      await admin.getByRole('link', { name: 'Камеры и биометрия' }).click()
+      await admin.getByRole('heading', { name: 'Картотека биометрических профилей преподавателей' }).waitFor()
+      await admin.getByRole('row').getByText('Профиль стенда', { exact: true }).waitFor()
+      await admin.getByText('Лицо: Профиль стенда', { exact: true }).waitFor()
+      const stream = admin.getByRole('img', { name: 'Камера терминала' })
+      await stream.evaluate(image => image.decode())
+      assert.equal(openCameraSockets.size, 1)
+      assert.equal(kioskConnections, visit + 1)
+      await admin.getByRole('link', { name: 'Главная' }).click()
+      await stream.waitFor({ state: 'detached' })
+      await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
+      await waitForCameraClose()
+      if (dark) await admin.getByRole('button', { name: 'Включить светлую тему' }).click()
     }
-    await admin.goto(origin + '/admin/sessions')
-    await admin.getByRole('alert').getByText('Этот раздел не подключён.').waitFor()
+    for (const path of ['sessions', 'network']) {
+      await admin.goto(origin + '/admin/' + path)
+      await admin.getByRole('alert').getByText('Этот раздел не подключён.').waitFor()
+    }
     assert.equal(await admin.getByRole('link', { name: 'Активные сессии' }).count(), 0)
     await admin.goto(origin + '/admin/logs')
     await admin.getByText('Fixture log').waitFor()

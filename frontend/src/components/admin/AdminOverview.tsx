@@ -42,14 +42,14 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
             <p className="mt-2 text-2xl font-bold tabular-nums">
               {typeof count === 'number' ? count.toLocaleString('ru-RU') : '—'}
             </p>
-            {count === 'error' && <p className="text-sm text-slate-600">Количество недоступно</p>}
+            {count === 'error' && <p className="text-sm text-slate-600 dark:text-slate-300">Количество недоступно</p>}
           </section>
         )}
         {snapshot && (
           <section className="admin-card">
             <h2 className="flex items-center gap-2 text-sm font-semibold"><AlertTriangle size={17} /> Ошибки системы</h2>
             <p className="mt-2 text-2xl font-bold tabular-nums">{snapshot.errors_count}</p>
-            <p className="text-sm text-slate-600">Предупреждения: {snapshot.warnings_count}</p>
+            <p className="text-sm text-slate-600 dark:text-slate-300">Предупреждения: {snapshot.warnings_count}</p>
           </section>
         )}
       </div>
@@ -61,7 +61,7 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
           <div className="grid gap-4 lg:grid-cols-2">
             <section className="admin-card">
               <h2 className="flex items-center gap-2 text-sm font-semibold"><Activity size={17} /> Состояние служб</h2>
-              <dl className="mt-2 divide-y divide-slate-100 text-sm">
+              <dl className="mt-2 divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 <div className="flex justify-between gap-2 py-2"><dt>PostgreSQL</dt><dd>{snapshot.database.status === 'connected' ? 'Подключена' : 'Недоступна'}</dd></div>
                 <div className="flex justify-between gap-2 py-2"><dt>Active Directory / LDAP</dt><dd>{snapshot.ad_ldap.reachable ? 'Доступен' : 'Недоступен'}</dd></div>
                 <div className="flex justify-between gap-2 py-2"><dt>Камера</dt><dd>{snapshot.camera_rtsp.camera_connected ? 'Есть сигнал' : 'Нет сигнала'}</dd></div>
@@ -72,8 +72,8 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
               {snapshot.disk.error ? <p className="mt-2 text-sm">Данные диска недоступны</p> : (
                 <>
                   <p className="mt-2 text-2xl font-bold tabular-nums">{snapshot.disk.used_pct}%</p>
-                  <progress className="mt-2 w-full accent-blue-700" aria-label="Занято на диске" max={100} value={snapshot.disk.used_pct} />
-                  <p className="text-sm text-slate-600">{snapshot.disk.free_gb} ГБ свободно из {snapshot.disk.total_gb} ГБ</p>
+                  <progress className="mt-2 w-full accent-sky-700" aria-label="Занято на диске" max={100} value={snapshot.disk.used_pct} />
+                  <p className="text-sm text-slate-600 dark:text-slate-300">{snapshot.disk.free_gb} ГБ свободно из {snapshot.disk.total_gb} ГБ</p>
                 </>
               )}
             </section>
@@ -81,15 +81,15 @@ export default function AdminOverview({ version, canSeeUserCount, canMonitor }: 
           <section className="admin-card">
             <h2 className="text-sm font-semibold">Последние ошибки</h2>
             {snapshot.recent_errors.length ? (
-              <ul className="mt-2 divide-y divide-slate-100 text-sm">
+              <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 {snapshot.recent_errors.slice(0, 5).map((error, index) => (
                   <li className="py-2" key={index}>
-                    <div className="text-xs text-slate-600">{formatArgusTimestamp(error.timestamp)} · {error.level} · {error.logger}</div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300">{formatArgusTimestamp(error.timestamp)} · {error.level} · {error.logger}</div>
                     <p>{error.message}</p>
                   </li>
                 ))}
               </ul>
-            ) : <p className="mt-2 text-sm text-slate-600">В текущем буфере ошибок нет.</p>}
+            ) : <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">В текущем буфере ошибок нет.</p>}
           </section>
         </>
       )}

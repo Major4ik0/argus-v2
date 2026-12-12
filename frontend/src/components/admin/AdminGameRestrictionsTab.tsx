@@ -9,10 +9,10 @@ const kinds = [
   { id: 'user', label: 'Пользователь', icon: UserRound },
 ] as const
 const states = {
-  active: { label: 'Действует', style: 'bg-rose-100 text-rose-800' },
-  scheduled: { label: 'Запланирован', style: 'bg-amber-100 text-amber-900' },
-  expired: { label: 'Истёк', style: 'bg-slate-100 text-slate-600' },
-  disabled: { label: 'Снят', style: 'bg-slate-100 text-slate-600' },
+  active: { label: 'Действует', style: 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300' },
+  scheduled: { label: 'Запланирован', style: 'bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300' },
+  expired: { label: 'Истёк', style: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300' },
+  disabled: { label: 'Снят', style: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300' },
 }
 type Kind = (typeof kinds)[number]['id']
 interface Rule {
@@ -29,8 +29,8 @@ interface RulesResponse {
   server_now: string
   timezone: string
 }
-const inputClass = 'mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900'
-const secondary = 'inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50'
+const inputClass = 'mt-1 w-full min-w-0 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100'
+const secondary = 'inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50'
 const primary = 'inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50'
 const timeout = { timeout: 15_000 }
 
@@ -124,7 +124,7 @@ export default function AdminGameRestrictionsTab() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 text-slate-900">
+    <div className="mx-auto max-w-5xl space-y-4 text-slate-900 dark:text-slate-100">
       <section className="flex flex-wrap items-end justify-between gap-3 rounded-2xl bg-slate-900 p-5 text-white sm:p-6">
         <div>
           <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-amber-300"><Shield className="h-4 w-4" /> Доступ к играм</div>
@@ -134,22 +134,22 @@ export default function AdminGameRestrictionsTab() {
         {serverTime && <p className="flex items-center gap-2 text-xs text-slate-300"><Clock className="h-4 w-4" /> Время сервера {dateLabel(serverTime)} ({timeZone})</p>}
       </section>
 
-      {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
-      {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
+      {error && <p role="alert" className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950 p-3 text-sm text-rose-800 dark:text-rose-300">{error}</p>}
+      {notice && <p role="status" className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 p-3 text-sm text-emerald-800 dark:text-emerald-300">{notice}</p>}
 
-      <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-sm sm:p-5">
         <h3 className="font-bold">{editing ? 'Изменить запрет' : 'Новый запрет'}</h3>
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <div role="group" aria-label="На кого действует запрет" className="flex flex-wrap gap-2">
             {kinds.map(({ id, label, icon: Icon }) => (
               <button key={id} type="button" aria-pressed={kind === id}
                 onClick={() => { setKind(id); setTarget('') }}
-                className={secondary + (id === kind ? ' border-blue-300 bg-blue-50 text-blue-900' : '')}>
+                className={secondary + (id === kind ? ' border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950 text-sky-900 dark:text-sky-300' : '')}>
                 <Icon className="h-4 w-4" /> {label}
               </button>
             ))}
           </div>
-          {kind === 'all' && <p className="text-xs text-slate-600">Закрывает игровой раздел для всех, включая главного администратора.</p>}
+          {kind === 'all' && <p className="text-xs text-slate-600 dark:text-slate-300">Закрывает игровой раздел для всех, включая главного администратора.</p>}
           {kind !== 'all' && (
             <label className="block text-xs font-semibold">
               {kind === 'ip' ? 'IP, подсеть или диапазон' : 'Доменный логин пользователя'}
@@ -171,7 +171,7 @@ export default function AdminGameRestrictionsTab() {
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Быстрый выбор срока">
             {[15, 30, 60, 90].map(minutes => (
               <button key={minutes} type="button" aria-pressed={duration === minutes}
-                className={secondary + (duration === minutes ? ' border-blue-300 bg-blue-50 text-blue-900' : '')}
+                className={secondary + (duration === minutes ? ' border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950 text-sky-900 dark:text-sky-300' : '')}
                 onClick={() => { setDuration(duration === minutes ? null : minutes); setEnds('') }}>
                 {minutes} мин
               </button>
@@ -186,7 +186,7 @@ export default function AdminGameRestrictionsTab() {
         </fieldset>
       </form>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" aria-labelledby="rules-heading">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-sm sm:p-5" aria-labelledby="rules-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id="rules-heading" className="font-bold">Список запретов</h3>
           <button type="button" className={secondary} disabled={busy || loading} onClick={() => {
@@ -195,17 +195,17 @@ export default function AdminGameRestrictionsTab() {
             void load()
           }}><RefreshCw className="h-4 w-4" /> {loading ? 'Загрузка…' : 'Обновить'}</button>
         </div>
-        {!loading && rules.length === 0 && <p className="mt-3 text-sm text-slate-600">Запретов пока нет.</p>}
-        <ul className="mt-2 divide-y divide-slate-100">
+        {!loading && rules.length === 0 && <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Запретов пока нет.</p>}
+        <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
           {rules.map(rule => (
             <li key={rule.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <strong className="break-all text-sm">{rule.kind === 'all' ? 'Все игроки' : rule.target}</strong>
-                  {rule.kind !== 'all' && <span className="text-xs text-slate-600">{rule.kind === 'ip' ? 'Сеть' : 'Пользователь'}</span>}
+                  {rule.kind !== 'all' && <span className="text-xs text-slate-600 dark:text-slate-300">{rule.kind === 'ip' ? 'Сеть' : 'Пользователь'}</span>}
                   <span className={'rounded-md px-2 py-0.5 text-[11px] font-semibold ' + states[rule.state].style}>{states[rule.state].label}</span>
                 </div>
-                <p className="text-xs text-slate-600">{dateLabel(rule.starts_at)} — {rule.ends_at ? dateLabel(rule.ends_at) : 'без срока'}</p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">{dateLabel(rule.starts_at)} — {rule.ends_at ? dateLabel(rule.ends_at) : 'без срока'}</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={secondary} disabled={busy || loading} onClick={() => showForm(rule)}>Изменить</button>
@@ -215,7 +215,7 @@ export default function AdminGameRestrictionsTab() {
                     rule.enabled ? 'Запрет снят.' : 'Запрет включён.',
                   )}>{rule.enabled ? 'Снять' : 'Включить'}</button>
                 )}
-                <button type="button" className={secondary + ' text-rose-700'} disabled={busy || loading} onClick={() => {
+                <button type="button" className={secondary + ' text-rose-700 dark:text-rose-300'} disabled={busy || loading} onClick={() => {
                   if (window.confirm('Удалить этот запрет?')) void change(
                     () => axios.delete(endpoint + '/' + rule.id, timeout), 'Запрет удалён.', editing?.id === rule.id,
                   )

@@ -1,6 +1,8 @@
+import { WebSocketProvider } from '../context/WebSocketContext'
 import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react'
 import axios from 'axios'
-import { CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { InlineNotice } from '../components/InlineNotice'
 
 import {
   fetchAdminConfig,
@@ -428,7 +430,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         setConfig(data)
       }
     } catch (err) {
-      console.error('Ошибка загрузки конфигурации:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка загрузки конфигурации:', err)
     }
   }
 
@@ -442,7 +444,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         setKioskStats(monRes.data.kiosk_stats ?? null)
       }
     } catch (err) {
-      console.error('Ошибка мониторинга:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка мониторинга:', err)
     }
   }
 
@@ -452,7 +454,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const list = await fetchTeacherBiometricsStatus(readSignal())
       setTeachers(list || [])
     } catch (err) {
-      console.error('Ошибка картотеки:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка картотеки:', err)
     } finally {
       setLoadingTeachers(false)
     }
@@ -463,7 +465,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const data = await fetchFacultyColors(readSignal())
       setFaculties(data || [])
     } catch (err) {
-      console.error('Ошибка палитры факультетов:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка палитры факультетов:', err)
     }
   }
 
@@ -472,7 +474,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const { data } = await axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants', { signal: readSignal() })
       if (Array.isArray(data)) setScheduleVariants(data)
     } catch (err) {
-      console.error('Ошибка загрузки вариантов:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка загрузки вариантов:', err)
     }
   }
 
@@ -601,7 +603,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const tables = await fetchDbTables(readSignal())
       setDbTables(tables || [])
     } catch (err) {
-      console.error('Ошибка загрузки списка таблиц:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка загрузки списка таблиц:', err)
     }
   }
 
@@ -796,7 +798,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         })
       }
     } catch (err) {
-      console.error('Ошибка загрузки настроек источника:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка загрузки настроек источника:', err)
     }
   }
 
@@ -920,7 +922,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const photos = await fetchTeacherPhotos(teacherId, readSignal())
       setTeacherPhotosMap((prev) => ({ ...prev, [teacherId]: photos }))
     } catch (err) {
-      console.error('Ошибка загрузки фотографий преподавателя:', err)
+      if (!axios.isCancel(err)) console.error('Ошибка загрузки фотографий преподавателя:', err)
     } finally {
       setLoadingPhotosId(null)
     }
@@ -1393,28 +1395,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         <p className="admin-card text-xs">Подключённых экранов: {activeScreensCount ?? '—'}</p>
       )}
 
-      {/* Уведомление о сохранении параметров */}
-      {configNotice && (
-        <div
-          className={`px-6 py-2.5 flex items-center gap-2 text-xs font-medium border-b ${
-            configNotice.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
-        >
-          {configNotice.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          )}
-          <span>{configNotice.text}</span>
-        </div>
-      )}
+      {configNotice && <InlineNotice type={configNotice.type}>{configNotice.text}</InlineNotice>}
 
       <Suspense
         fallback={
-          <div className="flex items-center justify-center py-20 text-slate-500 text-xs gap-2">
-            <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+          <div className="flex items-center justify-center py-20 text-slate-500 dark:text-slate-400 text-xs gap-2">
+            <Loader2 className="w-5 h-5 animate-spin text-sky-700 dark:text-sky-300" />
             <span>Загрузка модуля панели управления...</span>
           </div>
         }
@@ -1430,44 +1416,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         )}
 
         {selectedTab === 'camera' && (
-          <AdminCameraTab
-            config={config}
-            setConfig={setConfig}
-            savingConfig={savingConfig}
-            handleSaveConfig={handleSaveConfig}
-            streamKey={streamKey}
-            setStreamKey={setStreamKey}
-            hasStreamError={hasStreamError}
-            setHasStreamError={setHasStreamError}
-            teachers={teachers}
-            filteredTeachers={filteredTeachers}
-            loadingTeachers={loadingTeachers}
-            loadTeachersList={loadTeachersList}
-            teacherSearch={teacherSearch}
-            setTeacherSearch={setTeacherSearch}
-            teacherActionMsg={teacherActionMsg}
-            expandedTeacherId={expandedTeacherId}
-            toggleTeacherAccordion={toggleTeacherAccordion}
-            teacherPhotosMap={teacherPhotosMap}
-            loadingPhotosId={loadingPhotosId}
-            actionPhotoId={actionPhotoId}
-            galleryFileInputRef={galleryFileInputRef}
-            galleryUploadTeacherId={galleryUploadTeacherId}
-            setGalleryUploadTeacherId={setGalleryUploadTeacherId}
-            handleUploadGalleryPhoto={handleUploadGalleryPhoto}
-            handleCaptureGallerySnapshot={handleCaptureGallerySnapshot}
-            handleSetPrimaryPhoto={handleSetPrimaryPhoto}
-            handleDeletePhoto={handleDeletePhoto}
-            lightboxPhoto={lightboxPhoto}
-            setLightboxPhoto={setLightboxPhoto}
-            snapshotModalTeacher={snapshotModalTeacher}
-            setSnapshotModalTeacher={setSnapshotModalTeacher}
-            snapshotPreview={snapshotPreview}
-            setSnapshotPreview={setSnapshotPreview}
-            takingSnapshot={takingSnapshot}
-            handleCaptureSnapshotModal={handleCaptureSnapshotModal}
-            handleSaveSnapshotForTeacher={handleSaveSnapshotForTeacher}
-          />
+          <WebSocketProvider>
+            <AdminCameraTab
+              config={config}
+              setConfig={setConfig}
+              savingConfig={savingConfig}
+              handleSaveConfig={handleSaveConfig}
+              streamKey={streamKey}
+              setStreamKey={setStreamKey}
+              hasStreamError={hasStreamError}
+              setHasStreamError={setHasStreamError}
+              teachers={teachers}
+              filteredTeachers={filteredTeachers}
+              loadingTeachers={loadingTeachers}
+              loadTeachersList={loadTeachersList}
+              teacherSearch={teacherSearch}
+              setTeacherSearch={setTeacherSearch}
+              teacherActionMsg={teacherActionMsg}
+              expandedTeacherId={expandedTeacherId}
+              toggleTeacherAccordion={toggleTeacherAccordion}
+              teacherPhotosMap={teacherPhotosMap}
+              loadingPhotosId={loadingPhotosId}
+              actionPhotoId={actionPhotoId}
+              galleryFileInputRef={galleryFileInputRef}
+              galleryUploadTeacherId={galleryUploadTeacherId}
+              setGalleryUploadTeacherId={setGalleryUploadTeacherId}
+              handleUploadGalleryPhoto={handleUploadGalleryPhoto}
+              handleCaptureGallerySnapshot={handleCaptureGallerySnapshot}
+              handleSetPrimaryPhoto={handleSetPrimaryPhoto}
+              handleDeletePhoto={handleDeletePhoto}
+              lightboxPhoto={lightboxPhoto}
+              setLightboxPhoto={setLightboxPhoto}
+              snapshotModalTeacher={snapshotModalTeacher}
+              setSnapshotModalTeacher={setSnapshotModalTeacher}
+              snapshotPreview={snapshotPreview}
+              setSnapshotPreview={setSnapshotPreview}
+              takingSnapshot={takingSnapshot}
+              handleCaptureSnapshotModal={handleCaptureSnapshotModal}
+              handleSaveSnapshotForTeacher={handleSaveSnapshotForTeacher}
+            />
+          </WebSocketProvider>
         )}
 
         {selectedTab === 'schedule' && (

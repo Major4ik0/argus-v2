@@ -2,9 +2,13 @@ import { lazy, memo, Suspense, useEffect, useState, type MouseEvent } from 'reac
 import axios from 'axios'
 import {
   Activity, ArrowLeft, Calendar, Camera, ClipboardList, Database, GitPullRequest,
-  House, Monitor, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings, Shield, Sparkles, Terminal, Users,
+  House, Monitor, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings, Shield, Terminal, Users,
 } from 'lucide-react'
 import { reloadKioskScreens } from '../api'
+import { InlineNotice } from '../components/InlineNotice'
+import { ArgusBrand } from '../components/ArgusBrand'
+import { SiteThemeButton } from '../components/SiteThemeButton'
+import { useSiteTheme } from '../utils/siteTheme'
 import type { AdminPermissions, AdminTabKey } from '../components/admin/types'
 import { argusNow, formatArgusTime, useArgusClock } from '../utils/argusTime'
 import '../components/admin/adminLayout.css'
@@ -127,7 +131,7 @@ const ServerClock = memo(function ServerClock({ ready, timeZone }: { ready: bool
   }, [ready, timeZone])
   return (
     <div className="text-right" title={timeZone}>
-      <div className="text-xs text-slate-500">Серверное время</div>
+      <div className="text-xs text-slate-500 dark:text-slate-400">Серверное время</div>
       <time className="text-sm font-semibold tabular-nums" dateTime={ready ? now.toISOString() : undefined}>
         {ready ? formatArgusTime(now, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}
       </time>
@@ -137,36 +141,41 @@ const ServerClock = memo(function ServerClock({ ready, timeZone }: { ready: bool
 
 function ReloadScreens() {
   const [pending, setPending] = useState(false)
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string }>()
   useEffect(() => {
     if (!notice) return
-    const timer = window.setTimeout(() => setNotice(''), 4000)
+    const timer = window.setTimeout(() => setNotice(undefined), 4000)
     return () => window.clearTimeout(timer)
   }, [notice])
   async function reload() {
     setPending(true)
-    setNotice('')
+    setNotice(undefined)
     try {
       const result = await reloadKioskScreens()
-      setNotice(`Команда перезагрузки отправлена (${result.screens_notified} экранов)`)
+      setNotice({ type: 'success', text: `Команда перезагрузки отправлена (${result.screens_notified} экранов)` })
     } catch {
-      setNotice('Ошибка отправки команды перезагрузки')
+      setNotice({ type: 'error', text: 'Ошибка отправки команды перезагрузки' })
     } finally {
       setPending(false)
     }
   }
   return (
     <div className="relative">
-      <button type="button" className="admin-collapse" title="Перезагрузить табло"
+      <button type="button" className="admin-button" title="Перезагрузить табло"
         aria-label="Перезагрузить табло" disabled={pending} onClick={reload}>
         <RotateCcw size={17} aria-hidden="true" />
       </button>
-      {notice && <p className="admin-card absolute right-0 top-full mt-2 w-56" role="status">{notice}</p>}
+      {notice && <div className="absolute right-0 top-full mt-2 w-56">
+        <InlineNotice type={notice.type}>{notice.text}</InlineNotice>
+      </div>}
     </div>
   )
 }
 
-function AdminWorkspace({ identity }: { identity: Identity }) {
+function AdminWorkspace({ identity, siteTheme }: {
+  identity: Identity
+  siteTheme: ReturnType<typeof useSiteTheme>
+}) {
   const [path, setPath] = useState(pathName)
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('argus_admin_sidebar') === 'collapsed')
   const { timeZone, ready, version } = useArgusClock()
@@ -210,8 +219,7 @@ function AdminWorkspace({ identity }: { identity: Identity }) {
     <div className={'admin-shell' + (collapsed ? ' admin-shell-collapsed' : '')}>
       <aside className="admin-sidebar">
         <div className="admin-brand">
-          <span className="admin-brand-mark" aria-hidden="true"><Sparkles size={21} /></span>
-          <div className="admin-brand-text"><strong>АРГУС</strong><span>Admin 2.0</span></div>
+          <ArgusBrand caption="Admin 2.0" />
         </div>
         <nav id="admin-navigation" aria-label="Администрирование">
           {allowedGroups.map(group => (
@@ -230,7 +238,7 @@ function AdminWorkspace({ identity }: { identity: Identity }) {
 
       <div className="admin-main">
         <header className="admin-topbar">
-          <button type="button" className="admin-collapse" aria-controls="admin-navigation" aria-expanded={!collapsed}
+          <button type="button" className="admin-button admin-collapse" aria-controls="admin-navigation" aria-expanded={!collapsed}
             aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
             onClick={() => {
               localStorage.setItem('argus_admin_sidebar', collapsed ? 'expanded' : 'collapsed')
@@ -249,6 +257,7 @@ function AdminWorkspace({ identity }: { identity: Identity }) {
               <strong title={identity.username}>{identity.full_name || identity.username}</strong>
               <span>{identity.role.toUpperCase()}</span>
             </div>
+            <SiteThemeButton theme={siteTheme.theme} onToggle={() => siteTheme.toggleTheme(allows('can_manage_theming'))} />
             {(allows('can_view_admin') || allows('can_manage_kiosk')) && <ReloadScreens />}
             <a href="/" className="admin-return"><ArrowLeft size={16} aria-hidden="true" /> Расписание</a>
           </div>
@@ -270,9 +279,10 @@ function AdminWorkspace({ identity }: { identity: Identity }) {
 }
 
 export default function AdminPage() {
+  const siteTheme = useSiteTheme()
   const access = useAdminAccess()
   if (typeof access === 'object' && (access.role === 'root' || access.permissions.can_view_admin)) {
-    return <AdminWorkspace identity={access} />
+    return <AdminWorkspace identity={access} siteTheme={siteTheme} />
   }
 
   const message = {

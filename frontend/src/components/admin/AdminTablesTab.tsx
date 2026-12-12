@@ -132,8 +132,8 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
   const rows = tableData?.rows || []
   const canEdit = Boolean(tableData && !tableError && !loadingTable)
   const canBatchDelete = !noBatchDelete.has(selectedTableName)
-  const selectClass = 'w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500'
-  const buttonClass = 'inline-flex min-w-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50'
+  const selectClass = 'w-full min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-sky-500'
+  const buttonClass = 'inline-flex min-w-0 items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50'
 
   const requestDeletion = (id: number | string | null) => {
     setIsBatchDeleting(id === null)
@@ -145,9 +145,9 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
 
   return (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-      <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-5" aria-labelledby="data-tables-heading">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 shadow-sm sm:p-5" aria-labelledby="data-tables-heading">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 id="data-tables-heading" className="text-xl font-bold text-slate-900">Таблицы данных</h2>
+          <h2 id="data-tables-heading" className="text-xl font-bold text-slate-900 dark:text-slate-100">Таблицы данных</h2>
           <button type="button" onClick={loadCurrentTableData} disabled={loadingTable} className={buttonClass}>
             <RefreshCw className={`h-4 w-4 shrink-0 ${loadingTable ? 'animate-spin' : ''}`} />
             Обновить
@@ -156,7 +156,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
 
         <div className="grid gap-3 xl:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor="db-table" className="text-xs font-semibold text-slate-600">Таблица</label>
+            <label htmlFor="db-table" className="text-xs font-semibold text-slate-600 dark:text-slate-300">Таблица</label>
             <select
               id="db-table"
               value={selectedTableName}
@@ -181,7 +181,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
             }}
             className="min-w-0 space-y-1"
           >
-            <label htmlFor="db-table-search" className="block text-xs font-semibold text-slate-600">Поиск по записям</label>
+            <label htmlFor="db-table-search" className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Поиск по записям</label>
             <div className="flex flex-wrap gap-2">
               <input
                 id="db-table-search"
@@ -207,10 +207,10 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
           </form>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-4">
+        <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
           <div className="flex min-w-0 flex-wrap items-end gap-2">
             <div className="flex min-w-0 max-w-full flex-col gap-1">
-              <label htmlFor="db-table-sort" className="text-xs font-semibold text-slate-600">Сортировка</label>
+              <label htmlFor="db-table-sort" className="text-xs font-semibold text-slate-600 dark:text-slate-300">Сортировка</label>
               <select
                 id="db-table-sort"
                 className={selectClass}
@@ -238,7 +238,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
               <button
                 type="button"
                 onClick={() => requestDeletion(null)}
-                className={`${buttonClass} border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100`}
+                className={`${buttonClass} border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950`}
               >
                 <Trash2 className="h-4 w-4 shrink-0" />
                 Удалить выбранные ({selectedRowIds.size})
@@ -248,7 +248,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
               type="button"
               onClick={handleOpenCreateModal}
               disabled={!canEdit}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-50"
             >
               <Plus className="h-4 w-4 shrink-0" />
               Добавить запись
@@ -257,22 +257,22 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
         </div>
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Записи таблицы" aria-busy={loadingTable}>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl border-b border-slate-200 bg-slate-50 p-3 sm:px-5">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm" aria-label="Записи таблицы" aria-busy={loadingTable}>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3 sm:px-5">
           <div>
-            <h3 className="font-bold text-slate-900">{tableData?.display_name || selectedTable?.display_name || selectedTableName}</h3>
-            <p className="text-xs text-slate-500">
+            <h3 className="font-bold text-slate-900 dark:text-slate-100">{tableData?.display_name || selectedTable?.display_name || selectedTableName}</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               <code>public.{selectedTableName}</code>
               {canEdit && ` · Всего ${formatCount.format(tableData?.total || 0)}`}
             </p>
           </div>
           {canEdit && canBatchDelete && rows.length > 0 && (
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
               <input
                 type="checkbox"
                 checked={selectedRowIds.size === rows.length}
                 onChange={handleSelectAllRows}
-                className="h-4 w-4 rounded text-blue-600"
+                className="h-4 w-4 rounded text-sky-700 dark:text-sky-300"
               />
               Выбрать все на странице
             </label>
@@ -280,20 +280,20 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
         </div>
 
         {loadingTable ? (
-          <p role="status" className="flex items-center gap-2 p-5 text-sm text-slate-600">
-            <Loader2 className="h-4 w-4 animate-spin text-blue-600" /> Загрузка записей…
+          <p role="status" className="flex items-center gap-2 p-5 text-sm text-slate-600 dark:text-slate-300">
+            <Loader2 className="h-4 w-4 animate-spin text-sky-700 dark:text-sky-300" /> Загрузка записей…
           </p>
         ) : tableError ? (
-          <div role="alert" className="flex flex-wrap items-center gap-3 p-5 text-sm text-rose-700">
+          <div role="alert" className="flex flex-wrap items-center gap-3 p-5 text-sm text-rose-700 dark:text-rose-300">
             <p>{tableError}</p>
             <button type="button" className={buttonClass} onClick={loadCurrentTableData}>Повторить</button>
           </div>
         ) : rows.length === 0 ? (
-          <p role="status" className="p-5 text-sm text-slate-600">
+          <p role="status" className="p-5 text-sm text-slate-600 dark:text-slate-300">
             {appliedSearch ? 'По запросу ничего не найдено.' : 'Записей пока нет.'}
           </p>
         ) : (
-          <ul className="divide-y divide-slate-100">
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
             {rows.map((row) => {
               const pk = tableData!.primary_key
               const id = row[pk]
@@ -302,7 +302,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
               const isExpanded = expandedRow === key
 
               return (
-                <li key={key} className={`min-w-0 space-y-3 p-3 sm:px-5 ${isSelected ? 'bg-blue-50/60' : ''}`}>
+                <li key={key} className={`min-w-0 space-y-3 p-3 sm:px-5 ${isSelected ? 'bg-sky-50/60 dark:bg-sky-950/60' : ''}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       {canBatchDelete && (
@@ -311,10 +311,10 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                           checked={isSelected}
                           onChange={() => handleToggleRowSelection(id)}
                           aria-label={`Выбрать запись ${id}`}
-                          className="h-4 w-4 shrink-0 rounded text-blue-600"
+                          className="h-4 w-4 shrink-0 rounded text-sky-700 dark:text-sky-300"
                         />
                       )}
-                      <span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-bold text-blue-800">{pk}: {displayValue(id)}</span>
+                      <span className="rounded-md bg-sky-50 dark:bg-sky-950 px-2 py-1 text-xs font-bold text-sky-800 dark:text-sky-300">{pk}: {displayValue(id)}</span>
                     </div>
                     <div className="flex max-w-full flex-wrap gap-1.5">
                       <button
@@ -334,7 +334,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                         aria-label={`Удалить запись ${id}`}
                         title="Удалить запись"
                         onClick={() => requestDeletion(id)}
-                        className={`${buttonClass} text-rose-700`}
+                        className={`${buttonClass} text-rose-700 dark:text-rose-300`}
                       >
                         <Trash2 className="h-4 w-4 shrink-0" />
                       </button>
@@ -344,18 +344,18 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                     <dl className="grid min-w-0 gap-x-4 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
                       {previewColumns.map((column) => (
                         <div key={column.name} className="min-w-0">
-                          <dt className="text-xs text-slate-500">{column.name}</dt>
-                          <dd className="line-clamp-2 text-sm font-medium text-slate-800">{displayValue(row[column.name])}</dd>
+                          <dt className="text-xs text-slate-500 dark:text-slate-400">{column.name}</dt>
+                          <dd className="line-clamp-2 text-sm font-medium text-slate-800 dark:text-slate-200">{displayValue(row[column.name])}</dd>
                         </div>
                       ))}
                     </dl>
                   )}
                   {isExpanded && (
-                    <dl className="divide-y divide-slate-200 rounded-xl bg-slate-50 px-3">
+                    <dl className="divide-y divide-slate-200 dark:divide-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 px-3">
                       {columns.map((column) => (
                         <div key={column.name} className="grid min-w-0 gap-1 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-                          <dt className="text-xs font-semibold text-slate-600">{column.name}</dt>
-                          <dd className="min-w-0 select-text whitespace-pre-wrap text-xs text-slate-800">{displayValue(row[column.name])}</dd>
+                          <dt className="text-xs font-semibold text-slate-600 dark:text-slate-300">{column.name}</dt>
+                          <dd className="min-w-0 select-text whitespace-pre-wrap text-xs text-slate-800 dark:text-slate-200">{displayValue(row[column.name])}</dd>
                         </div>
                       ))}
                     </dl>
@@ -366,7 +366,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
           </ul>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3 text-xs text-slate-700 dark:text-slate-200 sm:px-5">
           <label className="flex items-center gap-2">
             Строк на странице
             <select
@@ -375,7 +375,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                 setTableLimit(Number(event.target.value))
                 setTablePage(1)
               }}
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1"
             >
               <option value={25}>25</option>
               <option value={50}>50</option>
@@ -407,23 +407,23 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
       </section>
 
       {editModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" aria-labelledby="db-edit-title" className="bg-white rounded-2xl max-w-xl w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60">
+          <div role="dialog" aria-modal="true" aria-labelledby="db-edit-title" className="bg-white dark:bg-slate-900 rounded-2xl max-w-xl w-full p-4 sm:p-6 border border-slate-200 dark:border-slate-700 space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3 shrink-0">
               <div>
-                <h3 id="db-edit-title" className="font-bold text-slate-900 text-sm">
+                <h3 id="db-edit-title" className="font-bold text-slate-900 dark:text-slate-100 text-sm">
                   {editingRecord ? 'Редактирование записи' : 'Новая запись'}: {tableData?.display_name}
                 </h3>
-                <p className="text-xs text-slate-500">Таблица public.{selectedTableName}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Таблица public.{selectedTableName}</p>
               </div>
-              <button type="button" aria-label="Закрыть редактирование" onClick={() => setEditModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 rounded-lg">
+              <button type="button" aria-label="Закрыть редактирование" onClick={() => setEditModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {recordError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center gap-2 shrink-0">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <div className="p-3 bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs rounded-xl flex items-center gap-2 shrink-0">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0" />
                 <span>{recordError}</span>
               </div>
             )}
@@ -436,10 +436,10 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                 return (
                   <div key={col.name} className="space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                      <label htmlFor={`db-field-${col.name}`} className="font-semibold text-slate-700 flex items-center gap-1.5">
+                      <label htmlFor={`db-field-${col.name}`} className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                         <span>{col.name}</span>
                         {isPk && (
-                          <span className="px-1.5 py-0.2 rounded text-[9px] bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                          <span className="px-1.5 py-0.2 rounded text-[9px] bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-bold">
                             PK
                           </span>
                         )}
@@ -458,7 +458,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                           onChange={(e) => setEditFormData({ ...editFormData, [col.name]: e.target.checked })}
                           className="sr-only peer"
                         />
-                        <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+                        <div className="w-10 h-5 bg-slate-200 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
                       </label>
                     ) : (
                       <input
@@ -475,8 +475,8 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                         }
                         value={editFormData[col.name] ?? ''}
                         onChange={(e) => setEditFormData({ ...editFormData, [col.name]: e.target.value })}
-                        className={`w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none ${
-                          isPk && isEdit ? 'opacity-60 bg-slate-100 cursor-not-allowed' : ''
+                        className={`w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none ${
+                          isPk && isEdit ? 'opacity-60 bg-slate-100 dark:bg-slate-800 cursor-not-allowed' : ''
                         }`}
                       />
                     )}
@@ -484,18 +484,18 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                 )
               })}
 
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-slate-100 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-slate-100 dark:border-slate-800 shrink-0">
                 <button
                   type="button"
                   onClick={() => setEditModalOpen(false)}
-                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl transition"
+                  className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl transition"
                 >
                   Отмена
                 </button>
                 <button
                   type="submit"
                   disabled={savingRecord}
-                  className="flex items-center gap-1.5 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-5 py-2 bg-sky-700 hover:bg-sky-700 text-white font-bold text-xs rounded-xl transition disabled:opacity-50"
                 >
                   {savingRecord ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                   <span>Сохранить запись</span>
@@ -507,26 +507,26 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
       )}
 
       {deleteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center gap-3 text-rose-600 font-bold text-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 border border-slate-200 dark:border-slate-700 space-y-4">
+            <div className="flex items-center gap-3 text-rose-600 dark:text-rose-300 font-bold text-sm">
               <AlertCircle className="w-5 h-5 shrink-0" />
               <span>Подтверждение удаления</span>
             </div>
 
-            <p className="text-xs text-slate-600 leading-relaxed">
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               {isBatchDeleting
                 ? `Вы действительно хотите удалить выбранные записи (${selectedRowIds.size} шт.) из таблицы '${tableData?.display_name}'? Действие необратимо.`
                 : `Вы действительно хотите удалить запись #${deletingId} из таблицы '${tableData?.display_name}'? Действие необратимо.`}
             </p>
 
             {['people', 'groupname', 'courses', 'nnz_schedule', 'nnz_schedule_variants'].includes(selectedTableName) && (
-              <label className="flex items-start gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 cursor-pointer">
+              <label className="flex items-start gap-2 p-2.5 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-xl text-[11px] text-amber-900 dark:text-amber-300 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={deleteConfirmed}
                   onChange={(e) => setDeleteConfirmed(e.target.checked)}
-                  className="mt-0.5 rounded text-rose-600"
+                  className="mt-0.5 rounded text-rose-600 dark:text-rose-300"
                 />
                 <span>
                   Подтверждаю удаление из внешней таблицы СПО «Образование-МО» ({selectedTableName}). Будет выполнена проверка ссылочной целостности.
@@ -535,14 +535,14 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
             )}
 
             {deleteError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl">{deleteError}</div>
+              <div className="p-3 bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs rounded-xl">{deleteError}</div>
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setDeleteModalOpen(false)}
-                className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl transition"
+                className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl transition"
               >
                 Отмена
               </button>
@@ -556,7 +556,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                   ) &&
                     !deleteConfirmed)
                 }
-                className="flex items-center gap-1.5 px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-md shadow-rose-500/20 transition disabled:opacity-50"
+                className="flex items-center gap-1.5 px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition disabled:opacity-50"
               >
                 {deleteLoading && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>Удалить</span>

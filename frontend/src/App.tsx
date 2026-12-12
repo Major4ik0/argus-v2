@@ -1,3 +1,6 @@
+import { ArgusBrand } from './components/ArgusBrand'
+import { SiteThemeButton } from './components/SiteThemeButton'
+import { useSiteTheme } from './utils/siteTheme'
 import { argusCalendarDate, argusNow, formatArgusTime, formatArgusTimestamp } from './utils/argusTime'
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react'
 import axios from 'axios'
@@ -45,7 +48,6 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
-  Sparkles,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -64,8 +66,6 @@ import {
   Printer,
   Tv,
   GraduationCap,
-  Sun,
-  Moon,
   AlertCircle,
   AlertTriangle,
   Bell,
@@ -687,19 +687,7 @@ export function App({ timeZone }: { timeZone: string }) {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [selectedEvent, selectedCell, clipboard])
 
-  // Независимая тема основного сайта ('light' | 'dark')
-  const [siteTheme, setSiteTheme] = useState<'light' | 'dark'>(() => {
-    return (localStorage.getItem('site_theme') as 'light' | 'dark') || 'light'
-  })
-
-  useEffect(() => {
-    if (siteTheme === 'dark') {
-      document.documentElement.classList.add('dark')
-    } else {
-      document.documentElement.classList.remove('dark')
-    }
-    localStorage.setItem('site_theme', siteTheme)
-  }, [siteTheme])
+  const { theme: siteTheme, toggleTheme } = useSiteTheme()
 
   const [exactRole, setExactRole] = useState<string>(() => {
     return localStorage.getItem('exact_role') || localStorage.getItem('user_role') || 'user'
@@ -858,18 +846,7 @@ export function App({ timeZone }: { timeZone: string }) {
       .catch(() => {})
   }
 
-  // Синхронизация темы оформления и прав пользователя с сервера
   useEffect(() => {
-    fetch('/api/v1/admin/settings')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.site_theme) {
-          setSiteTheme(data.site_theme)
-          localStorage.setItem('site_theme', data.site_theme)
-        }
-      })
-      .catch(() => {})
-
     syncMyPermissions()
   }, [])
 
@@ -1033,12 +1010,7 @@ export function App({ timeZone }: { timeZone: string }) {
             {isSidebarOpen ? <PanelLeftClose className="w-4 h-4 text-sky-600 dark:text-sky-400" /> : <PanelLeftOpen className="w-4 h-4" />}
           </button>
 
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-sky-100 dark:bg-sky-950/80 border border-sky-300 dark:border-sky-800 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-            </div>
-            <span className="font-black text-sm tracking-wide text-slate-900 dark:text-white">АРГУС</span>
-          </div>
+          <ArgusBrand />
         </div>
 
         {/* НАВИГАТОР СЕЛЕКТОРА ДАТ */}
@@ -1221,23 +1193,7 @@ export function App({ timeZone }: { timeZone: string }) {
             </button>
           </div>
 
-          {/* Быстрый переключатель темы сайта */}
-          <button
-            onClick={() => {
-              const next = siteTheme === 'dark' ? 'light' : 'dark'
-              setSiteTheme(next)
-              localStorage.setItem('site_theme', next)
-              fetch('/api/v1/admin/settings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ site_theme: next }),
-              }).catch(() => {})
-            }}
-            className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition shadow-sm"
-            title={`Тема сайта: ${siteTheme === 'dark' ? 'Темная' : 'Светлая'}`}
-          >
-            {siteTheme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-700" />}
-          </button>
+          <SiteThemeButton theme={siteTheme} onToggle={() => toggleTheme(canManageTheming)} />
 
           <div className="h-4 w-px bg-slate-300 dark:bg-slate-700" />
 
