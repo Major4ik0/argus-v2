@@ -199,3 +199,19 @@
 .admin-resource-progress[data-level="warning"]::-moz-progress-bar { @apply bg-amber-600; }
 .admin-resource-progress[data-level="critical"]::-webkit-progress-value { @apply bg-rose-600; }
 .admin-resource-progress[data-level="critical"]::-moz-progress-bar { @apply bg-rose-600; }
+
+.admin-user-table :is(th, td) { padding: .5rem .65rem; }
+.admin-user-table-compact :is(th, td) { padding-block: .28rem; }
+
+.admin-user-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  height: 100%;
+  max-height: 100%;
+  width: min(100%, 34rem);
+  max-width: 100%;
+  overflow: visible;
+  @apply border-l border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100;
+}
+.admin-user-drawer::backdrop { background: rgb(15 23 42 / .5); }

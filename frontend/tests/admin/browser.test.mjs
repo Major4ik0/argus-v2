@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { browserHarness } from '../sandbox/browserSupport.mjs'
 import { ROLE_PRESETS } from '../../src/components/admin/userRolePresets.ts'
 
-const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.5' }
+const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.6' }
 const root = {
   authenticated: true, username: 'admin-fixture', full_name: 'Тестовый администратор',
   role: 'root', is_admin: true, is_superadmin: true, permissions: ROLE_PRESETS.root,
@@ -24,6 +24,11 @@ const health = {
 }
 
 const gib = 1024 ** 3
+const fixtureUser = {
+  id: 1, username: 'fixture-user', role: 'user', full_name: 'Пользователь Пример',
+  is_active: true, is_superadmin: false, permissions: ROLE_PRESETS.user,
+  created_at: clock.utc, updated_at: clock.utc, added_by: 'LDAP',
+}
 const resources = {
   status: 'fresh', age_seconds: 0, version: clock.version,
   sample: {
@@ -87,6 +92,12 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     })
     await context.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/admin/users/page') {
+        const q = new URL(route.request().url()).searchParams.get('q')?.toLowerCase() || ''
+        const items = [fixtureUser].filter(user => user.username.includes(q) || user.full_name.toLowerCase().includes(q))
+        return route.fulfill({ json: { items, total: items.length, page: 1, total_pages: 1, limit: 25 } })
+      }
+      if (path === '/api/v1/admin/users/detail') return route.fulfill({ json: fixtureUser })
       if (path === '/api/v1/admin/resource-status') {
         if (resourceDenied) return route.fulfill({ status: 403, json: { detail: 'Доступ отозван' } })
         if (holdPage && route.request().frame().page() === holdPage) {
@@ -122,11 +133,6 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
         },
         '/api/v1/admin/users/count': { count: 5000 },
         '/api/v1/admin/health-status': health,
-        '/api/v1/admin/users': [{
-          id: 1, username: 'fixture-user', role: 'user', full_name: 'Пользователь Пример',
-          is_active: true, is_superadmin: false, permissions: ROLE_PRESETS.user,
-          created_at: clock.utc, added_by: 'LDAP',
-        }],
         '/api/v1/admin/security/config': { ad_server: 'ad.example.test', ad_domain: 'example.test' },
         '/api/v1/admin/database/config': { host: 'pg.example.test', port: 5432, db_name: 'argus', user: 'argus' },
         '/api/v1/admin/kiosk-clients': { active_clients: 2 },
@@ -165,7 +171,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       }))
     })
     await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
-    await admin.getByText('2.2.6.5', { exact: true }).waitFor()
+    await admin.getByText('2.2.6.6', { exact: true }).waitFor()
     await admin.getByText('Хранилище стенда').waitFor()
     assert.equal(new URL(admin.url()).pathname, '/admin')
     assert.equal(new URL(admin.url()).search, '')
@@ -285,7 +291,9 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.goto(origin + '/admin/roles')
     await admin.getByText('fixture-user', { exact: true }).waitFor()
 
-    await admin.getByRole('row').filter({ hasText: 'fixture-user' }).locator('select').selectOption('root')
+    await admin.getByRole('button', { name: 'Открыть fixture-user' }).click()
+    await admin.getByRole('dialog', { name: 'Карточка пользователя' }).getByRole('combobox', { name: 'Роль', exact: true }).selectOption('root')
+    await admin.getByRole('button', { name: 'Сохранить изменения' }).click()
     const rootDialog = admin.getByRole('dialog', { name: /Подтверждение назначения роли ROOT/ })
     await rootDialog.getByPlaceholder('ARGUS-XXXX-XXXX-XXXX').waitFor()
     assert.equal(await rootDialog.evaluate(node => getComputedStyle(node).colorScheme), 'dark')

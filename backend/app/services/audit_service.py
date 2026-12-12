@@ -129,6 +129,7 @@ class AuditService:
         username: Optional[str] = None,
         action_type: Optional[str] = None,
         entity_type: Optional[str] = None,
+        entity_id: Optional[str] = None,
         level: Optional[str] = None,
         page: int = 1,
         limit: int = 50,
@@ -158,6 +159,10 @@ class AuditService:
         if entity_type and entity_type.strip():
             clauses.append(f"a.entity_type = ${idx}")
             params.append(entity_type.strip())
+            idx += 1
+        if entity_id is not None:
+            clauses.append(f"a.entity_id = ${idx}")
+            params.append(entity_id)
             idx += 1
         if level and level.strip().lower() in VALID_LEVELS:
             clauses.append(f"LOWER(COALESCE(a.level, 'info')) = ${idx}")

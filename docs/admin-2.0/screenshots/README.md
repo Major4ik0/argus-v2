@@ -1,5 +1,30 @@
 # Скриншоты АРГУС Admin 2.0
 
+## Этап 003 · v2.2.6.6
+
+Playwright/Chromium, production-сборка и синтетические учётные записи. Указаны размеры области просмотра.
+
+| Раздел | Светлая тема | Тёмная тема |
+| --- | --- | --- |
+| Таблица · 1024×768 | [PNG](stage-003-light-directory-1024x768.png) | [PNG](stage-003-dark-directory-1024x768.png) |
+| Таблица · 1366×768 | [PNG](stage-003-light-directory-1366x768.png) | [PNG](stage-003-dark-directory-1366x768.png) |
+| Таблица · 1920×1080 | [PNG](stage-003-light-directory-1920x1080.png) | [PNG](stage-003-dark-directory-1920x1080.png) |
+| Поиск · 1024×768 | [PNG](stage-003-light-search-1024x768.png) | [PNG](stage-003-dark-search-1024x768.png) |
+| Поиск · 1366×768 | [PNG](stage-003-light-search-1366x768.png) | [PNG](stage-003-dark-search-1366x768.png) |
+| Поиск · 1920×1080 | [PNG](stage-003-light-search-1920x1080.png) | [PNG](stage-003-dark-search-1920x1080.png) |
+| Фильтры · 1024×768 | [PNG](stage-003-light-filters-1024x768.png) | [PNG](stage-003-dark-filters-1024x768.png) |
+| Фильтры · 1366×768 | [PNG](stage-003-light-filters-1366x768.png) | [PNG](stage-003-dark-filters-1366x768.png) |
+| Фильтры · 1920×1080 | [PNG](stage-003-light-filters-1920x1080.png) | [PNG](stage-003-dark-filters-1920x1080.png) |
+| Карточка · 1024×768 | [PNG](stage-003-light-profile-1024x768.png) | [PNG](stage-003-dark-profile-1024x768.png) |
+| Карточка · 1366×768 | [PNG](stage-003-light-profile-1366x768.png) | [PNG](stage-003-dark-profile-1366x768.png) |
+| Карточка · 1920×1080 | [PNG](stage-003-light-profile-1920x1080.png) | [PNG](stage-003-dark-profile-1920x1080.png) |
+| Добавление · 1024×768 | [PNG](stage-003-light-add-1024x768.png) | [PNG](stage-003-dark-add-1024x768.png) |
+| Добавление · 1366×768 | [PNG](stage-003-light-add-1366x768.png) | [PNG](stage-003-dark-add-1366x768.png) |
+| Добавление · 1920×1080 | [PNG](stage-003-light-add-1920x1080.png) | [PNG](stage-003-dark-add-1920x1080.png) |
+| Разрешения · 1024×768 | [PNG](stage-003-light-permissions-1024x768.png) | [PNG](stage-003-dark-permissions-1024x768.png) |
+| Разрешения · 1366×768 | [PNG](stage-003-light-permissions-1366x768.png) | [PNG](stage-003-dark-permissions-1366x768.png) |
+| Разрешения · 1920×1080 | [PNG](stage-003-light-permissions-1920x1080.png) | [PNG](stage-003-dark-permissions-1920x1080.png) |
+
 ## Этап 002 · v2.2.6.5
 
 Playwright/Chromium, production-сборка. Показатели ресурсов, имена файловых систем и их пути вымышлены. Снимки раздела мониторинга включают полную прокручиваемую страницу.

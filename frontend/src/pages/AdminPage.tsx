@@ -14,6 +14,7 @@ import { argusNow, formatArgusTime, useArgusClock } from '../utils/argusTime'
 import '../components/admin/adminLayout.css'
 
 const AdminPanel = lazy(() => import('./AdminPanel'))
+const AdminUserManager = lazy(() => import('../components/admin/AdminUserManager'))
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview'))
 
 interface Identity {
@@ -265,7 +266,8 @@ function AdminWorkspace({ identity, siteTheme }: {
         <main className="admin-workspace" key={contentKey}>
           <h1 className="admin-page-title">{title}</h1>
           <Suspense fallback={<p role="status">Загрузка раздела…</p>}>
-            {tab && <AdminPanel selectedTab={tab} effectiveRole={identity.role} />}
+            {tab === 'security' && <AdminUserManager isRoot={identity.role === 'root'} canAudit={allows('tab_audit')} />}
+            {tab && tab !== 'security' && <AdminPanel selectedTab={tab} effectiveRole={identity.role} />}
             {path === '/admin' && <AdminOverview version={version}
               canSeeUserCount={allows('tab_security')} canMonitor={allows('tab_monitoring')} />}
             {!item && <p role="alert" className="admin-card">

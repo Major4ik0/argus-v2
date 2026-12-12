@@ -36,4 +36,4 @@ jobs:
       - run: ./node_modules/.bin/oxlint src/sandbox src/AppEntry.tsx src/main.tsx
       - run: npm run sandbox:test
       - name: Admin 2.0 browser checks
-        run: node --test --test-reporter=tap tests/admin/browser.test.mjs
+        run: node --test --test-reporter=tap tests/admin/*.test.mjs
