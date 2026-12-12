@@ -98,7 +98,7 @@ def get_recent_error_logs(limit: int = 40) -> List[Dict[str, Any]]:
     return list(reversed(filtered[-limit:]))
 
 
-async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
+async def build_health_status(conn: asyncpg.Connection, disk_info: Dict[str, Any]) -> Dict[str, Any]:
     """Комплексная диагностика подсистем АРГУС для вкладки «Мониторинг»."""
     # 1. Проверка AD/LDAP (TCP :389)
     ad_probe_task = asyncio.create_task(asyncio.to_thread(_probe_tcp_sync, settings.ad_server, 389, 1.5))
@@ -224,7 +224,6 @@ async def build_health_status(conn: asyncpg.Connection) -> Dict[str, Any]:
     ad_status["auth_mode"] = "ldap_only"
     ad_status["app_env"] = settings.env_mode
 
-    disk_info = get_server_disk_status(BASE_DIR)
     recent_errors = get_recent_error_logs(limit=40)
     errors_only_count = sum(1 for item in recent_errors if str(item.get("level", "")).upper() in ("ERROR", "CRITICAL"))
 

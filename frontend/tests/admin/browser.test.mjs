@@ -3,28 +3,61 @@ import { test } from 'node:test'
 import { browserHarness } from '../sandbox/browserSupport.mjs'
 import { ROLE_PRESETS } from '../../src/components/admin/userRolePresets.ts'
 
-const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.4' }
+const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.5' }
 const root = {
   authenticated: true, username: 'admin-fixture', full_name: 'Тестовый администратор',
   role: 'root', is_admin: true, is_superadmin: true, permissions: ROLE_PRESETS.root,
 }
 const health = {
   timestamp: clock.utc,
-  database: { status: 'connected' },
-  ad_ldap: { reachable: true },
-  camera_rtsp: { camera_connected: true },
+  database: { status: 'connected', latency_ms: 2.8 },
+  ad_ldap: { reachable: true, server: 'ad.example.test', domain: 'example.test' },
+  camera_rtsp: { camera_connected: true, mode: 'embedded', is_rtsp: true, detector_model: 'InsightFace SCRFD',
+    recognizer_model: 'InsightFace ArcFace', enrolled_teachers_count: 21, ws_active_clients: 2 },
   disk: { used_pct: 25, free_gb: 75, total_gb: 100 },
-  errors_count: 2, warnings_count: 1, recent_errors: [],
+  app_env: 'fixture', errors_count: 2, warnings_count: 1,
+  recent_errors: [
+    { level: 'ERROR', logger: 'fixture.camera', message: 'Тестовое событие камеры', timestamp: clock.utc },
+    { level: 'ERROR', logger: 'fixture.import', message: 'Тестовое событие импорта', timestamp: clock.utc },
+    { level: 'WARNING', logger: 'fixture.sync', message: 'Тестовое предупреждение синхронизации', timestamp: clock.utc },
+  ],
+}
+
+const gib = 1024 ** 3
+const resources = {
+  status: 'fresh', age_seconds: 0, version: clock.version,
+  sample: {
+    host: {
+      cpu: { model: 'Intel Xeon Virtual CPU', logical_cores: 8, physical_cores: 4, percent: 24.7, load: [0.82, 0.61, 0.39] },
+      memory: { total_bytes: 16 * gib, available_bytes: 3 * gib, used_bytes: 13 * gib, percent: 81.25,
+        status: 'warning', swap_total_bytes: 0, swap_used_bytes: 0 },
+      os: 'Debian GNU/Linux 12', architecture: 'x86_64', kernel: '6.1.0-amd64', uptime_seconds: 322480,
+    },
+    container: { os: 'Debian GNU/Linux 12', logical_cores: 4, cpu_quota: { status: 'limited', value: 2.5 },
+      memory_limit: { status: 'limited', value: 4 * gib }, memory_used_bytes: 1.8 * gib, memory_percent: 45, memory_status: 'ok' },
+    disks: [
+      { id: 'data', name: 'Файловая система стенда', mount_point: '/fixture/data', filesystem: 'ext4', total_bytes: 30 * gib,
+        used_bytes: 12 * gib, available_bytes: 18 * gib, percent: 40, status: 'ok' },
+      { id: 'media', name: 'Хранилище стенда', mount_point: '/fixture/media', filesystem: 'xfs', total_bytes: 50 * gib,
+        used_bytes: 46 * gib, available_bytes: 4 * gib, percent: 92, status: 'critical' },
+      { id: 'backup', name: 'Резерв стенда', mount_point: '/fixture/backup', filesystem: null, status: 'unavailable' },
+    ],
+    disk_config_valid: true, app_uptime_seconds: 8050, clock: { ...clock, local: '2026-12-11T16:00:00+03:00' },
+  },
 }
 
 const cameraFrame = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="#334155"/></svg>'
 const groupTable = { table_name: 'groupname', display_name: 'Учебные группы', primary_key: 'id', count: 1 }
 
-test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle', { timeout: 60000 }, async () => {
+test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle', { timeout: 120000 }, async () => {
   await browserHarness(async (browser, origin) => {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } })
     context.setDefaultTimeout(7500)
     let identity = root
+    let resourceResponse = resources
+    let resourceDenied = false
+    let holdPage
+    let releaseRequest
     let theme = 'light'
     const openCameraSockets = new Set()
     let kioskConnections = 0
@@ -54,6 +87,14 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     })
     await context.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/admin/resource-status') {
+        if (resourceDenied) return route.fulfill({ status: 403, json: { detail: 'Доступ отозван' } })
+        if (holdPage && route.request().frame().page() === holdPage) {
+          await new Promise(resolve => { releaseRequest = resolve })
+          return route.abort().catch(() => {})
+        }
+        return route.fulfill({ json: resourceResponse })
+      }
       if (path === '/api/v1/kiosk/video_feed') {
         return route.fulfill({ contentType: 'image/svg+xml', body: cameraFrame })
       }
@@ -124,8 +165,8 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       }))
     })
     await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
-    await admin.getByText('2.2.6.4', { exact: true }).waitFor()
-    await admin.getByText('75 ГБ свободно из 100 ГБ').waitFor()
+    await admin.getByText('2.2.6.5', { exact: true }).waitFor()
+    await admin.getByText('Хранилище стенда').waitFor()
     assert.equal(new URL(admin.url()).pathname, '/admin')
     assert.equal(new URL(admin.url()).search, '')
     assert.equal(main.url(), origin + '/')
@@ -135,6 +176,85 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       await admin.setViewportSize({ width, height: width === 1920 ? 1080 : 768 })
       assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth === innerWidth))
     }
+    for (const theme of ['light', 'dark']) {
+      if (theme === 'dark') await admin.getByRole('button', { name: 'Включить тёмную тему' }).click()
+      for (const [route, name] of [['', 'overview'], ['/monitoring', 'monitoring']]) {
+        await admin.goto(origin + '/admin' + route)
+        await admin.getByText('Хранилище стенда', { exact: true }).waitFor()
+        const heading = route ? 'Проверить службы' : 'Состояние служб'
+        await admin.getByText(heading, { exact: true }).waitFor()
+        for (const width of [1024, 1366, 1920]) {
+          const height = width === 1920 ? 1080 : 768
+          await admin.setViewportSize({ width, height })
+          assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth === innerWidth))
+          if (process.env.ARGUS_MONITORING_SCREENSHOTS && (route || width === 1920)) {
+            await admin.screenshot({ fullPage: true, animations: 'disabled', path: new URL(
+              `../../../docs/admin-2.0/screenshots/stage-002-${theme}-${name}-${width}x${height}.png`, import.meta.url,
+            ).pathname })
+          }
+        }
+      }
+    }
+    await admin.getByRole('button', { name: 'Включить светлую тему' }).click()
+    await admin.goto(origin + '/admin/monitoring')
+    const interval = admin.getByRole('combobox', { name: 'Интервал ресурсов' })
+    await interval.waitFor()
+    assert.deepEqual(await interval.locator('option').allTextContents(), ['5 с', '10 с', '15 с', '30 с'])
+    assert.equal(await interval.inputValue(), '5000')
+    await admin.getByText('Intel Xeon Virtual CPU').waitFor()
+    await admin.getByText('Критический уровень', { exact: true }).waitFor()
+    const counts = page => {
+      let resources = 0
+      let services = 0
+      const count = request => {
+        if (request.url().endsWith('/resource-status')) resources++
+        if (request.url().endsWith('/health-status')) services++
+      }
+      page.on('request', count)
+      return { values: () => [resources, services], stop: () => page.off('request', count) }
+    }
+    const sibling = await context.newPage()
+    const siblingCounts = counts(sibling)
+    await sibling.goto(origin + '/admin/monitoring')
+    await sibling.getByText('Хранилище стенда', { exact: true }).waitFor()
+    assert.deepEqual(siblingCounts.values(), [1, 1])
+
+    await admin.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    const adminCounts = counts(admin)
+    resourceResponse = { ...resources, status: 'stale', age_seconds: 22 }
+    await sibling.getByText('Показан устаревший снимок ресурсов.').waitFor()
+    assert.deepEqual(adminCounts.values(), [0, 0])
+    assert.deepEqual(siblingCounts.values(), [2, 1])
+    resourceDenied = true
+    await sibling.getByRole('combobox', { name: 'Интервал ресурсов' }).selectOption('30000')
+    await sibling.getByText('Доступ к показателям отозван.').waitFor()
+    assert.equal(await sibling.getByText('Хранилище стенда', { exact: true }).count(), 0)
+    resourceDenied = false
+    resourceResponse = { ...resources, status: 'unavailable', sample: null }
+    await sibling.reload()
+    await sibling.getByText('Показатели ресурсов недоступны.').waitFor()
+
+    holdPage = admin
+    const inFlight = admin.waitForRequest(request => request.url().endsWith('/resource-status'))
+    await admin.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await inFlight
+    const failed = admin.waitForEvent('requestfailed', { predicate: request => request.url().endsWith('/resource-status') })
+    await admin.getByRole('link', { name: 'Главная' }).click()
+    await failed
+    holdPage = undefined
+    releaseRequest?.()
+    adminCounts.stop()
+    siblingCounts.stop()
+    await sibling.close()
+    resourceResponse = resources
+    await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
+
     const lightSidebar = await admin.locator('.admin-sidebar').evaluate(node => getComputedStyle(node).backgroundColor)
     async function expectDark(page, expected) {
       await page.waitForFunction(value => document.documentElement.classList.contains('dark') === value, expected)
@@ -178,7 +298,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       ['schedule', 'Расписание', 'Календарь вариантов расписания (недели)'],
       ['sync', 'Импорт и синхронизация', 'Параметры селективного импорта'],
       ['screens', 'Информационные табло', 'Вариант расписания для табло'],
-      ['monitoring', 'Мониторинг', '75 ГБ свободно'],
+      ['monitoring', 'Мониторинг', 'Хранилище стенда'],
       ['database', 'База данных', 'Учебная группа стенда'],
       ['audit', 'Журнал аудита', 'Запись аудита стенда'],
       ['access', 'Ограничения доступа и игр', 'Новый запрет'],

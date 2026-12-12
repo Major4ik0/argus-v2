@@ -686,3 +686,60 @@ export const executeSync = async (payload: {
   const { data } = await api.post('/sync/execute', payload)
   return data
 }
+
+export type ResourceLevel = 'ok' | 'warning' | 'critical' | 'unavailable'
+export interface ResourceDisk {
+  id: string
+  name: string
+  mount_point: string
+  filesystem: string | null
+  status: ResourceLevel
+  total_bytes?: number
+  used_bytes?: number
+  available_bytes?: number
+  percent?: number
+}
+
+type ResourceLimit = { status: 'limited' | 'unlimited' | 'unavailable'; value: number | null }
+
+export interface AdminResourceStatus {
+  status: 'fresh' | 'stale' | 'unavailable'
+  age_seconds?: number
+  version: string
+  sample: {
+    host: {
+      cpu: { model: string | null; logical_cores: number | null; physical_cores: number | null; percent: number | null; load: number[] | null }
+      memory: {
+        total_bytes: number | null
+        available_bytes: number | null
+        used_bytes: number | null
+        percent: number | null
+        status: ResourceLevel
+        swap_total_bytes: number | null
+        swap_used_bytes: number | null
+      }
+      os: string | null
+      architecture: string | null
+      kernel: string | null
+      uptime_seconds: number | null
+    }
+    container: {
+      os: string | null
+      logical_cores: number | null
+      cpu_quota: ResourceLimit
+      memory_limit: ResourceLimit
+      memory_used_bytes: number | null
+      memory_percent: number | null
+      memory_status: ResourceLevel
+    }
+    disks: ResourceDisk[]
+    disk_config_valid: boolean
+    app_uptime_seconds: number
+    clock: { utc: string; local: string; timezone: string }
+  } | null
+}
+
+export const fetchAdminResourceStatus = async (signal: AbortSignal): Promise<AdminResourceStatus> => {
+  const { data } = await api.get<AdminResourceStatus>('/admin/resource-status', { signal, timeout: 10_000 })
+  return data
+}

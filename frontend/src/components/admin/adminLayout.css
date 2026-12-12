@@ -184,3 +184,18 @@
 }
 
 .dark :is(.admin-shell, .admin-gate) { color-scheme: dark; }
+
+.admin-resource-progress {
+  appearance: none;
+  @apply block h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700;
+}
+
+.admin-resource-progress::-webkit-progress-bar { background-color: transparent; }
+.admin-resource-progress::-webkit-progress-value { @apply bg-sky-700; }
+.admin-resource-progress::-moz-progress-bar { @apply bg-sky-700; }
+.dark .admin-resource-progress::-webkit-progress-value { @apply bg-sky-400; }
+.dark .admin-resource-progress::-moz-progress-bar { @apply bg-sky-400; }
+.admin-resource-progress[data-level="warning"]::-webkit-progress-value { @apply bg-amber-600; }
+.admin-resource-progress[data-level="warning"]::-moz-progress-bar { @apply bg-amber-600; }
+.admin-resource-progress[data-level="critical"]::-webkit-progress-value { @apply bg-rose-600; }
+.admin-resource-progress[data-level="critical"]::-moz-progress-bar { @apply bg-rose-600; }

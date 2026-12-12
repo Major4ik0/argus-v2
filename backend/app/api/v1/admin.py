@@ -33,11 +33,13 @@ from ...services.admin_service import (
 from ...core.config import settings, DB_CONFIG_PATH, write_db_config_file, write_security_config_file
 from ...core.database import db_connection, get_db_connection, restart_db_pool
 from ...core.sql_utils import MILITARY_RANK_TITLE_EXPR
-from ...services.health_service import build_health_status
+from ...services.health_service import build_health_status, get_server_disk_status
+from ...services.resource_monitor import resource_monitor
 from ...core.security import (
     ARGUS_SESSION_COOKIE,
     AuthenticatedUser,
     extract_argus_token,
+    get_current_user,
     require_admin_tab,
     require_owner,
     require_permission,
@@ -1028,12 +1030,33 @@ class DatabaseConfigPayload(BaseModel):
     password: Optional[str] = None
 
 
+check_monitoring_permission = require_admin_tab("tab_monitoring")
+
+
+async def authorize_monitoring(request: Request) -> AuthenticatedUser:
+    # Each poll checks the current session and permissions. Release the pool
+    # connection before awaiting any resource collection.
+    async with db_connection() as conn:
+        return await check_monitoring_permission(await get_current_user(request, conn))
+
+
+@router.get("/resource-status", summary="Снимок ресурсов сервера и контейнера")
+async def get_admin_resource_status(
+    request: Request,
+    response: Response,
+    actor: AuthenticatedUser = Depends(authorize_monitoring),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return {**await resource_monitor.get(), "version": request.app.version}
+
+
 @router.get("/health-status", summary="Мониторинг состояния служб АРГУС (AD/LDAP, камера/RTSP, СПО, диск, ошибки)")
 async def get_admin_health_status(
-    actor: AuthenticatedUser = Depends(require_admin_tab("tab_monitoring")),
-    conn: asyncpg.Connection = Depends(get_db_connection),
+    actor: AuthenticatedUser = Depends(authorize_monitoring),
 ):
-    return await build_health_status(conn)
+    disk_info = await asyncio.to_thread(get_server_disk_status)
+    async with db_connection() as conn:
+        return await build_health_status(conn, disk_info)
 
 
 @router.get("/audit", summary="Журнал аудита действий администраторов")

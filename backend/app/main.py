@@ -17,11 +17,12 @@ from .core.time_format import time_snapshot
 from .core.config import settings
 from .core import database as db_module
 from .core.database import init_db_pool, close_db_pool, db_connection, get_db_connection
-from .core.security import AuthenticatedUser, require_admin_tab
+from .core.security import AuthenticatedUser
 from .api.v1.router import api_router
 from .api.v1.logs import setup_log_broadcaster
 from .api.v1.admin import (
     get_admin_health_status,
+    authorize_monitoring,
     ARGUS_SESSION_COOKIE,
 )
 from .services.admin_service import AdminService
@@ -407,10 +408,9 @@ async def health_check(conn: asyncpg.Connection = Depends(get_db_connection)):
 
 @app.get("/api/admin/health-status", tags=["admin"], summary="Мониторинг состояния служб АРГУС")
 async def api_admin_health_status_alias(
-    actor: AuthenticatedUser = Depends(require_admin_tab("tab_monitoring")),
-    conn: asyncpg.Connection = Depends(get_db_connection),
+    actor: AuthenticatedUser = Depends(authorize_monitoring),
 ):
-    return await get_admin_health_status(actor=actor, conn=conn)
+    return await get_admin_health_status(actor=actor)
 
 
 if os.path.exists(STATIC_DIR):
