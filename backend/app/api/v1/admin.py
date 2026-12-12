@@ -423,6 +423,14 @@ async def ack_missed_errors(
     return {"success": True}
 
 
+@router.get("/users/count", summary="Количество учётных записей АРГУС")
+async def count_users(
+    actor: AuthenticatedUser = Depends(require_user_manager),
+    conn: asyncpg.Connection = Depends(get_db_connection),
+):
+    return {"count": await conn.fetchval("SELECT count(*) FROM public.argus_users")}
+
+
 @router.get("/users", response_model=List[AdminUserItem], response_model_exclude_unset=True, summary="Список пользователей и прав из PostgreSQL")
 async def list_admins(
     actor: AuthenticatedUser = Depends(require_user_manager),

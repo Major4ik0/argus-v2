@@ -37,69 +37,69 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
             <span className="flex items-center gap-1.5">
-              <Database className="w-4 h-4 text-blue-600" />
+              <Database className="w-4 h-4 text-sky-700 dark:text-sky-300" />
               База данных
             </span>
-            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]">
+            <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px]">
               Подключено
             </span>
           </div>
-          <div className="text-xl font-black text-slate-900">{monitoringData?.database?.total_lessons ?? 0} занятий</div>
-          <div className="text-xs text-slate-500 flex justify-between">
+          <div className="text-xl font-black text-slate-900 dark:text-slate-100">{monitoringData?.database?.total_lessons ?? 0} занятий</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex justify-between">
             <span>Преподавателей кафедры:</span>
-            <span className="font-semibold text-slate-800">{monitoringData?.database?.total_department_teachers ?? 0}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{monitoringData?.database?.total_department_teachers ?? 0}</span>
           </div>
-          <div className="text-xs text-slate-500 flex justify-between">
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex justify-between">
             <span>С биометрией:</span>
-            <span className="font-semibold text-slate-800">{monitoringData?.database?.teachers_with_biometrics ?? 0}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{monitoringData?.database?.teachers_with_biometrics ?? 0}</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
             <span className="flex items-center gap-1.5">
-              <Cpu className="w-4 h-4 text-blue-600" />
+              <Cpu className="w-4 h-4 text-sky-700 dark:text-sky-300" />
               Нейросети и AI
             </span>
-            <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px]">
+            <span className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[10px]">
               Активно
             </span>
           </div>
-          <div className="text-xl font-black text-slate-900">SCRFD + ArcFace</div>
-          <div className="text-xs text-slate-500 flex justify-between">
+          <div className="text-xl font-black text-slate-900 dark:text-slate-100">SCRFD + ArcFace</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex justify-between">
             <span>WebSocket клиенты:</span>
-            <span className="font-semibold text-slate-800">{activeScreensCount} экранов</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{activeScreensCount} экранов</span>
           </div>
-          <div className="text-xs text-slate-500 flex justify-between">
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex justify-between">
             <span>Порог уверенности:</span>
-            <span className="font-semibold text-slate-800">{config.camera_similarity_threshold.toFixed(2)}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{config.camera_similarity_threshold.toFixed(2)}</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
             <span className="flex items-center gap-1.5">
-              <Activity className="w-4 h-4 text-blue-600" />
+              <Activity className="w-4 h-4 text-sky-700 dark:text-sky-300" />
               Визиты к табло
             </span>
             <span className="text-xs text-slate-400">Сегодня</span>
           </div>
-          <div className="text-xl font-black text-slate-900">{kioskStats?.total_today ?? 0} подходов</div>
-          <div className="text-xs text-slate-500 flex justify-between">
+          <div className="text-xl font-black text-slate-900 dark:text-slate-100">{kioskStats?.total_today ?? 0} подходов</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex justify-between">
             <span>За текущую неделю:</span>
-            <span className="font-semibold text-slate-800">{kioskStats?.total_week ?? 0}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{kioskStats?.total_week ?? 0}</span>
           </div>
-          <div className="text-xs text-slate-500 flex justify-between">
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex justify-between">
             <span>Всего фиксаций:</span>
-            <span className="font-semibold text-slate-800">{kioskStats?.total_all_time ?? 0}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{kioskStats?.total_all_time ?? 0}</span>
           </div>
         </div>
       </div>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg flex flex-col h-[520px]">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col h-[520px]">
         <div className="h-11 px-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0 text-xs">
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-1.5">
@@ -123,13 +123,13 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
 
           <div className="flex items-center gap-3">
             <div className="relative">
-              <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-2" />
+              <Search className="w-3 h-3 text-slate-500 dark:text-slate-400 absolute left-2.5 top-2" />
               <input
                 type="text"
                 placeholder="Фильтр записей..."
                 value={logFilter}
                 onChange={(e) => setLogFilter(e.target.value)}
-                className="pl-7 pr-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[11px] focus:outline-none focus:border-blue-500 w-44"
+                className="pl-7 pr-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[11px] focus:outline-none focus:border-sky-500 w-44"
               />
             </div>
 
@@ -138,7 +138,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
                 type="checkbox"
                 checked={autoscrollLogs}
                 onChange={(e) => setAutoscrollLogs(e.target.checked)}
-                className="rounded border-slate-700 bg-slate-800 text-blue-500"
+                className="rounded border-slate-700 bg-slate-800 text-sky-500 dark:text-sky-300"
               />
               <span>Автопрокрутка</span>
             </label>
@@ -157,7 +157,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
 
         <div ref={logTerminalRef} className="flex-1 overflow-y-auto p-4 font-mono text-xs space-y-1 select-text">
           {filteredLogs.length === 0 ? (
-            <div className="text-slate-600 italic">Ожидание записей журнала...</div>
+            <div className="text-slate-600 dark:text-slate-300 italic">Ожидание записей журнала...</div>
           ) : (
             filteredLogs.map((l, idx) => {
               const isError = l.level === 'ERROR' || l.level === 'CRITICAL'
@@ -166,7 +166,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
 
               return (
                 <div key={idx} className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-0 leading-relaxed">
-                  <span className="text-slate-500 shrink-0 select-none">[{formatArgusTimestamp(l.timestamp)}]</span>
+                  <span className="text-slate-500 dark:text-slate-400 shrink-0 select-none">[{formatArgusTimestamp(l.timestamp)}]</span>
                   <span
                     className={`font-bold shrink-0 ${
                       isError ? 'text-rose-400' : isWarn ? 'text-amber-400' : isInfo ? 'text-sky-400' : 'text-slate-400'

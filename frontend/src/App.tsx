@@ -1,3 +1,6 @@
+import { ArgusBrand } from './components/ArgusBrand'
+import { SiteThemeButton } from './components/SiteThemeButton'
+import { useSiteTheme } from './utils/siteTheme'
 import { argusCalendarDate, argusNow, formatArgusTime, formatArgusTimestamp } from './utils/argusTime'
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react'
 import axios from 'axios'
@@ -10,7 +13,6 @@ import {
   type MissedErrorItem,
   type TeacherNotificationItem,
 } from './api'
-import type { AdminTabKey } from './components/admin/types'
 import { useKioskEvent } from './context/WebSocketContext'
 import { ModernCard } from './components/ModernCard'
 import type { FacultyItem } from './components/FacultyColorsModal'
@@ -27,7 +29,6 @@ const FacultyColorsModal = lazy(() =>
 const LoginPage = lazy(() =>
   import('./components/LoginPage').then((m) => ({ default: m.LoginPage }))
 )
-const AdminPanel = lazy(() => import('./pages/AdminPanel'))
 const LessonModal = lazy(() => import('./components/LessonModal'))
 const SwapModal = lazy(() => import('./components/SwapModal'))
 const ExcelImportModal = lazy(() => import('./components/ExcelImportModal'))
@@ -47,7 +48,6 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
-  Sparkles,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -66,8 +66,6 @@ import {
   Printer,
   Tv,
   GraduationCap,
-  Sun,
-  Moon,
   AlertCircle,
   AlertTriangle,
   Bell,
@@ -82,26 +80,6 @@ export function App({ timeZone }: { timeZone: string }) {
     return (
       <Suspense fallback={<div className="fixed inset-0 bg-slate-950" />}>
         <KioskDisplay timeZone={timeZone} />
-      </Suspense>
-    )
-  }
-
-  // Прямой переход на автономную панель управления администратора
-  if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
-    let savedPerms: any = null
-    try {
-      const raw = localStorage.getItem('user_permissions')
-      savedPerms = raw ? JSON.parse(raw) : null
-    } catch {
-      savedPerms = null
-    }
-    return (
-      <Suspense fallback={<div className="min-h-screen bg-slate-100" />}>
-        <AdminPanel
-          currentUser={localStorage.getItem('current_username') || ''}
-          currentUserRole={localStorage.getItem('exact_role') || localStorage.getItem('user_role') || 'user'}
-          userPermissions={savedPerms}
-        />
       </Suspense>
     )
   }
@@ -159,7 +137,6 @@ export function App({ timeZone }: { timeZone: string }) {
   }, [settingsMessage])
 
   // Модальные окна
-  const [isAdminModalOpen, setIsAdminModalOpen] = useState(false)
   const [gameHubUnlocked, setGameHubUnlocked] = useState(false)
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false)
@@ -242,12 +219,8 @@ export function App({ timeZone }: { timeZone: string }) {
   }, [])
 
   useEffect(() => {
-    if (isAdminModalOpen) {
-      document.title = 'АРГУС — Панель управления'
-    } else {
-      document.title = 'АРГУС — Расписание кафедры'
-    }
-  }, [isAdminModalOpen])
+    document.title = 'АРГУС — Расписание кафедры'
+  }, [])
 
   const facultyColorsMap = useMemo(() => {
     const map: Record<number, string> = {}
@@ -384,7 +357,15 @@ export function App({ timeZone }: { timeZone: string }) {
       loadScheduleRef.current()
     }
     window.addEventListener('schedule_updated', onLocalScheduleUpdated)
-    return () => window.removeEventListener('schedule_updated', onLocalScheduleUpdated)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'argus_schedule_updated') loadScheduleRef.current()
+      if (event.key === 'argus_faculty_colors_updated') void loadFacultyColors()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener('schedule_updated', onLocalScheduleUpdated)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [])
 
   const daysInMonth = useMemo(() => {
@@ -706,25 +687,12 @@ export function App({ timeZone }: { timeZone: string }) {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [selectedEvent, selectedCell, clipboard])
 
-  // Независимая тема основного сайта ('light' | 'dark')
-  const [siteTheme, setSiteTheme] = useState<'light' | 'dark'>(() => {
-    return (localStorage.getItem('site_theme') as 'light' | 'dark') || 'light'
-  })
-
-  useEffect(() => {
-    if (siteTheme === 'dark') {
-      document.documentElement.classList.add('dark')
-    } else {
-      document.documentElement.classList.remove('dark')
-    }
-    localStorage.setItem('site_theme', siteTheme)
-  }, [siteTheme])
+  const { theme: siteTheme, toggleTheme } = useSiteTheme()
 
   const [exactRole, setExactRole] = useState<string>(() => {
     return localStorage.getItem('exact_role') || localStorage.getItem('user_role') || 'user'
   })
 
-  const [adminInitialTab, setAdminInitialTab] = useState<AdminTabKey | undefined>(undefined)
 
   // Модалка пропущенных ошибок при входе (для root и admin)
   const [missedErrorsModal, setMissedErrorsModal] = useState<MissedErrorItem[]>([])
@@ -878,18 +846,7 @@ export function App({ timeZone }: { timeZone: string }) {
       .catch(() => {})
   }
 
-  // Синхронизация темы оформления и прав пользователя с сервера
   useEffect(() => {
-    fetch('/api/v1/admin/settings')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.site_theme) {
-          setSiteTheme(data.site_theme)
-          localStorage.setItem('site_theme', data.site_theme)
-        }
-      })
-      .catch(() => {})
-
     syncMyPermissions()
   }, [])
 
@@ -930,6 +887,7 @@ export function App({ timeZone }: { timeZone: string }) {
   const handleLogout = () => {
     axios.post('/api/v1/admin/logout').catch(() => {})
     localStorage.removeItem('auth_token')
+    localStorage.setItem('argus_signed_out', String(Date.now()))
     localStorage.removeItem('user_role')
     localStorage.removeItem('exact_role')
     localStorage.removeItem('is_superadmin')
@@ -1052,12 +1010,7 @@ export function App({ timeZone }: { timeZone: string }) {
             {isSidebarOpen ? <PanelLeftClose className="w-4 h-4 text-sky-600 dark:text-sky-400" /> : <PanelLeftOpen className="w-4 h-4" />}
           </button>
 
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-sky-100 dark:bg-sky-950/80 border border-sky-300 dark:border-sky-800 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-            </div>
-            <span className="font-black text-sm tracking-wide text-slate-900 dark:text-white">АРГУС</span>
-          </div>
+          <ArgusBrand />
         </div>
 
         {/* НАВИГАТОР СЕЛЕКТОРА ДАТ */}
@@ -1240,23 +1193,7 @@ export function App({ timeZone }: { timeZone: string }) {
             </button>
           </div>
 
-          {/* Быстрый переключатель темы сайта */}
-          <button
-            onClick={() => {
-              const next = siteTheme === 'dark' ? 'light' : 'dark'
-              setSiteTheme(next)
-              localStorage.setItem('site_theme', next)
-              fetch('/api/v1/admin/settings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ site_theme: next }),
-              }).catch(() => {})
-            }}
-            className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition shadow-sm"
-            title={`Тема сайта: ${siteTheme === 'dark' ? 'Темная' : 'Светлая'}`}
-          >
-            {siteTheme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-700" />}
-          </button>
+          <SiteThemeButton theme={siteTheme} onToggle={() => toggleTheme(canManageTheming)} />
 
           <div className="h-4 w-px bg-slate-300 dark:bg-slate-700" />
 
@@ -1412,16 +1349,16 @@ export function App({ timeZone }: { timeZone: string }) {
                   </div>
 
                   {canViewAdmin && (
-                    <button
-                      onClick={() => {
-                        setIsProfileMenuOpen(false)
-                        setIsAdminModalOpen(true)
-                      }}
+                    <a
+                      href="/admin"
+                      target="_blank"
+                      rel="noopener"
+                      onClick={() => setIsProfileMenuOpen(false)}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition"
                     >
                       <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       <span>Административный центр</span>
-                    </button>
+                    </a>
                   )}
 
                   {gameHubUnlocked && (
@@ -2079,21 +2016,6 @@ export function App({ timeZone }: { timeZone: string }) {
           />
         )}
 
-        {isAdminModalOpen && (
-          <AdminPanel
-            isModal={true}
-            onClose={() => {
-              setIsAdminModalOpen(false)
-              setAdminInitialTab(undefined)
-              syncMyPermissions()
-            }}
-            currentUser={currentUsername}
-            currentUserRole={exactRole}
-            userPermissions={userPermissions}
-            initialTab={adminInitialTab}
-          />
-        )}
-
         {missedErrorsModal.length > 0 && (exactRole === 'root' || exactRole === 'admin') && (
           <div className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 shadow-2xl overflow-hidden text-slate-900 dark:text-white">
@@ -2137,18 +2059,18 @@ export function App({ timeZone }: { timeZone: string }) {
                 >
                   Понятно
                 </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await ackMissedErrors().catch(() => {})
+                <a
+                  href="/admin/audit"
+                  target="_blank"
+                  rel="noopener"
+                  onClick={() => {
+                    void ackMissedErrors().catch(() => {})
                     setMissedErrorsModal([])
-                    setAdminInitialTab('audit')
-                    setIsAdminModalOpen(true)
                   }}
                   className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition"
                 >
                   Перейти в журнал аудита
-                </button>
+                </a>
               </div>
             </div>
           </div>

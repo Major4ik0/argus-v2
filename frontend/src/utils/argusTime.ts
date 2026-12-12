@@ -8,6 +8,7 @@ const formatters = new Map<string, Intl.DateTimeFormat>()
 interface ServerTime {
   timezone: string
   utc: string
+  version?: string
 }
 
 function format(options: Intl.DateTimeFormatOptions, locale = 'ru-RU') {
@@ -49,8 +50,8 @@ export function argusCalendarDate(): Date {
   return new Date(year, month - 1, day, 12)
 }
 
-export function useArgusClockSync() {
-  const [clock, setClock] = useState({ timeZone: zone, ready: Boolean(synced) })
+export function useArgusClock() {
+  const [clock, setClock] = useState({ timeZone: zone, ready: Boolean(synced), version: undefined as string | undefined })
   useEffect(() => {
     const controller = new AbortController()
     let syncing = false
@@ -68,7 +69,8 @@ export function useArgusClockSync() {
         const monotonic = performance.now()
         synced = { epoch: epoch + (monotonic - start) / 2, monotonic }
         zone = data.timezone
-        setClock(previous => previous.ready && previous.timeZone === zone ? previous : { timeZone: zone, ready: true })
+        setClock(previous => previous.ready && previous.timeZone === zone && previous.version === data.version
+          ? previous : { timeZone: zone, ready: true, version: data.version })
       } catch {
         // Keep the last successful sample through network interruptions.
       } finally {
@@ -87,5 +89,9 @@ export function useArgusClockSync() {
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [])
-  return clock.timeZone
+  return clock
+}
+
+export function useArgusClockSync() {
+  return useArgusClock().timeZone
 }
