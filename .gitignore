@@ -1,6 +1,6 @@
 /.venv
 /.DS_Store
-/.idea
+/.idea/
 /test
 __pycache__/
 *.py[cod]
@@ -13,7 +13,6 @@ frontend/dist/
 kafedra/frontend/node_modules/
 kafedra/frontend/dist/
 backend/static_dist/
-/legacy_qt/
 backend/uploads/
 backend/data/
 backend/app/data/admins.json

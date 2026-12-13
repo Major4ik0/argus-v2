@@ -132,7 +132,7 @@ class TeacherWeeklyScheduleResponse(BaseModel):
 
 
 class DepartmentFacultyLegendItem(BaseModel):
-    """Элемент легенды факультетов из organaizer.ui."""
+    """Элемент легенды факультетов."""
     name: str
     color: str
 
@@ -161,7 +161,7 @@ class CarouselSlideItem(BaseModel):
 
 
 class CarouselScheduleResponse(BaseModel):
-    """Агрегированное расписание для режима ожидания (карусели) по organaizer.ui."""
+    """Агрегированное расписание для режима ожидания (карусели)."""
     success: bool = True
     week_name: str
     date_str: str
