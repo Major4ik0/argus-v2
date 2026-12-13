@@ -50,8 +50,8 @@ test('избирательный отзыв журнала, личного со�
       other.goto(origin + '/journal/', { waitUntil: 'domcontentloaded' }),
     ])
     await Promise.all([journalVideo, staffLogin, catalog])
-    const selected = await waitForPresence(owner, origin, row => row.tabs === 3)
-    assert.deepEqual(selected.modules, ['games', 'journal', 'kafedra'])
+    const selected = await waitForPresence(owner, origin, row =>
+      row.tabs === 3 && row.modules.join(',') === 'games,journal,kafedra')
     const remaining = await waitForPresence(owner, origin, row => row.public_id !== selected.public_id && row.tabs === 1)
     const result = await owner.request.post(origin + list + '/' + selected.public_id + '/end', { data: {} })
     assert.equal(result.status(), 200, await result.text())
