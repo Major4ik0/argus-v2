@@ -550,6 +550,8 @@ class AdminService:
                 root_perms_json,
             )
 
+        from .live_access import install_access_triggers
+        await install_access_triggers(self.conn)
         await sync_auth_cache(self.conn)
 
     async def count_active_roots(self) -> int:
@@ -872,18 +874,23 @@ class AdminService:
         expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
         digest = token_digest(token)
         await self.conn.execute("DELETE FROM public.argus_sessions WHERE expires_at <= NOW();")
-        await self.conn.execute(
+        inserted = await self.conn.fetchval(
             """
             INSERT INTO public.argus_sessions (token_hash, username, expires_at)
-            VALUES ($1, $2, $3)
+            SELECT $1, lower(username), $3 FROM public.argus_users
+            WHERE lower(username) = $2 AND is_active
+            FOR SHARE
             ON CONFLICT (token_hash) DO UPDATE
             SET username = EXCLUDED.username,
-                expires_at = EXCLUDED.expires_at;
+                expires_at = EXCLUDED.expires_at
+            RETURNING token_hash;
             """,
             digest,
             clean_user,
             expires_at,
         )
+        if not inserted:
+            raise PermissionError("Учётная запись отключена или удалена")
         remember_session_cache(token, clean_user, expires_at)
 
     async def resolve_session(self, token: Optional[str]) -> Optional[str]:

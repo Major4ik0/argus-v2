@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <title>АРГУС | Электронный журнал</title>
     <script src="{{ base }}/static/tailwind.js"></script>
+    <script type="module" src="/argus-module-guard.js"></script>
 </head>
-<body class="bg-gray-900 text-gray-100 min-h-screen">
+<body data-argus-journal-admin="{{ is_admin | tojson }}" class="bg-gray-900 text-gray-100 min-h-screen">
     <div class="max-w-6xl mx-auto py-8 px-4">
 
         <!-- Верхняя панель навигации и профиля -->

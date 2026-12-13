@@ -59,10 +59,12 @@ from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_ev
 from ...services.settings_service import settings_service, UnifiedConfigSchema
 from ...repositories.kiosk import KioskRepository
 from .logs import router as logs_router
+from .live_access import router as live_access_router
 from .access_control import router as access_control_router
 
 router = APIRouter()
 router.include_router(logs_router)
+router.include_router(live_access_router)
 router.include_router(access_control_router, prefix="/access-control")
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data")
@@ -290,7 +292,10 @@ async def login(
             missed_errors = await AuditService(conn).query_missed_errors(since=prev_seen_at, limit=15)
 
         token = secrets.token_hex(32)
-        await service.remember_session(token, username)
+        try:
+            await service.remember_session(token, username)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
         response.set_cookie(
             ARGUS_SESSION_COOKIE,
             token,
@@ -358,28 +363,19 @@ async def logout(
 @router.get("/me/permissions", summary="Актуальные права текущего пользователя")
 async def get_my_permissions(
     request: Request,
+    response: Response,
     token: Optional[str] = None,
     include_missed_errors: bool = True,
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
+    response.headers["Cache-Control"] = "no-store"
     tok = token.strip() if token and token.strip() else extract_argus_token(request)
     service = AdminService(conn)
     username = await service.resolve_session(tok)
-    if not username:
-        return {
-            "authenticated": False,
-            "username": "",
-            "full_name": "",
-            "role": "user",
-            "is_admin": False,
-            "is_superadmin": False,
-            "permissions": _default_permissions_dict(False),
-            "missed_errors_count": 0,
-            "missed_errors": [],
-        }
-
-    db_user = await service.get_user_by_username(username)
+    db_user = await service.get_user_by_username(username) if username else None
     if not db_user or not db_user["is_active"]:
+        if tok and tok == request.cookies.get(ARGUS_SESSION_COOKIE):
+            response.delete_cookie(ARGUS_SESSION_COOKIE, path="/")
         return {
             "authenticated": False,
             "username": "",

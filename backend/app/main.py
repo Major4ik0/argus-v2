@@ -320,8 +320,8 @@ class KafedraAccessMiddleware:
 
             if isinstance(payload, dict):
                 if path == "/kafedra/api/auth/argus":
-                    tok = str(payload.get("token", "")).strip()
-                    if tok and not await argus_account(token=tok):
+                    tok = argus_cookie or str(payload.get("token", "")).strip()
+                    if not tok or not await argus_account(token=tok):
                         await self._send_forbidden(
                             scope,
                             receive,

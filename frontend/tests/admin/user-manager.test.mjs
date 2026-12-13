@@ -234,7 +234,8 @@ test('User Manager directory, drawers, paging, filters, permissions and permissi
     identity = { ...root, role: 'admin', is_superadmin: false,
       permissions: { ...ROLE_PRESETS.admin, tab_security: false } }
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await page.getByText('У вашей учётной записи нет доступа к этому разделу.').waitFor()
+    await page.getByText('Доступ отозван администратором').waitFor()
+    await page.waitForURL(origin + '/admin')
     assert.deepEqual(errors, [])
     await context.close()
   }, { port: 4176 })

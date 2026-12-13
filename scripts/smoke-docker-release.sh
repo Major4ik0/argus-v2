@@ -119,11 +119,14 @@ sql <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
        ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true}'),
-       ('smoke-subject', 'user', '{}');
+       ('smoke-subject', 'user', '{}'),
+       ('smoke-live', 'admin', '{}');
 INSERT INTO public.argus_sessions (token_hash, username, expires_at)
 VALUES
  (encode(sha256(convert_to('smoke-root-token','UTF8')), 'hex'), 'smoke-root', now() + interval '10 minutes'),
- (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes');
+ (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes'),
+ (encode(sha256(convert_to('smoke-live-a','UTF8')), 'hex'), 'smoke-live', now() + interval '10 minutes'),
+ (encode(sha256(convert_to('smoke-live-b','UTF8')), 'hex'), 'smoke-live', now() + interval '10 minutes');
 SQL
 docker exec -i "$app" python - <<'PY'
 import asyncio
@@ -209,6 +212,32 @@ async def check_revocation():
         await asyncio.wait_for(logs.wait_closed(), timeout=12)
         assert logs.close_code == 1008
 
+async def check_live():
+    origin = "http://127.0.0.1:8000"
+    url = "ws://127.0.0.1:8000/api/v1/admin/ws/access"
+    def cookie(value):
+        return {"Cookie": "argus_session=" + value}
+
+    async with connect(url, origin=origin, additional_headers=cookie("smoke-live-a")) as first, \
+               connect(url, origin=origin, additional_headers=cookie("smoke-live-b")) as second:
+        for socket in (first, second):
+            assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
+        status, _ = await asyncio.to_thread(call, "users/smoke-live/permissions", "smoke-root-token",
+                                            {"permission_patch": {"tab_monitoring": False}}, "PUT")
+        assert status == 200
+        for socket in (first, second):
+            assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
+        status, _ = await asyncio.to_thread(call, "users/smoke-live", "smoke-root-token", {"is_active": False}, "PUT")
+        assert status == 200
+        for socket in (first, second):
+            assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
+            await asyncio.wait_for(socket.wait_closed(), timeout=3)
+            assert socket.close_code == 1008
+    assert (await asyncio.to_thread(call, "users/smoke-live", "smoke-root-token", {"is_active": True}, "PUT"))[0] == 200
+    for token in ("smoke-live-a", "smoke-live-b"):
+        assert not call("me/permissions", token)[1]["authenticated"]
+
+asyncio.run(check_live())
 asyncio.run(check_revocation())
 Path("/app/backend/data/smoke-sentinel").write_text("persistent-data")
 Path("/app/backend/uploads/smoke-sentinel").write_text("persistent-uploads")

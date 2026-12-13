@@ -297,3 +297,17 @@ editForm.addEventListener("submit", async event => {
 })
 
 if (!restrictionScreen) void refresh()
+
+
+window.addEventListener("argus:games-access", event => {
+  const available = Boolean(event.detail.can_manage)
+  const wasAvailable = !manageButton.hidden
+  if (available === wasAvailable) return
+  if (!available) {
+    manageButton.hidden = true
+    manageGames.replaceChildren()
+    if (!byId("manager").hidden) show("library")
+  } else {
+    void loadCatalog().catch(() => {})
+  }
+})

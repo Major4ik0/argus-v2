@@ -1,3 +1,4 @@
+import { clearLocalIdentity, revokedText, useLiveAccessSignal } from './utils/liveAccess'
 import { ArgusBrand } from './components/ArgusBrand'
 import { SiteThemeButton } from './components/SiteThemeButton'
 import { useSiteTheme } from './utils/siteTheme'
@@ -812,43 +813,108 @@ export function App({ timeZone }: { timeZone: string }) {
     }
   })
 
-  const syncMyPermissions = () => {
-    const token = localStorage.getItem('auth_token')
-    if (!token || token === 'guest_session' || token === 'dev_token') {
-      return
-    }
-    axios
-      .get('/api/v1/admin/me/permissions', {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      .then((res) => {
-        if (res.data?.authenticated && res.data?.permissions) {
-          const nextRole = res.data.is_admin ? 'admin' : 'user'
-          const nextExactRole = res.data.role || nextRole
-          const nextSuper = Boolean(res.data.is_superadmin)
-          setUserRole(nextRole)
-          setExactRole(nextExactRole)
-          setIsSuperAdmin(nextSuper)
-          setUserPermissions(res.data.permissions)
-          localStorage.setItem('user_role', nextRole)
-          localStorage.setItem('exact_role', nextExactRole)
-          localStorage.setItem('is_superadmin', String(nextSuper))
-          localStorage.setItem('user_permissions', JSON.stringify(res.data.permissions))
-          if (Array.isArray(res.data.missed_errors) && res.data.missed_errors.length > 0) {
-            setMissedErrorsModal(res.data.missed_errors)
-          }
-        } else if (res.data && res.data.authenticated === false) {
-          localStorage.removeItem('auth_token')
-          localStorage.removeItem('user_permissions')
-          setCurrentPage('login')
-        }
-      })
-      .catch(() => {})
-  }
-
+  const [accessNotice, setAccessNotice] = useState(() => {
+    const notice = sessionStorage.getItem('argus_access_notice')
+    sessionStorage.removeItem('argus_access_notice')
+    return notice
+  })
+  const accessRefresh = useRef<() => void>(() => {})
+  useLiveAccessSignal(() => accessRefresh.current(), currentPage === 'schedule' && Boolean(currentUsername))
   useEffect(() => {
-    syncMyPermissions()
-  }, [])
+    if (currentPage !== 'schedule') return
+    const handle = new AbortController()
+    let busy = false
+    let dirty = false
+    let seen = false
+    function revokeSession() {
+      handle.abort()
+      clearLocalIdentity()
+      setUserRole('user')
+      setExactRole('user')
+      setIsSuperAdmin(false)
+      setCurrentUsername('')
+      setUserPermissions(null)
+      setNotificationsList([])
+      setUnreadNotifCount(0)
+      setMissedErrorsModal([])
+      setGameHubUnlocked(false)
+      setIsNotifMenuOpen(false)
+      setIsProfileMenuOpen(false)
+      setIsColorsModalOpen(false)
+      setLessonModalConfig(previous => ({ ...previous, isOpen: false, event: null }))
+      setSwapModalConfig({ isOpen: false, event: null })
+      setIsExcelImportModalOpen(false)
+      setAccessNotice(revokedText)
+      setCurrentPage('login')
+    }
+    async function refresh(force = false) {
+      const token = localStorage.getItem('auth_token')
+      if (!token || token === 'guest_session' || handle.signal.aborted) return
+      if (busy) {
+        if (force) dirty = true
+        return
+      }
+      busy = true
+      try {
+        const { data } = await axios.get('/api/v1/admin/me/permissions', {
+          params: { include_missed_errors: !seen }, signal: handle.signal, timeout: 10_000,
+        })
+        if (handle.signal.aborted) return
+        seen = true
+        if (!data.authenticated || !data.permissions) {
+          localStorage.setItem('argus_access_revoked', String(Date.now()))
+          revokeSession()
+          return
+        }
+        const nextRole = data.is_admin ? 'admin' : 'user'
+        setUserRole(nextRole)
+        setExactRole(data.role || nextRole)
+        setIsSuperAdmin(Boolean(data.is_superadmin))
+        setCurrentUsername(data.username || localStorage.getItem('current_username') || '')
+        setUserPermissions(data.permissions)
+        localStorage.setItem('user_role', nextRole)
+        localStorage.setItem('exact_role', data.role || nextRole)
+        localStorage.setItem('is_superadmin', String(Boolean(data.is_superadmin)))
+        localStorage.setItem('user_permissions', JSON.stringify(data.permissions))
+        if (Array.isArray(data.missed_errors) && data.missed_errors.length) setMissedErrorsModal(data.missed_errors)
+        if (!data.permissions.can_edit_schedule && !data.is_superadmin) {
+          setLessonModalConfig(previous => previous.isOpen
+            ? { ...previous, isOpen: false, event: null } : previous)
+          setSwapModalConfig(previous => previous.isOpen ? { isOpen: false, event: null } : previous)
+          setIsSwapMode(false)
+          setIsExcelImportModalOpen(false)
+          setClipboard(null)
+        }
+        if (!data.permissions.can_manage_theming && !data.is_superadmin) setIsColorsModalOpen(false)
+      } catch {
+        // A transport failure leaves the existing session for the next check.
+      } finally {
+        busy = false
+        if (dirty) {
+          dirty = false
+          void refresh(true)
+        }
+      }
+    }
+    accessRefresh.current = () => { void refresh(true) }
+    const fallback = () => { if (!document.hidden) void refresh() }
+    const timer = window.setInterval(fallback, 30_000)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'argus_access_revoked') revokeSession()
+    }
+    window.addEventListener('focus', fallback)
+    window.addEventListener('storage', onStorage)
+    document.addEventListener('visibilitychange', fallback)
+    void refresh()
+    return () => {
+      handle.abort()
+      accessRefresh.current = () => {}
+      clearInterval(timer)
+      window.removeEventListener('focus', fallback)
+      window.removeEventListener('storage', onStorage)
+      document.removeEventListener('visibilitychange', fallback)
+    }
+  }, [currentPage])
 
   const handleLoginSuccess = (
     role: 'user' | 'admin',
@@ -877,6 +943,7 @@ export function App({ timeZone }: { timeZone: string }) {
       setMissedErrorsModal([])
     }
     setCurrentPage('schedule')
+    setAccessNotice(null)
 
     localStorage.setItem('user_role', role)
     localStorage.setItem('exact_role', cleanExactRole)
@@ -974,6 +1041,7 @@ export function App({ timeZone }: { timeZone: string }) {
   if (currentPage === 'login') {
     return (
       <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
+        {accessNotice && <p role="alert" className="fixed inset-x-0 top-2 z-50 mx-auto w-fit rounded bg-slate-800 px-3 py-2 text-sm text-white">{accessNotice}</p>}
         <LoginPage onLoginSuccess={handleLoginSuccess} />
       </Suspense>
     )
@@ -992,7 +1060,7 @@ export function App({ timeZone }: { timeZone: string }) {
         siteTheme === 'dark' ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-100 text-slate-900'
       }`}
     >
-
+      {accessNotice && <p role="alert" className="shrink-0 bg-slate-800 px-3 py-2 text-sm text-white">{accessNotice}</p>}
       {/* 1. ШАПКА */}
       <header
         className={`relative z-50 h-14 border-b px-4 flex items-center justify-between shrink-0 shadow-sm transition-colors ${
@@ -1387,12 +1455,7 @@ export function App({ timeZone }: { timeZone: string }) {
                     <button
                       onClick={() => {
                         setIsProfileMenuOpen(false)
-                        const tok = localStorage.getItem('auth_token')
-                        const targetUrl =
-                          tok && tok !== 'guest_session' && tok !== 'dev_token'
-                            ? `/journal/sso?token=${encodeURIComponent(tok)}`
-                            : '/journal/'
-                        window.open(targetUrl, '_blank', 'noopener,noreferrer')
+                        window.open('/journal/', '_blank', 'noopener,noreferrer')
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition"
                     >

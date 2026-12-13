@@ -82,7 +82,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       })
       page.on('request', request => requests.push(new URL(request.url()).pathname))
     })
-    await context.routeWebSocket('**/api/v1/kiosk/ws', () => {})
+    await context.routeWebSocket('**/api/v1/kiosk/admin/ws', () => {})
     await context.routeWebSocket('**/api/v1/admin/ws/logs', socket => {
       assert.equal(new URL(socket.url()).search, '')
       socket.send(JSON.stringify({ type: 'INIT_LOGS', logs: [
@@ -106,7 +106,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
         }
         return route.fulfill({ json: resourceResponse })
       }
-      if (path === '/api/v1/kiosk/video_feed') {
+      if (path === '/api/v1/kiosk/admin/video-feed') {
         return route.fulfill({ contentType: 'image/svg+xml', body: cameraFrame })
       }
       if (path === '/api/v1/admin/settings' && route.request().method() === 'POST') {
@@ -159,7 +159,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     const popup = main.waitForEvent('popup')
     await main.getByRole('link', { name: 'Административный центр' }).click()
     const admin = await popup
-    await admin.routeWebSocket('**/api/v1/kiosk/ws', socket => {
+    await admin.routeWebSocket('**/api/v1/kiosk/admin/ws', socket => {
       kioskConnections++
       openCameraSockets.add(socket)
       cameraClosed = new Promise(resolve => socket.onClose(() => {
@@ -364,7 +364,9 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.getByRole('heading', { name: 'Журнал аудита', exact: true }).waitFor()
     identity = { ...root, role: 'user', permissions: ROLE_PRESETS.user }
     await admin.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await admin.getByText('У вашей учётной записи нет доступа к администрированию.').waitFor()
+    await admin.waitForURL(origin + '/')
+    await admin.getByRole('alert').getByText('Доступ отозван администратором').waitFor()
+    await admin.goto(origin + '/admin/audit')
     identity = { authenticated: false }
     await admin.evaluate(() => window.dispatchEvent(new Event('focus')))
     await admin.getByText('Сессия завершена. Войдите в АРГУС.').waitFor()

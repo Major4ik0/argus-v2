@@ -622,3 +622,56 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     if admin.db_module.pool is not previous_pool:
                         await admin.db_module.pool.close()
+
+    async def test_live_notifications_commit_rollback_and_old_sessions(self):
+        import json
+
+        notices = asyncio.Queue()
+
+        def notified(_conn, _pid, _channel, payload):
+            notices.put_nowait(json.loads(payload))
+
+        await self.second.add_listener("argus_access_changed", notified)
+        self.addAsyncCleanup(self.second.remove_listener, "argus_access_changed", notified)
+        await self.admin1.remember_session("live-a-fixture", "subject")
+        await self.admin1.remember_session("live-b-fixture", "subject")
+        with self.assertRaises(RuntimeError):
+            async with self.first.transaction():
+                await self.first.execute("UPDATE public.argus_users SET is_active=false WHERE username='subject'")
+                self.assertTrue(notices.empty())
+                raise RuntimeError("fixture rollback")
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(notices.get(), .15)
+        self.assertEqual(await self.admin1.resolve_session("live-a-fixture"), "subject")
+        await self.first.execute("UPDATE public.argus_users SET is_active=false WHERE username='subject'")
+        self.assertEqual(await asyncio.wait_for(notices.get(), 2), {"user": "subject"})
+        with self.assertRaises(PermissionError):
+            await self.admin1.remember_session("after-disable-fixture", "subject")
+        await self.first.execute("UPDATE public.argus_users SET is_active=true WHERE username='subject'")
+        self.assertIsNone(await self.admin1.resolve_session("live-a-fixture"))
+        self.assertIsNone(await self.admin1.resolve_session("live-b-fixture"))
+        await self.admin1.remember_session("new-login-fixture", "subject")
+        self.assertEqual(await self.admin1.resolve_session("new-login-fixture"), "subject")
+
+    async def test_live_parallel_changes_emit_separate_account_and_role_updates(self):
+        import json
+
+        notices = asyncio.Queue()
+
+        def notified(_conn, _pid, _channel, payload):
+            notices.put_nowait(json.loads(payload))
+
+        await self.second.add_listener("argus_access_changed", notified)
+        self.addAsyncCleanup(self.second.remove_listener, "argus_access_changed", notified)
+        await self.first.execute("""
+            INSERT INTO public.argus_roles (id,name,permissions) VALUES ('role_fixture','Fixture','{}')
+        """)
+        import asyncpg
+        another = await asyncpg.connect(os.environ["ARGUS_TEST_DATABASE_URL"], database=self.database)
+        self.addAsyncCleanup(another.close)
+        await asyncio.gather(
+            self.first.execute("UPDATE public.argus_users SET role='laborant' WHERE username='subject'"),
+            another.execute("UPDATE public.argus_roles SET permissions='{\"tab_audit\":true}' WHERE id='role_fixture'"),
+        )
+        events = [await asyncio.wait_for(notices.get(), 2) for _ in range(2)]
+        self.assertCountEqual(events, [{"user": "subject"}, {"role": "role_fixture"}])

@@ -12,8 +12,8 @@ from datetime import date
 from typing import List, Optional, Tuple
 from urllib.parse import quote
 
-from fastapi import FastAPI, Request, UploadFile, File, Form
-from fastapi.responses import HTMLResponse, StreamingResponse, RedirectResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
+from fastapi.responses import HTMLResponse, StreamingResponse, RedirectResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -22,6 +22,8 @@ from ..core.config import settings
 from ..core.database import db_connection
 from ..services.admin_service import AdminService
 from ..services.ad_auth import authenticate_ad
+from ..services.live_access import watch
+from ..api.v1.live_access import stream_authorizer
 from ..api.v1.admin import (
     get_user_permissions,
     is_superadmin,
@@ -70,7 +72,7 @@ app.add_middleware(
     session_cookie="journal_session",
     same_site="lax",
 )
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="journal_uploads")
+
 if os.path.exists(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="journal_static")
 
@@ -143,25 +145,22 @@ async def _can_access_journal(username: Optional[str]) -> bool:
 
 
 async def _resolve_user(request: Request, token: Optional[str] = None) -> Tuple[Optional[str], bool]:
-    argus_tok = token or request.cookies.get(ARGUS_SESSION_COOKIE)
-    if argus_tok:
-        async with db_connection() as conn:
-            argus_user = await AdminService(conn).resolve_session(argus_tok)
-        if argus_user:
-            if not await _can_access_journal(argus_user):
-                request.session.pop("user", None)
-                return argus_user, True
-            request.session["user"] = argus_user
-            return argus_user, False
+    argus_tok = request.cookies.get(ARGUS_SESSION_COOKIE) or token
+    if not argus_tok:
+        request.session.pop("user", None)
+        return None, False
+    async with db_connection() as conn:
+        service = AdminService(conn)
+        username = await service.resolve_session(argus_tok)
+        account = await service.get_user_by_username(username) if username else None
+    if not account or not account["is_active"]:
+        request.session.pop("user", None)
+        return None, False
+    if not account["permissions"].get("can_view_journal"):
+        request.session.pop("user", None)
+        return username, True
+    return username, False
 
-    session_user = request.session.get("user")
-    if session_user:
-        if not await _can_access_journal(session_user):
-            request.session.pop("user", None)
-            return session_user, True
-        return session_user, False
-
-    return None, False
 
 
 def _render(request: Request, name: str, context: dict, status_code: int = 200) -> HTMLResponse:
@@ -228,8 +227,16 @@ async def login_post(request: Request, username: str = Form(...), password: str 
                 {"error": "Доступ к разделу «Электронный журнал» не выдан администратором АРГУСа"},
                 status_code=403,
             )
-        request.session["user"] = clean_user
-        return _redirect(request, "/")
+        token = secrets.token_hex(32)
+        try:
+            async with db_connection() as conn:
+                await AdminService(conn).remember_session(token, clean_user)
+        except PermissionError:
+            return _render_forbidden(request, clean_user)
+        response = _redirect(request, "/")
+        response.set_cookie(ARGUS_SESSION_COOKIE, token, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", max_age=604800, path="/")
+        return response
     return _render(
         request,
         "login.html",
@@ -245,13 +252,42 @@ async def sso_login(request: Request, token: Optional[str] = None):
         return _render_forbidden(request, user)
     if not user:
         return _redirect(request, "/login")
-    return _redirect(request, "/")
+    response = _redirect(request, "/")
+    if token and not request.cookies.get(ARGUS_SESSION_COOKIE):
+        response.set_cookie(ARGUS_SESSION_COOKIE, token, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", path="/")
+    return response
 
 
 @app.get("/logout")
 async def logout(request: Request):
     request.session.clear()
-    return _redirect(request, "/login")
+    if token := request.cookies.get(ARGUS_SESSION_COOKIE):
+        async with db_connection() as conn:
+            await AdminService(conn).revoke_session(token)
+    response = _redirect(request, "/login")
+    response.delete_cookie(ARGUS_SESSION_COOKIE, path="/")
+    return response
+
+
+@app.get("/access-status")
+async def access_status(request: Request):
+    user, forbidden = await _resolve_user(request)
+    if not user or forbidden:
+        raise HTTPException(403 if forbidden else 401)
+    return JSONResponse({"can_manage": _is_journal_admin(user)}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/uploads/{filename:path}")
+async def journal_photo(request: Request, filename: str):
+    user, forbidden = await _resolve_user(request)
+    if not user or forbidden:
+        raise HTTPException(403 if forbidden else 401)
+    root = Path(UPLOAD_DIR).resolve()
+    path = (root / filename).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/status")
@@ -284,18 +320,15 @@ async def video_feed(request: Request):
     cam.touch_viewer()
 
     async def generate():
-        try:
-            while True:
-                if await request.is_disconnected():
-                    break
+        with watch(user) as signal:
+            authorize = stream_authorizer(request.cookies.get(ARGUS_SESSION_COOKIE), user, "can_view_journal", signal)
+            while not await request.is_disconnected() and await authorize():
                 frame_bytes = cam.get_jpeg_frame()
                 yield (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
                 )
                 await asyncio.sleep(0.066)
-        except asyncio.CancelledError:
-            pass
 
     return StreamingResponse(
         generate(),
@@ -311,6 +344,13 @@ async def index(request: Request, selected_date: Optional[str] = None, token: Op
         return _render_forbidden(request, user)
     if not user:
         return _redirect(request, "/login")
+
+    if token and not request.cookies.get(ARGUS_SESSION_COOKIE):
+        destination = f"/?selected_date={quote(selected_date, safe='')}" if selected_date else "/"
+        response = _redirect(request, destination)
+        response.set_cookie(ARGUS_SESSION_COOKIE, token, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", path="/")
+        return response
 
     cam.ensure_started()
     cam.touch_viewer()

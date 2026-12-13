@@ -26,7 +26,7 @@ UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 DB = Annotated[Session, Depends(get_db)]
 
 
-async def _has_active_argus_access(login: str, digest: str) -> bool:
+async def active_argus_account(login: str, digest: str):
     from app.core.database import db_connection
     from app.services.admin_service import AdminService
 
@@ -36,9 +36,9 @@ async def _has_active_argus_access(login: str, digest: str) -> bool:
             digest,
         )
         if session_user != login:
-            return False
+            return None
         user = await AdminService(conn).get_user_by_username(login)
-        return bool(user and user["is_active"] and user["permissions"].get("can_view_kafedra"))
+        return user if user and user["is_active"] and user["permissions"].get("can_view_kafedra") else None
 
 
 def current_user(request: Request, db: DB) -> m.User:
@@ -48,13 +48,17 @@ def current_user(request: Request, db: DB) -> m.User:
     sess = db.scalar(select(m.UserSession).where(m.UserSession.token_hash == token_hash(token)))
     if not sess or sess.expires_at < dt.datetime.now(dt.UTC) or not sess.user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Сессия истекла, войдите снова")
-    if settings.argus_sso and sess.argus_token_hash and not from_thread.run(
-        _has_active_argus_access, sess.user.login, sess.argus_token_hash,
-    ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Доступ из АРГУСа отозван")
+    user = sess.user
+    if settings.argus_sso:
+        account = from_thread.run(active_argus_account, user.login, sess.argus_token_hash) if sess.argus_token_hash else None
+        if not account:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Доступ из АРГУСа отозван")
+        if user.role is m.Role.ADMIN and not account["permissions"].get("can_view_admin"):
+            db.expunge(user)
+            user.role = m.Role.USER
     if request.method in UNSAFE and request.headers.get("x-requested-with") != "kafedra":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет заголовка X-Requested-With")
-    return sess.user
+    return user
 
 
 User = Annotated[m.User, Depends(current_user)]

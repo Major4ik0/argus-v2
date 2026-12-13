@@ -194,3 +194,11 @@ Playwright/Chromium, production-сборка. Показатели ресурс�
 ### Главная · 1024×768
 
 [![Главная · 1024×768, тёмная тема](./dark-overview-1024x768.png)](./dark-overview-1024x768.png)
+
+### Live Access Control · v2.2.6.7
+
+Административная панель после отзыва права на открытый мониторинг. Снимки Playwright используют синтетические учётные записи.
+
+| Светлая тема | Тёмная тема |
+| --- | --- |
+| [PNG](stage-004-live-light-revoked.png) | [PNG](stage-004-live-dark-revoked.png) |

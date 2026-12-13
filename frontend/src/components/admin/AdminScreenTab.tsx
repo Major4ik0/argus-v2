@@ -3,6 +3,7 @@ import { Loader2, Save, Volume2 } from 'lucide-react'
 import type { UnifiedKioskConfig } from '../../types/schedule'
 
 interface AdminScreenTabProps {
+  canManage: boolean
   config: UnifiedKioskConfig
   setConfig: React.Dispatch<React.SetStateAction<UnifiedKioskConfig>>
   scheduleVariants: Array<{ sh_var_id: number; sh_var_name: string }>
@@ -11,6 +12,7 @@ interface AdminScreenTabProps {
 }
 
 export const AdminScreenTab: React.FC<AdminScreenTabProps> = ({
+  canManage,
   config,
   setConfig,
   scheduleVariants,
@@ -18,7 +20,7 @@ export const AdminScreenTab: React.FC<AdminScreenTabProps> = ({
   handleSaveConfig,
 }) => {
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <fieldset disabled={!canManage} className="max-w-4xl mx-auto space-y-6">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -256,7 +258,7 @@ export const AdminScreenTab: React.FC<AdminScreenTabProps> = ({
           <span>Сохранить параметры экрана</span>
         </button>
       </div>
-    </div>
+    </fieldset>
   )
 }
 

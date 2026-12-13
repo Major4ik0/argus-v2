@@ -40,7 +40,7 @@ export function useKioskEvent(topic: string) {
   return useSyncExternalStore(subscribe, () => events.latest.get(topic) ?? null)
 }
 
-export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const WebSocketProvider: React.FC<{ children: React.ReactNode; protectedCamera?: boolean }> = ({ children, protectedCamera = false }) => {
   const [isConnected, setIsConnected] = useState<boolean>(false)
   const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null)
 
@@ -88,7 +88,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/kiosk/ws`
+      const wsUrl = `${protocol}//${window.location.host}/api/v1/kiosk/${protectedCamera ? 'admin/ws' : 'ws'}`
 
       try {
         const ws = new WebSocket(wsUrl)
@@ -134,7 +134,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setIsConnected(false)
         }
 
-        ws.onclose = () => {
+        ws.onclose = event => {
           if (!isMounted) return
           setIsConnected(false)
           if (pingIntervalRef.current) {
@@ -146,6 +146,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const delay = backoffDelays[delayIndex]
           retryAttemptRef.current += 1
 
+          if (protectedCamera && event.code === 1008) return
           reconnectTimeoutRef.current = setTimeout(() => {
             if (isMounted) {
               connect()
@@ -189,7 +190,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         socketRef.current = null
       }
     }
-  }, [events])
+  }, [events, protectedCamera])
 
   return (
     <WebSocketContext.Provider value={{ isConnected, lastMessage, sendMessage }}>

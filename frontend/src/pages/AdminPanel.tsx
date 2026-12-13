@@ -71,13 +71,15 @@ const AdminSecurityTab = lazy(() => import('../components/admin/AdminSecurityTab
 interface AdminPanelProps {
   selectedTab: AdminTabKey
   effectiveRole: string
+  canEditSchedule: boolean
+  canManageKiosk: boolean
 }
 
 function notifyScheduleUpdated() {
   localStorage.setItem('argus_schedule_updated', String(Date.now()))
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole, canEditSchedule, canManageKiosk }) => {
   // Глобальная унифицированная конфигурация
   const [config, setConfig] = useState<UnifiedKioskConfig>({
     carousel_interval: 6,
@@ -1222,6 +1224,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       >
         {selectedTab === 'screen' && (
           <AdminScreenTab
+            canManage={canManageKiosk}
             config={config}
             setConfig={setConfig}
             scheduleVariants={scheduleVariants}
@@ -1231,8 +1234,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         )}
 
         {selectedTab === 'camera' && (
-          <WebSocketProvider>
+          <WebSocketProvider protectedCamera>
             <AdminCameraTab
+              canManage={canManageKiosk}
               config={config}
               setConfig={setConfig}
               savingConfig={savingConfig}
@@ -1303,6 +1307,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
 
         {selectedTab === 'tables' && (
           <AdminTablesTab
+            canWrite={canEditSchedule}
+            canDelete={effectiveRole === 'root'}
             dbTables={dbTables}
             selectedTableName={selectedTableName}
             onChangeTable={changeDbTable}

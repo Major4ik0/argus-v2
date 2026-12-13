@@ -147,7 +147,8 @@ test('role matrix, templates, reviewed bulk changes and protected configuration 
     await page.getByText('Копия диагностики', { exact: true }).waitFor()
     identity = { ...root, role: 'admin', is_superadmin: false, permissions: { ...ROLE_PRESETS.admin, tab_security: false } }
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await page.getByText('У вашей учётной записи нет доступа к этому разделу.').waitFor()
+    await page.getByText('Доступ отозван администратором').waitFor()
+    await page.waitForURL(origin + '/admin')
     await page.goto(origin + '/admin/sync')
     await page.getByText('Параметры селективного импорта', { exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: 'Проверить соединение' }).count(), 0)

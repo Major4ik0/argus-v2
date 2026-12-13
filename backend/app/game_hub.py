@@ -205,9 +205,9 @@ def zip_player(info: dict, view: str) -> HTMLResponse:
 @protected.get("/play/{game_id}")
 async def play_game(game_id: UUID, request: Request, view: str = Query("", pattern=r"^(?:[a-f0-9]{32})?$")):
     info = await run_in_threadpool(_manager_call, library.get_game, game_id)
+    if request.headers.get("sec-fetch-dest") == "document":
+        return RedirectResponse(f"{PREFIX}/?play={game_id}", headers=PRIVATE_HEADERS)
     if info["kind"] == "zip":
-        if not view and request.headers.get("sec-fetch-dest") == "document":
-            return RedirectResponse(f"{PREFIX}/?play={game_id}", headers=PRIVATE_HEADERS)
         return await run_in_threadpool(zip_player, info, view)
     html = await run_in_threadpool(_manager_call, library.payload_path(game_id, info).read_bytes)
     return Response(html, media_type="text/html", headers={**PRIVATE_HEADERS, "Content-Security-Policy": GAME_CSP})

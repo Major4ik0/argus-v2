@@ -18,6 +18,8 @@ import {
 import type { DbTableInfo, TableDataResponse } from '../../api'
 
 interface AdminTablesTabProps {
+  canWrite: boolean
+  canDelete: boolean
   dbTables: DbTableInfo[]
   selectedTableName: string
   onChangeTable: (tableName: string) => void
@@ -75,6 +77,8 @@ function displayValue(value: unknown): string {
 }
 
 export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
+  canWrite,
+  canDelete,
   dbTables,
   selectedTableName,
   onChangeTable,
@@ -131,7 +135,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
   const totalPages = Math.max(1, tableData?.total_pages || 1)
   const rows = tableData?.rows || []
   const canEdit = Boolean(tableData && !tableError && !loadingTable)
-  const canBatchDelete = !noBatchDelete.has(selectedTableName)
+  const canBatchDelete = canDelete && !noBatchDelete.has(selectedTableName)
   const selectClass = 'w-full min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-sky-500'
   const buttonClass = 'inline-flex min-w-0 items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50'
 
@@ -247,7 +251,7 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
             <button
               type="button"
               onClick={handleOpenCreateModal}
-              disabled={!canEdit}
+              disabled={!canEdit || !canWrite}
               className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-50"
             >
               <Plus className="h-4 w-4 shrink-0" />
@@ -326,11 +330,12 @@ export const AdminTablesTab: React.FC<AdminTablesTabProps> = ({
                         <ChevronDown className={`h-4 w-4 shrink-0 ${isExpanded ? 'rotate-180' : ''}`} />
                         {isExpanded ? 'Скрыть поля' : 'Все поля'}
                       </button>
-                      <button type="button" onClick={() => handleOpenEditModal(row)} className={buttonClass}>
+                      <button type="button" disabled={!canWrite} onClick={() => handleOpenEditModal(row)} className={buttonClass}>
                         <Pencil className="h-4 w-4 shrink-0" /> Изменить
                       </button>
                       <button
                         type="button"
+                        disabled={!canDelete}
                         aria-label={`Удалить запись ${id}`}
                         title="Удалить запись"
                         onClick={() => requestDeletion(id)}

@@ -24,6 +24,7 @@ import type {
 import { getPhotoUrl } from './types'
 
 interface AdminCameraTabProps {
+  canManage: boolean
   config: UnifiedKioskConfig
   setConfig: React.Dispatch<React.SetStateAction<UnifiedKioskConfig>>
   savingConfig: boolean
@@ -63,6 +64,7 @@ interface AdminCameraTabProps {
 }
 
 export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
+  canManage,
   config,
   setConfig,
   savingConfig,
@@ -154,7 +156,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
             ) : (
               <img
                 key={streamKey}
-                src={`/api/v1/kiosk/video_feed?key=${streamKey}`}
+                src={`/api/v1/kiosk/admin/video-feed?key=${streamKey}`}
                 alt="Камера терминала"
                 onError={() => setHasStreamError(true)}
                 className={`w-full h-full object-cover ${config.camera_mirror ? 'scale-x-[-1]' : ''}`}
@@ -203,6 +205,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
               </label>
               <input
                 type="text"
+                disabled={!canManage}
                 value={config.camera_source}
                 onChange={(e) => setConfig({ ...config, camera_source: e.target.value })}
                 placeholder="0 или rtsp://admin:pass@192.168.1.10:554/ch1"
@@ -212,7 +215,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
             <button
               type="button"
               onClick={() => handleSaveConfig({ camera_source: config.camera_source })}
-              disabled={savingConfig}
+              disabled={!canManage || savingConfig}
               className="mt-5 px-4 py-2 bg-sky-700 hover:bg-sky-700 text-white font-bold text-xs rounded-lg transition disabled:opacity-50"
             >
               Применить
@@ -220,7 +223,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-5 flex flex-col justify-between">
+        <fieldset disabled={!canManage} className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-5 flex flex-col justify-between">
           <div className="space-y-4">
             <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Параметры нейросети и калибровка</h3>
 
@@ -286,13 +289,13 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
           <button
             type="button"
             onClick={() => handleSaveConfig()}
-            disabled={savingConfig}
+            disabled={!canManage || savingConfig}
             className="w-full flex items-center justify-center gap-2 py-2.5 bg-sky-700 hover:bg-sky-700 active:scale-95 text-white font-bold text-xs rounded-xl transition disabled:opacity-50"
           >
             {savingConfig ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             <span>Сохранить настройки камеры</span>
           </button>
-        </div>
+        </fieldset>
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
@@ -469,7 +472,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                                   setGalleryUploadTeacherId(t.teacher_id)
                                   galleryFileInputRef.current?.click()
                                 }}
-                                disabled={loadingPhotosId === t.teacher_id}
+                                disabled={!canManage || loadingPhotosId === t.teacher_id}
                                 className="px-3 py-1.5 bg-sky-700 hover:bg-sky-700 active:scale-95 text-white font-bold text-xs rounded-lg transition flex items-center gap-1.5 shadow-sm disabled:opacity-50"
                               >
                                 <Upload className="w-3.5 h-3.5" />
@@ -478,7 +481,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleCaptureGallerySnapshot(t.teacher_id)}
-                                disabled={loadingPhotosId === t.teacher_id}
+                                disabled={!canManage || loadingPhotosId === t.teacher_id}
                                 className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-lg transition flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 disabled:opacity-50"
                               >
                                 <Camera className="w-3.5 h-3.5 text-sky-700 dark:text-sky-300" />
@@ -560,7 +563,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => handleSetPrimaryPhoto(t.teacher_id, photo.id)}
-                                          disabled={actionPhotoId === photo.id}
+                                          disabled={!canManage || actionPhotoId === photo.id}
                                           className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950 rounded-lg transition"
                                           title="Сделать основным фото"
                                         >
@@ -571,7 +574,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handleDeletePhoto(t.teacher_id, photo.id)}
-                                        disabled={actionPhotoId === photo.id}
+                                        disabled={!canManage || actionPhotoId === photo.id}
                                         className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950 rounded-lg transition"
                                         title="Удалить снимок"
                                       >
@@ -589,6 +592,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                                 <div className="flex flex-col gap-1.5 w-full">
                                   <button
                                     type="button"
+                                    disabled={!canManage}
                                     onClick={() => {
                                       setGalleryUploadTeacherId(t.teacher_id)
                                       galleryFileInputRef.current?.click()
@@ -600,6 +604,7 @@ export const AdminCameraTab: React.FC<AdminCameraTabProps> = ({
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={!canManage}
                                     onClick={() => handleCaptureGallerySnapshot(t.teacher_id)}
                                     className="w-full py-1.5 px-2 bg-sky-50 dark:bg-sky-950 hover:bg-sky-100 dark:hover:bg-sky-950 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 rounded-lg font-semibold text-[11px] transition flex items-center justify-center gap-1"
                                   >
