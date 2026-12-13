@@ -188,20 +188,73 @@ def update_catalog(original, metrics):
     return "\n".join(lines) + "\n"
 
 
-def catalog(_args):
+def update_readme(original, metrics, *, preview=False):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    tag = metrics["tag"]
+    url = f"https://github.com/{repo}/releases/tag/{tag}"
+    if preview:
+        previous = metrics["previous_release"]["tag"]
+        version_text = (
+            f"**Опубликован [`{previous}`](https://github.com/{repo}/releases/tag/{previous})**"
+            f" · **[`{tag}` на ревью](https://github.com/{repo}/pull/20)**"
+        )
+        source = f"Измерения сборки [`{tag}` в CI](https://github.com/{repo}/actions/runs/{metrics['run_id']})."
+        availability = f"Сессии и предыдущие функции Admin 2.0 опубликованы в {previous}. Network Manager входит в {tag}, который проходит независимое ревью."
+    else:
+        version_text = f"**Опубликован [`{tag}`]({url})**"
+        source = f"Измерения опубликованного [`{tag}`]({url})."
+        availability = f"В таблице перечислены функции, доступные в опубликованном {tag}."
+    smoke = metrics["smoke"]
+    idle, load = smoke["idle"], smoke["load"]
+
+    def integer(number):
+        return f"{number:,}".replace(",", " ")
+
+    def decimal(number, places=2):
+        return f"{number:.{places}f}".replace(".", ",")
+
+    lines = [
+        source + " Лабораторный Docker smoke с синтетическими данными.",
+        "",
+        "| Показатель | Значение |",
+        "| --- | ---: |",
+        f"| Сжатый архив `tar.gz` | {integer(metrics['archive_bytes'])} байт |",
+        f"| Распакованный образ (`docker image inspect`) | {integer(metrics['image_bytes'])} байт |",
+        f"| Артефакт GitHub Actions | {integer(metrics['actions_artifact_bytes'])} байт |",
+        f"| Запуск до готовности | {decimal(smoke['startup_ms'] / 1000, 3)} с |",
+        f"| Средняя RAM в простое / под нагрузкой | {decimal(idle['ram_mean_bytes'] / 2**20, 1)} / "
+        f"{decimal(load['ram_mean_bytes'] / 2**20, 1)} МиБ |",
+        f"| CPU под нагрузкой, среднее / пик | {decimal(load['cpu_mean_percent_one_core'])} / "
+        f"{decimal(load['cpu_peak_percent_one_core'])}% одного ядра |",
+    ]
+
+    def replace(name, value, text):
+        first, last = f"<!-- release-{name}:start -->", f"<!-- release-{name}:end -->"
+        if text.count(first) != 1 or text.count(last) != 1:
+            raise ValueError(f"README.md must contain one pair of {name} markers")
+        start, end = text.index(first), text.index(last)
+        if start >= end:
+            raise ValueError(f"Invalid order of {name} markers in README.md")
+        return text[:start + len(first)] + "\n\n" + value + "\n\n" + text[end:]
+
+    rendered = replace("version", version_text, original)
+    rendered = replace("availability", availability, rendered)
+    return replace("metrics", "\n".join(lines), rendered)
+
+
+def write_catalog_file(path, transform, metrics):
     repo = os.environ["GITHUB_REPOSITORY"]
     branch = os.environ["GITHUB_REF_NAME"]
-    resource = f"repos/{repo}/contents/{CATALOG}"
-    metrics = json.loads(Path("release-metrics.json").read_text(encoding="utf-8"))
+    resource = f"repos/{repo}/contents/{path}"
     for attempt in range(3):
         file = api(f"{resource}?ref={branch}")
         original = base64.b64decode(file["content"]).decode("utf-8")
-        updated = update_catalog(original, metrics)
+        updated = transform(original, metrics)
         if updated == original:
             return
         try:
             api(resource, "--method", "PUT", "--input", "-", data={
-                "message": f"Record release metrics for {metrics['tag']} [skip ci]",
+                "message": f"Record {path} metrics for {metrics['tag']} [skip ci]",
                 "branch": branch, "sha": file["sha"], "content": base64.b64encode(updated.encode()).decode(),
             })
             return
@@ -209,6 +262,12 @@ def catalog(_args):
             if attempt == 2:
                 raise
             time.sleep(2)
+
+
+def catalog(_args):
+    metrics = json.loads(Path("release-metrics.json").read_text(encoding="utf-8"))
+    write_catalog_file(CATALOG, update_catalog, metrics)
+    write_catalog_file("README.md", update_readme, metrics)
 
 
 def main():

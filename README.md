@@ -1,230 +1,177 @@
-<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/argus-dark.svg">
+  <img src="docs/assets/brand/argus-light.svg" alt="АРГУС — программный комплекс кафедры" width="960">
+</picture>
 
-# 👁️ АРГУС
+# АРГУС
 
-**Расписание кафедры и информационное табло с распознаванием преподавателей**
+АРГУС объединяет планирование занятий, учёт посещаемости и кадровую работу кафедры. Преподаватели получают актуальное расписание, информационные табло показывают занятия, а администраторы управляют доступом и состоянием комплекса через Admin 2.0.
 
-<a href="https://raw.githubusercontent.com/Major4ik0/argus-v2/d2a18f34b0ad50f9cc9a4147386b376bb8d1d843/argus-interface.gif"><img src="https://raw.githubusercontent.com/Major4ik0/argus-v2/d2a18f34b0ad50f9cc9a4147386b376bb8d1d843/argus-interface.gif" alt="АРГУС: экран входа, расписание кафедры, общее табло и персональное расписание преподавателя" width="960"></a>
+<!-- release-version:start -->
 
-<sub>Запись экранов АРГУСа с демонстрационными данными. Нажмите на изображение, чтобы открыть его в полном размере.</sub>
+**Опубликован [`v2.2.6.8`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.8)** · **[`v2.2.6.9` на ревью](https://github.com/Major4ik0/argus-v2/pull/20)**
 
-<br>
+<!-- release-version:end -->
 
-[Видеообзор](#видеообзор) · [Возможности](#возможности) · [Запуск без интернета](#запуск-без-интернета) · [Настройки](#настройки) · [Данные и обновления](#данные-и-обновления) · [API](#api)
+[![Сборка Docker и smoke](https://github.com/Major4ik0/argus-v2/actions/workflows/docker-build.yml/badge.svg?branch=main)](https://github.com/Major4ik0/argus-v2/actions/workflows/docker-build.yml)
+[![Браузерные проверки PR](https://github.com/Major4ik0/argus-v2/actions/workflows/sandbox-checks.yml/badge.svg?event=pull_request)](https://github.com/Major4ik0/argus-v2/actions/workflows/sandbox-checks.yml)
 
-</div>
-
-## Видеообзор
-
-<a href="https://raw.githubusercontent.com/Major4ik0/argus-v2/0c32f9dfc620c88efb8c2ad1efaa1c8b686475a5/argus-video-tour.mp4"><img src="https://raw.githubusercontent.com/Major4ik0/argus-v2/0c32f9dfc620c88efb8c2ad1efaa1c8b686475a5/argus-tour-cover.jpg" alt="Открыть видеообзор АРГУСа" width="800"></a>
-
-[Открыть или скачать видео (MP4)](https://raw.githubusercontent.com/Major4ik0/argus-v2/0c32f9dfc620c88efb8c2ad1efaa1c8b686475a5/argus-video-tour.mp4)
-
-Видео записано в интерфейсе АРГУСа с демонстрационными данными и пояснениями на экране. Кадры камеры и событие распознавания имитируются. В примере изменение аудитории в расписании видно и на общем, и на персональном табло.
-
-| Время | Что показано |
-|---|---|
-| 00:00 | Вход под доменной учётной записью и гостевой режим |
-| 00:24 | Сетка занятий, выбор даты и фильтрация по преподавателям |
-| 00:41 | Настройки табло и камеры, биометрия, импорт, справочники, диагностика и права пользователей |
-| 02:17 | Карточка занятия, смена аудитории и режим замен |
-| 02:54 | Проверка обновлённого расписания на общем табло |
-| 03:01 | Переход к личному расписанию при распознавании и возврат к общему табло |
+[Возможности](#возможности) · [Интерфейс](#интерфейс) · [Admin 2.0](#admin-20) · [Архитектура](#архитектура) · [Развёртывание](#автономное-развёртывание)
 
 ## Возможности
 
-| Раздел | Что доступно |
-|---|---|
-| Расписание | Просмотр по преподавателям и датам, создание и перенос пар, оперативные замены, проверка конфликтов |
-| Рекомендации и нагрузка | Подбор свободных преподавателей и временных слотов, учёт учебной нагрузки |
-| Excel | Предпросмотр импорта расписания из `.xlsx` и `.xls`, история пакетов, экспорт расписания группы или преподавателя |
-| Информационное табло | Общее расписание кафедры, персональный режим по распознаванию лица или при ручном выборе преподавателя |
-| Электронный журнал | Посещаемость, фото для распознавания, выгрузка журнала в Excel |
+| Модуль | Назначение |
+| --- | --- |
+| Расписание | Просмотр по датам и преподавателям, создание и перенос занятий, оперативные замены, проверка конфликтов и учёт нагрузки |
+| Электронный журнал | Учёт посещаемости, профили для распознавания и выгрузка отчётов в Excel |
 | Личный состав | Сотрудники, штат, дежурства, отпуска и отчёты кафедры |
-| Управление | Вход через Active Directory или OpenLDAP, роли, аудит и мониторинг |
+| Информационные табло | Общее расписание и персональный режим с ручным выбором или распознаванием преподавателя |
+| Компьютерное зрение | Локальная обработка кадров USB- или IP-камеры через OpenCV, InsightFace и ONNX Runtime |
+| Импорт и синхронизация | Предпросмотр Excel, история пакетов, экспорт расписания и синхронизация с отдельным источником PostgreSQL |
+| Admin 2.0 | Управление учётными записями, доступом, сессиями и состоянием комплекса |
 
-OpenCV получает кадры с USB- или IP-камеры. InsightFace и ONNX Runtime локально выделяют признаки лица и сравнивают их с профилями преподавателей в PostgreSQL. При совпадении табло переходит к персональному расписанию. Когда преподаватель уходит, табло возвращается в общий режим. Источник камеры, порог распознавания и время возврата задаются в настройках табло. Биометрию можно добавить из фото или снимка с камеры.
+## Интерфейс
 
-## Запуск без интернета
+Реальные снимки интерфейса в Playwright с синтетическими данными. Обзор и таблицы показаны в цветовом режиме GitHub.
 
-Инструкция рассчитана на Linux, Docker и готовую PostgreSQL в локальной сети. АРГУС подключается к PostgreSQL, контроллеру домена и, при использовании RTSP, к сетевой камере. Доступ к этим узлам нужен из контейнера.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/schedule-dark.png">
+  <img src="docs/assets/screenshots/schedule-light.png" alt="Расписание преподавателей с занятиями, группами и аудиториями" width="960">
+</picture>
 
-### Подготовка на машине с интернетом
+<table>
+  <tr>
+    <td>
+      <strong>Главная Admin 2.0</strong><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/overview-dark.png">
+        <img src="docs/assets/screenshots/overview-light.png" alt="Главная Admin 2.0" width="460">
+      </picture>
+    </td>
+    <td>
+      <strong>Пользователи</strong><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/users-dark.png">
+        <img src="docs/assets/screenshots/users-light.png" alt="Пользователи" width="460">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <strong>Роли и разрешения</strong><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/access-dark.png">
+        <img src="docs/assets/screenshots/access-light.png" alt="Роли и разрешения" width="460">
+      </picture>
+    </td>
+    <td>
+      <strong>Сессии</strong><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sessions-dark.png">
+        <img src="docs/assets/screenshots/sessions-light.png" alt="Сессии" width="460">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <strong>Мониторинг</strong><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitoring-dark.png">
+        <img src="docs/assets/screenshots/monitoring-light.png" alt="Мониторинг" width="460">
+      </picture>
+    </td>
+    <td>
+      <strong>Управление сетью</strong><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/network-dark.png">
+        <img src="docs/assets/screenshots/network-light.png" alt="Управление сетью" width="460">
+      </picture>
+    </td>
+  </tr>
+</table>
 
-1. Скачайте архив готового образа в [Releases](https://github.com/Major4ik0/argus-v2/releases). Пример ниже использует `argus_v2.2.6.3.tar.gz`.
-2. Перенесите отдельно модели `det_10g.onnx` и `w600k_r50.onnx`. Веса загружаются с локального диска и исключены из сборки образа.
-3. Подготовьте PostgreSQL с рабочей схемой расписания и справочниками. При переносе создайте дамп исходной БД и восстановите его до первого запуска АРГУСа. Пустая БД недостаточна. Приложение создаёт свои служебные таблицы, а исходные таблицы расписания, включая `public.people` и `public.nnz_schedule`, должны уже существовать.
+[Снимки в полном размере](docs/SCREENSHOTS.md) · [Архивный видеообзор](docs/SHOWCASE-ARCHIVE.md)
 
-Если переносите готовую БД, восстановите её в заранее созданную пустую базу. Например, для архива формата `pg_dump -Fc` выполните с машины, у которой есть доступ к PostgreSQL:
+## Admin 2.0
 
-```bash
-pg_restore --exit-on-error --no-owner --no-acl \
-  -h db.intra.example -U argus -d organaizer12 argus-db.dump
+| Функция | Появилась в версии | Возможности |
+| --- | --- | --- |
+| Monitoring | v2.2.6.5 | Статус служб, CPU, RAM, диски и ограничения контейнера |
+| User Manager | v2.2.6.6 | Поиск, фильтрация, карточки пользователей и история |
+| Access Control | v2.2.6.7 | Роли, матрица разрешений, шаблоны и делегирование |
+| Secure Approval | v2.2.6.7 | Одноразовое подтверждение критических действий из серверной консоли |
+| Live Access Control | v2.2.6.7 | Оперативное применение изменений прав через WebSocket |
+| Session Manager | v2.2.6.8 | Присутствие вкладок, история подключений и адресное завершение сессий |
+| Network Manager | v2.2.6.9 | Реестр подсетей, калькулятор IPv4/IPv6, сетевые ограничения, предпросмотр и аудит |
+
+<!-- release-availability:start -->
+
+Сессии и предыдущие функции Admin 2.0 опубликованы в v2.2.6.8. Network Manager входит в v2.2.6.9, который проходит независимое ревью.
+
+<!-- release-availability:end -->
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    Client["Браузер и информационное табло"]
+    subgraph Container["Контейнер АРГУСа"]
+        Web["React · интерфейсы"]
+        API["FastAPI · HTTP и WebSocket"]
+        Modules["Расписание · журнал · личный состав · Admin 2.0"]
+        Vision["Локальное распознавание"]
+        Web --- API
+        API --- Modules
+        Vision --> API
+    end
+    Client <-->|HTTP и WebSocket| Web
+    API --> DB[("Внешняя PostgreSQL")]
+    API --> Directory["LDAP / Active Directory"]
+    Camera["USB / RTSP"] --> Vision
+    Modules --> Data[("Данные и загрузки")]
 ```
 
-Готовый релиз АРГУСа загружается командой `docker load`. Сборка из исходников обращается к реестрам Docker и пакетов.
+**Стек.** React, TypeScript, Vite, Tailwind CSS и Lucide React для интерфейса. Python, FastAPI и Uvicorn для HTTP и WebSocket. PostgreSQL для рабочих и служебных данных, SQLite для локальных данных журнала. OpenCV, InsightFace и ONNX Runtime для компьютерного зрения. Docker, Playwright и GitHub Actions для поставки и проверок.
 
-### Запуск одним контейнером
+## Производительность и размер образа
 
-Для рабочего сервера академии с внешней PostgreSQL и RTSP используйте [инструкцию обновления через docker run](docs/deploy/docker-run.md). Пример ниже рассчитан на USB-камеру.
+<!-- release-metrics:start -->
 
-Выполните из каталога, где будут храниться `.env`, архив образа и данные.
+Измерения сборки [`v2.2.6.9` в CI](https://github.com/Major4ik0/argus-v2/actions/runs/49147077359). Лабораторный Docker smoke с синтетическими данными.
 
-```bash
-mkdir -p argus/data argus/uploads models/insightface/models/buffalo_l
-docker load -i argus_v2.2.6.3.tar.gz
-```
+| Показатель | Значение |
+| --- | ---: |
+| Сжатый архив `tar.gz` | 483 394 491 байт |
+| Распакованный образ (`docker image inspect`) | 1 093 715 530 байт |
+| Артефакт GitHub Actions | 483 394 883 байт |
+| Запуск до готовности | 2,236 с |
+| Средняя RAM в простое / под нагрузкой | 152,4 / 152,5 МиБ |
+| CPU под нагрузкой, среднее / пик | 3,71 / 4,73% одного ядра |
 
-Положите обе модели в `models/insightface/models/buffalo_l/` и создайте `.env` по [примеру ниже](#настройки). Если разворачиваете копию работающего сервера, восстановите также каталоги данных и загрузок. После заполнения `.env` выполните:
+<!-- release-metrics:end -->
 
-```bash
-chmod 600 .env
+Измерения относятся к контейнеру АРГУСа в стандартизированном CI-стенде. Внешние веса распознавания, данные пользователей и PostgreSQL учитываются отдельно. [История измерений и методика](docs/RELEASE-METRICS.md)
 
-docker run -d \
-  --name argus-app \
-  --restart unless-stopped \
-  --pull never \
-  -p 8000:8000 \
-  --env-file .env \
-  -e VISION_MODE=embedded \
-  --device /dev/video0:/dev/video0 \
-  -v "$PWD/models:/app/models:ro" \
-  -v "$PWD/argus/data:/app/backend/data" \
-  -v "$PWD/argus/uploads:/app/backend/uploads" \
-  argus-v2:v2.2.6.3
-```
+## Автономное развёртывание
 
-Для RTSP-камеры уберите строку `--device` и задайте RTSP-адрес в настройках камеры. Если PostgreSQL запущена на том же Linux-хосте вне Docker, укажите её доступный из контейнера адрес. Для имени `host.docker.internal` добавьте `--add-host host.docker.internal:host-gateway` и настройте PostgreSQL на приём подключения с адреса Docker-сети. `127.0.0.1` внутри контейнера указывает на сам контейнер.
+1. Скачайте архив образа и SHA‑256 на подключённой машине. Перенесите их вместе с локальными моделями ONNX в закрытую сеть.
+2. Подготовьте существующую схему расписания во внешней PostgreSQL и доступ контейнера к LDAP/AD и источнику видео.
+3. Проверьте сумму, загрузите образ через `docker load` и запустите один контейнер через `docker run` с `VISION_MODE=embedded`, файлом окружения и сохранёнными каталогами данных.
 
-### Проверка после запуска
+[Пошаговая установка](docs/deploy/INSTALL.md) · [Обновление и откат](docs/deploy/docker-run.md)
 
-```bash
-docker logs --tail 100 argus-app
-curl --fail http://127.0.0.1:8000/api/v1/health
-```
+## Документация
 
-Проверка `/health` подтверждает подключение к БД. Дополнительно откройте расписание, войдите под доменной учётной записью, проверьте табло и изображение с камеры в админке. Если камера показывает изображение, но распознавание не включилось, проверьте в логах, что обе модели найдены и загружены.
+- [Настройка окружения, PostgreSQL, LDAP/AD и резервное копирование](docs/deploy/INSTALL.md)
+- [Модели ONNX и расположение весов](backend/models/insightface/models/buffalo_l/README.md)
+- [API и OpenAPI](docs/API.md) · [Локальная разработка](docs/DEVELOPMENT.md)
+- [Архитектура Admin 2.0](docs/admin-2.0/ARCHITECTURE.md) · [Access Control](docs/admin-2.0/ACCESS-CONTROL.md) · [Secure Approval](docs/admin-2.0/SECURE-APPROVAL.md)
+- [Session Manager](docs/admin-2.0/SESSION-MANAGER.md) · [Network Manager](docs/admin-2.0/NETWORK-MANAGER.md)
 
-| Экран | Путь относительно адреса сервера |
-|---|---|
-| Расписание | `/` |
-| Информационное табло | `/display` |
-| Админ-панель | `/admin` |
-| Электронный журнал | `/journal/` |
-| Личный состав | `/kafedra/` |
-| Схема OpenAPI | `/openapi.json` |
+## Дорожная карта
 
-Например, для табло откройте `http://<IP-сервера>:8000/display`. Swagger (`/docs`) и ReDoc (`/redoc`) по умолчанию загружают ресурсы с CDN. В изолированной сети доступна схема `/openapi.json`.
+Admin 2.0 развивается отдельными этапами. Дорожная карта отслеживает готовые функции и материалы проверок. [Этапы Admin 2.0](docs/admin-2.0/ROADMAP.md)
 
-## Настройки
+## История релизов
 
-Пример `.env` для одного контейнера. Замените имена узлов и пароли значениями своей установки.
-
-```dotenv
-APP_ENV=prod
-ARGUS_TIMEZONE=Europe/Moscow
-DB_HOST=db.intra.example
-DB_PORT=5432
-DB_NAME=organaizer12
-DB_USER=argus
-DB_PASSWORD=replace-with-database-password
-AD_SERVER=ldap.intra.example
-AD_DOMAIN=intra.example
-JOURNAL_SESSION_SECRET=replace-with-a-long-random-secret
-```
-
-| Параметр | Назначение |
-|---|---|
-| `ARGUS_TIMEZONE` | Часовой пояс отображения и календаря АРГУСа. Используйте имя IANA, например `Europe/Moscow` или `UTC` |
-| `APP_ENV` | `prod` для рабочего сервера. В этом режиме приложение проверяет параметры подключения к БД |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Внешняя PostgreSQL. В `DB_HOST` укажите адрес, доступный из контейнера |
-| `AD_SERVER`, `AD_DOMAIN` | Доступный из контейнера локальный сервер LDAP/AD и домен. Текущая реализация подключается к LDAP на порту 389 |
-| `JOURNAL_SESSION_SECRET` | Постоянный случайный ключ подписи сессий электронного журнала. Если переменная не задана, журнал создаст и сохранит ключ в томе данных |
-| `VISION_MODE` | `embedded` для захвата камеры в контейнере АРГУСа |
-| `CORS_ORIGINS` | JSON-список разрешённых источников для запросов из браузера, например `["http://localhost:5173"]` |
-| `SOURCE_DB_ENABLED`, `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`, `SOURCE_DB_USER`, `SOURCE_DB_PASSWORD` | Вторичная PostgreSQL для синхронизации, если используется |
-| `KAFEDRA_DATABASE_URL`, `KAFEDRA_DB_SCHEMA` | Переопределение подключения модуля «Личный состав». Встроенный модуль по умолчанию использует основную БД и схему `kafedra` |
-
-Храните рабочий `.env` на сервере вне Git. При смене параметров, заданных в окружении Docker, обновите `.env` и пересоздайте контейнер. Для журнала сохраняйте один и тот же секрет между обновлениями.
-
-### Вход и роли
-
-Доменный вход работает через Active Directory или OpenLDAP. Гостевой режим позволяет просматривать расписание. Для управления через админ-панель нужна доменная учётная запись с соответствующей ролью или правами.
-
-| Роль | Назначение |
-|---|---|
-| `root` | Главный администратор. Управляет системными настройками и ролями |
-| `admin` | Администратор расписания и пользователей с доступом к разрешённым разделам |
-| `laborant` | Редактирование расписания и импорт Excel |
-| `user` | Базовая роль доменного пользователя |
-
-Встроенный `root` определяется в [настройках ролей](backend/app/services/admin_service.py). Для назначения ещё одного `root` главный администратор вводит одноразовый код в интерфейсе. Код можно привязать к доменному логину, срок действия по умолчанию — 10 минут.
-
-```bash
-docker exec -it argus-app python -m app.cli get-root-code --user "domain-login"
-```
-
-### Модули кафедры
-
-- **Электронный журнал** открывается из меню пользователя при наличии права на журнал. Посещения хранятся в SQLite (`data/journal/attendance.db`), а фото — в `data/journal/uploads/`.
-- **Личный состав** открывается из того же меню при наличии права на раздел. Модуль применяет собственные миграции при запуске. Для первого импорта по умолчанию ожидается книга `.xlsm` в `data/kafedra/` внутри тома данных АРГУСа.
-
-## Данные и обновления
-
-| Что сохранять | Расположение |
-|---|---|
-| Расписание, пользователи, аудит и служебные таблицы | Резервная копия PostgreSQL |
-| Фото преподавателей и файлы киоска | `argus/uploads/` → `/app/backend/uploads` |
-| SQLite и фото журнала, локальные конфиги, входная книга кафедры | `argus/data/` → `/app/backend/data` |
-| ONNX-модели | `models/` → `/app/models` |
-| Настройки темы сайта и табло | `/app/backend/app/data/site_settings.json`. Если нужны при обновлении, отдельно сохраните файл или подключите его как постоянный файл |
-| Настройки контейнера | `.env` и команда `docker run` |
-
-Перед обновлением сделайте дамп PostgreSQL и резервную копию каталогов данных и загрузок. Загрузите новый образ, пересоздайте контейнер с теми же путями монтирования и проверьте запуск по логам. При переносе или резервном копировании SQLite сохраняйте согласованную копию журнала, например после остановки приложения.
-
-## API
-
-Основные маршруты находятся под префиксом `/api/v1`.
-
-| Префикс | Раздел |
-|---|---|
-| `/references`, `/colors` | Справочники и цветовая схема |
-| `/schedule`, `/workload` | Расписание и учёт нагрузки |
-| `/recommendations`, `/excel` | Рекомендации, импорт и экспорт Excel |
-| `/admin`, `/db`, `/sync` | Вход, администрирование и синхронизация |
-| `/notifications` | Уведомления преподавателей |
-| `/kiosk`, `/teachers` | Табло, камера, биометрия и фото преподавателей |
-
-Табло подключается к `/api/v1/kiosk/ws`. `CONNECTED` подтверждает соединение с WebSocket. `TEACHER_DETECTED` передаёт распознанного преподавателя, а `TIMEOUT_EXPIRED` возвращает табло в общий режим. MJPEG-поток доступен по `/api/v1/kiosk/video_feed`.
-
-## Запуск для разработки
-
-Нужны Python 3.11, Node.js 20.19+ в ветке 20.x или 22.12+ и PostgreSQL с подготовленной схемой. Команды установки зависимостей рассчитаны на машину с интернетом или с настроенными зеркалами пакетов.
-
-В первом терминале, из корня проекта:
-
-```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt -r ../kafedra/backend/requirements.txt
-uvicorn app.main:app --env-file .env --reload --host 127.0.0.1 --port 8000
-```
-
-Перед запуском скопируйте `backend/.env.example` в `backend/.env` и заполните его для своего стенда. Во втором терминале, из корня проекта:
-
-```bash
-cd frontend
-npm ci
-npm run dev
-```
-
-Vite откроет `http://127.0.0.1:5173` и проксирует запросы к бэкенду. Чтобы собрать основной интерфейс для проверки, выполните `npm run build` в `frontend/`.
-
-| Каталог | Содержимое |
-|---|---|
-| `backend/app/` | FastAPI, PostgreSQL, распознавание и электронный журнал |
-| `backend/models/` | Инструкция по размещению моделей |
-| `frontend/` | Расписание, табло и админ-панель на React |
-| `kafedra/` | Интерфейс и сервер модуля «Личный состав» |
-| `.github/workflows/` | Сборка и публикация Docker-образов |
+[GitHub Releases](https://github.com/Major4ik0/argus-v2/releases) · [Журнал изменений](CHANGELOG.md) · [Метрики релизов](docs/RELEASE-METRICS.md)

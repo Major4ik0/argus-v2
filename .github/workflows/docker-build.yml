@@ -153,7 +153,7 @@ jobs:
             release-metrics.json
           fail_on_unmatched_files: true
 
-      - name: Append the published release to the metrics table
+      - name: Update the metrics table and README with the published release
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release-metrics.py catalog
