@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import sys
+from uuid import UUID
 
 import asyncpg
 
@@ -23,6 +24,11 @@ async def generate(args):
     if not target:
         raise ValueError("Укажите целевой логин")
     params = canonical_config(action, json.load(sys.stdin)) if action in CONFIG_TARGETS else None
+    if action == "end_root_session":
+        scope = args.session
+        if not scope:
+            raise ValueError("Укажите сессию или all")
+        params = {"session": scope if scope == "all" else str(UUID(scope))}
     conn = await asyncpg.connect(
         host=settings.DB_HOST, port=settings.DB_PORT, user=settings.DB_USER, password=settings.DB_PASSWORD,
         database=settings.DB_NAME, timeout=5,
@@ -45,6 +51,7 @@ def main(argv=None):
     approval = sub.add_parser("get-approval-code", help="Подтверждение критического действия")
     approval.add_argument("--action", required=True, choices=sorted(USER_ACTIONS | CONFIG_TARGETS.keys()))
     approval.add_argument("--target")
+    approval.add_argument("--session", help="Публичный UUID или all для end_root_session")
     for command in (legacy, approval):
         command.add_argument("--actor", required=True, help="Логин инициатора ROOT")
         command.add_argument("--ttl", type=int, default=300, help="Срок действия в секундах")

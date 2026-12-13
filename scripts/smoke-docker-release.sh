@@ -233,6 +233,10 @@ async def check_live():
             assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
             await asyncio.wait_for(socket.wait_closed(), timeout=3)
             assert socket.close_code == 1008
+    status, page = await asyncio.to_thread(call, "sessions?size=10&search=smoke-root", "smoke-root-token")
+    assert status == 200 and page["total"] == 1
+    assert page["items"][0]["own"] and page["items"][0]["state"] == "offline"
+    assert (await asyncio.to_thread(call, "sessions", "smoke-admin-token"))[0] == 403
     assert (await asyncio.to_thread(call, "users/smoke-live", "smoke-root-token", {"is_active": True}, "PUT"))[0] == 200
     for token in ("smoke-live-a", "smoke-live-b"):
         assert not call("me/permissions", token)[1]["authenticated"]
@@ -252,6 +256,17 @@ docker exec "$app" python -c '
 from pathlib import Path
 assert Path("/app/backend/data/smoke-sentinel").read_text() == "persistent-data"
 assert Path("/app/backend/uploads/smoke-sentinel").read_text() == "persistent-uploads"
+import json
+from urllib.request import ProxyHandler, Request, build_opener
+opener = build_opener(ProxyHandler({}))
+def request(path):
+    return json.load(opener.open(Request("http://127.0.0.1:8000/api/v1/admin/" + path,
+                     headers={"Authorization": "Bearer smoke-root-token"}), timeout=5))
+page = request("sessions?search=smoke-root")
+assert page["total"] == 1 and page["items"][0]["own"]
+assert page["totals"]["online_tabs"] == 0
+assert request("sessions?state=ended&search=smoke-live")["total"] == 2
+
 '
 test "$(sql -Atc "SELECT custom_permissions->>'tab_security' FROM public.argus_users WHERE username='smoke-admin'")" = false
 test "$(sql -Atc "SELECT value FROM public.kiosk_settings WHERE key='camera_source'")" = rtsp://argus-rtsp:8554/smoke

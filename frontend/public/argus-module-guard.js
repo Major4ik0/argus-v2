@@ -74,7 +74,9 @@ if (permission) {
     clearInterval(timer)
     window.removeEventListener('focus', check)
   }
-  window.addEventListener('pagehide', stop, { once: true })
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) stop()
+  })
   window.addEventListener('focus', check)
   void check()
 }

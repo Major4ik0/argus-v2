@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - backend/**
+      - kafedra/**
+      - frontend/public/argus-*.js
       - frontend/src/sandbox/**
       - frontend/src/components/admin/**
       - frontend/src/pages/Admin*.tsx
@@ -21,6 +24,18 @@ permissions:
 jobs:
   sandbox:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: argus_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     defaults:
       run:
         working-directory: frontend
@@ -37,3 +52,20 @@ jobs:
       - run: npm run sandbox:test
       - name: Admin 2.0 browser checks
         run: node --test --test-reporter=tap tests/admin/*.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install real module fixtures
+        working-directory: .
+        run: |
+          pip install -r backend/requirements.txt -r kafedra/backend/requirements.txt
+          npm ci --prefix kafedra/frontend
+          KAFEDRA_BASE=/kafedra/ npm run build --prefix kafedra/frontend
+      - name: Real Live Access, session and protected module browser checks
+        working-directory: .
+        env:
+          ARGUS_TEST_DATABASE_URL: postgresql://postgres:argus_fixture@127.0.0.1:5432/postgres
+          JOURNAL_SESSION_SECRET: stage005-ci-fixture
+        run: |
+          python -m backend.tests.run_live_access_browser
+          ARGUS_TEST_MODULES=1 python -m backend.tests.run_live_access_browser

@@ -3,7 +3,7 @@ import axios from 'axios'
 import { clearLocalIdentity, revokedText, useLiveAccessSignal } from '../utils/liveAccess'
 import {
   Activity, ArrowLeft, Calendar, Camera, ClipboardList, Database, GitPullRequest,
-  House, Monitor, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings, Shield, Terminal, Users,
+  House, Laptop, Monitor, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings, Shield, Terminal, Users,
 } from 'lucide-react'
 import { reloadKioskScreens } from '../api'
 import { InlineNotice } from '../components/InlineNotice'
@@ -18,6 +18,7 @@ import '../components/admin/adminLayout.css'
 const AdminPanel = lazy(() => import('./AdminPanel'))
 const AccessRoles = lazy(() => import('../components/admin/AccessRoles'))
 const AdminUserManager = lazy(() => import('../components/admin/AdminUserManager'))
+const AdminSessions = lazy(() => import('../components/admin/AdminSessions'))
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview'))
 
 interface Identity {
@@ -33,7 +34,7 @@ interface NavigationItem {
   path: string
   label: string
   icon: typeof House
-  tab?: AdminTabKey
+  tab?: AdminTabKey | 'sessions'
   permission?: keyof AdminPermissions
 }
 
@@ -43,6 +44,7 @@ const groups: Array<{ title: string; items: NavigationItem[] }> = [
   ] },
   { title: 'Пользователи и доступ', items: [
     { path: '/admin/users', label: 'Пользователи', icon: Users, tab: 'security', permission: 'tab_security' },
+    { path: '/admin/sessions', label: 'Сессии', icon: Laptop, tab: 'sessions', permission: 'tab_sessions' },
     { path: '/admin/roles', label: 'Роли и шаблоны', icon: Shield, tab: 'roles', permission: 'tab_security' },
     { path: '/admin/access', label: 'Ограничения доступа и игр', icon: Shield, tab: 'gameRestrictions' },
   ] },
@@ -269,7 +271,8 @@ function AdminWorkspace({ identity, siteTheme }: {
 
   useEffect(() => {
     document.title = title + ' | АРГУС Admin 2.0'
-  }, [title])
+    window.dispatchEvent(new Event('argus-section-change'))
+  }, [path, title])
 
   return (
     <div className={'admin-shell' + (collapsed ? ' admin-shell-collapsed' : '')}>
@@ -323,8 +326,10 @@ function AdminWorkspace({ identity, siteTheme }: {
           <h1 className="admin-page-title">{title}</h1>
           <Suspense fallback={<p role="status">Загрузка раздела…</p>}>
             {tab === 'security' && <AdminUserManager isRoot={identity.role === 'root'} canAudit={allows('tab_audit')} />}
+            {tab === 'sessions' && <AdminSessions username={identity.username} canManage={allows('can_manage_sessions')}
+              canOpenUsers={allows('tab_security')} isRoot={root} />}
             {tab === 'roles' && <AccessRoles isRoot={root} />}
-            {tab && tab !== 'security' && tab !== 'roles' && <AdminPanel selectedTab={tab} effectiveRole={identity.role}
+            {tab && tab !== 'security' && tab !== 'roles' && tab !== 'sessions' && <AdminPanel selectedTab={tab} effectiveRole={identity.role}
               canEditSchedule={allows('can_edit_schedule')} canManageKiosk={allows('can_manage_kiosk')}
               canManageTheming={allows('can_manage_theming')} />}
             {path === '/admin' && <AdminOverview version={version}

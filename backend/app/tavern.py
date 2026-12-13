@@ -268,7 +268,7 @@ async def game(request: Request, resource: str):
             account = await active_account(request.cookies.get(ARGUS_SESSION_COOKIE))
             if not account:
                 return
-            with watch(account["username"]) as signal:
+            with watch(account["username"], account["session_id"]) as signal:
                 authorizer = asyncio.create_task(verify(signal))
                 chunks = result.aiter_bytes()
                 chunk = None

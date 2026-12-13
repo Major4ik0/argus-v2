@@ -1,18 +1,23 @@
 """Run Playwright against real access endpoints and a disposable PostgreSQL DB."""
 import asyncio
 import os
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import asyncpg
 import uvicorn
 from fastapi import FastAPI
 
-from backend.app.api.v1.admin import router
-from backend.app.api.v1.kiosk import router as kiosk_router
-from backend.app.core import database
-from backend.app.core.config import settings
-from backend.app.services.admin_service import AdminService
-from backend.app.services.pg_event_bus import PgEventBusListener
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.api.v1.admin import router
+from app.api.v1.kiosk import router as kiosk_router
+from app.core import database
+from app.core.config import settings
+from app.services.admin_service import AdminService
+from app.services.pg_event_bus import PgEventBusListener
 
 
 async def main():
@@ -23,12 +28,15 @@ async def main():
     server = None
     serving = None
     listener = None
+    clean_modules = None
+    modules = os.environ.get("ARGUS_TEST_MODULES") == "1"
     try:
         database.pool = await asyncpg.create_pool(dsn, database=name)
         async with database.pool.acquire() as conn:
             service = AdminService(conn)
             await service.init_tables_and_seed()
             await conn.execute("""
+                CREATE TABLE IF NOT EXISTS public.kiosk_settings (key varchar(50) PRIMARY KEY, value text NOT NULL);
                 INSERT INTO public.argus_roles (id, name, permissions)
                     VALUES ('role_000000000000000000000004', 'Live fixture',
                             '{"can_view_admin":true,"tab_monitoring":true,"tab_logs":true,"tab_camera":true,"tab_schedule":true,"can_edit_schedule":true}');
@@ -52,7 +60,37 @@ async def main():
         listener.start()
         if not await listener.wait_ready():
             raise RuntimeError("LISTEN was not ready")
-        app = FastAPI(version="2.2.6.7")
+        from app.services.session_manager import session_maintenance
+
+        app = FastAPI(version=(ROOT / "VERSION").read_text().strip(), lifespan=lambda _: session_maintenance())
+        if modules:
+            sys.path.insert(0, str(ROOT / "kafedra" / "backend"))
+            from app.game_hub import router as hub_router
+            from app.journal import journal_app
+            from app.journal.main import cam
+            from app.services.game_restrictions import ensure_game_restrictions
+            from app.tavern import router as tavern_router
+            from kafedra.integration.argus import attach, remember_argus_login
+            from kafedra.db.session import engine
+
+            def clean_modules():
+                cam.stop_threads()
+                engine.dispose()
+
+            app.mount("/journal", journal_app)
+            app.include_router(hub_router)
+            app.include_router(tavern_router)
+            attach(app)
+            async with database.pool.acquire() as conn:
+                await ensure_game_restrictions(conn)
+                await conn.execute("""
+                    UPDATE public.argus_users
+                    SET permission_overrides = '{"can_view_journal":true,"can_view_kafedra":true}',
+                        tavern_access = true WHERE username='live-target'
+                """)
+            for token in ("live-target-a-fixture", "live-target-b-fixture"):
+                await asyncio.to_thread(remember_argus_login, token, "live-target")
+
         app.include_router(router, prefix="/api/v1/admin")
         app.include_router(kiosk_router, prefix="/api/v1/kiosk")
         port = int(os.environ.get("ARGUS_LIVE_API_PORT", 18769))
@@ -63,9 +101,16 @@ async def main():
                 await serving
                 raise RuntimeError("Fixture server did not start")
             await asyncio.sleep(.05)
+        if modules:
+            from app.tavern import ENTRY_PHRASE
+            env = {**os.environ, "ARGUS_TEST_GAME_PHRASE": ENTRY_PHRASE.decode()}
+            test_file = "tests/admin/sessions-live.test.mjs"
+        else:
+            env = os.environ
+            test_file = "tests/admin/live-access.test.mjs"
         child = await asyncio.create_subprocess_exec(
-            "node", "--test", "--test-reporter=tap", "tests/admin/live-access.test.mjs", cwd="frontend",
-            env={**os.environ, "ARGUS_LIVE_BACKEND_ORIGIN": f"http://127.0.0.1:{port}"},
+            "node", "--test", "--test-reporter=tap", test_file, cwd="frontend",
+            env={**env, "ARGUS_LIVE_BACKEND_ORIGIN": f"http://127.0.0.1:{port}"},
         )
         return await child.wait()
     finally:
@@ -76,8 +121,24 @@ async def main():
             await listener.stop()
         if database.pool:
             await database.pool.close()
-        await owner.execute(f'DROP DATABASE "{name}"')
-        await owner.close()
+        if clean_modules:
+            clean_modules()
+        try:
+            # Prevent a module's worker from reconnecting while the disposable DB is dropped.
+            await owner.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false')
+            for attempt in range(10):
+                await owner.fetch(
+                    "SELECT pg_terminate_backend(pid, 1000) FROM pg_stat_activity WHERE datname=$1", name,
+                )
+                try:
+                    await owner.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+                    break
+                except asyncpg.ObjectInUseError:
+                    if attempt == 9:
+                        raise
+                    await asyncio.sleep(.2)
+        finally:
+            await owner.close()
 
 
 if __name__ == "__main__":

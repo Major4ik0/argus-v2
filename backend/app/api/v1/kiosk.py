@@ -80,7 +80,7 @@ async def protected_video_feed(request: Request):
         raise HTTPException(403, "Доступ к камере отозван")
 
     async def stream():
-        with watch(account["username"]) as signal:
+        with watch(account["username"], account["session_id"]) as signal:
             authorize = stream_authorizer(token, account["username"], "tab_camera", signal)
             async for frame in frame_generator(request, authorize):
                 yield frame

@@ -4,7 +4,7 @@
   let stop = () => {}
   import('/argus-live-access.js').then(client => {
     stop = client.watchArgusAccess(checkAccess)
-    window.addEventListener("pagehide", stop, { once: true })
+    window.addEventListener("pagehide", event => { if (!event.persisted) stop() })
   }).catch(() => {})
 
   async function checkAccess() {

@@ -56,7 +56,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
   const [dateKey, setDateKey] = useState(argusDateKey)
   const currentTime = useMemo(() => new Date(dateKey + "T00:00:00Z"), [dateKey])
 
-  // Режим экрана: 'carousel' (общая сводка) или 'teacher' (личный диалог DialogNeiroSet)
+  // Режим экрана: 'carousel' (общая сводка) или 'teacher' (личное расписание)
   const [mode, setMode] = useState<'carousel' | 'teacher'>('carousel')
 
   // Независимая тема инфотабло: 'light' | 'dark'
@@ -150,7 +150,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
     }
   }
 
-  // Персональные данные преподавателя (DialogNeiroSet.ui)
+  // Персональные данные преподавателя
   const [activeTeacherSchedule, setActiveTeacherSchedule] = useState<TeacherWeeklySchedule | null>(null)
   const [teacherGreeting, setTeacherGreeting] = useState<string>('')
   const [recognitionConfidence, setRecognitionConfidence] = useState<number>(0)
@@ -1284,7 +1284,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
             </div>
           </div>
         ) : (
-          /* ================= РЕЖИМ 2: ПЕРСОНАЛЬНОЕ РАСПИСАНИЕ ПРЕПОДАВАТЕЛЯ (DIALOGNEIROSET.UI) ================= */
+          /* ================= РЕЖИМ 2: ПЕРСОНАЛЬНОЕ РАСПИСАНИЕ ПРЕПОДАВАТЕЛЯ ================= */
           <div
             className={`flex-1 min-h-0 w-full flex flex-col rounded-xl 2xl:rounded-2xl border p-3 2xl:p-4 overflow-hidden shadow-lg ${
               isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-300'
@@ -1733,7 +1733,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
           </div>
         </div>
 
-        {/* Легенда факультетов по organaizer.ui */}
+        {/* Легенда факультетов */}
         <div className="flex items-center gap-3 2xl:gap-5">
           <span className="font-extrabold uppercase tracking-wider text-[10px] 2xl:text-[11px] flex items-center gap-1">
             <GraduationCap className="w-3.5 h-3.5 text-sky-500" />

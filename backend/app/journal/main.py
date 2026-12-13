@@ -23,7 +23,8 @@ from ..core.database import db_connection
 from ..services.admin_service import AdminService
 from ..services.ad_auth import authenticate_ad
 from ..services.live_access import watch
-from ..api.v1.live_access import stream_authorizer
+from ..api.v1.live_access import active_account, stream_authorizer
+from ..services.session_manager import client_platform, peer_ip
 from ..api.v1.admin import (
     get_user_permissions,
     is_superadmin,
@@ -230,7 +231,10 @@ async def login_post(request: Request, username: str = Form(...), password: str 
         token = secrets.token_hex(32)
         try:
             async with db_connection() as conn:
-                await AdminService(conn).remember_session(token, clean_user)
+                client_os, client_browser = client_platform(request.headers.get("user-agent", ""))
+                await AdminService(conn).remember_session(
+                    token, clean_user, ip=peer_ip(request), client_os=client_os, client_browser=client_browser,
+                )
         except PermissionError:
             return _render_forbidden(request, clean_user)
         response = _redirect(request, "/")
@@ -310,18 +314,19 @@ async def recognition_status(request: Request):
 
 @app.get("/video_feed")
 async def video_feed(request: Request):
-    user, forbidden = await _resolve_user(request)
-    if forbidden:
-        return JSONResponse({"error": "forbidden"}, status_code=403)
-    if not user:
+    token = request.cookies.get(ARGUS_SESSION_COOKIE)
+    account = await active_account(token)
+    if not account:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not account["permissions"].get("can_view_journal"):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
 
     cam.ensure_started()
     cam.touch_viewer()
 
     async def generate():
-        with watch(user) as signal:
-            authorize = stream_authorizer(request.cookies.get(ARGUS_SESSION_COOKIE), user, "can_view_journal", signal)
+        with watch(account["username"], account["session_id"]) as signal:
+            authorize = stream_authorizer(token, account["username"], "can_view_journal", signal)
             while not await request.is_disconnected() and await authorize():
                 frame_bytes = cam.get_jpeg_frame()
                 yield (
