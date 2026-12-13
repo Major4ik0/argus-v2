@@ -4,14 +4,14 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from ipaddress import ip_address
+from .game_restrictions import parse_address
 from uuid import UUID
 
 from ..core.database import db_connection
 
 MODULES = frozenset({
     "schedule", "admin", "admin/users", "admin/roles", "admin/access", "admin/sessions",
-    "admin/schedule", "admin/sync", "admin/screens", "admin/cameras", "admin/monitoring",
+    "admin/network", "admin/schedule", "admin/sync", "admin/screens", "admin/cameras", "admin/monitoring",
     "admin/database", "admin/audit", "admin/logs", "admin/settings", "journal", "kafedra", "games",
 })
 CONTACT_TIMEOUT = 90
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 def peer_ip(connection):
     try:
-        return str(ip_address(connection.client.host)) if connection.client else None
+        return str(parse_address(connection.client.host)) if connection.client else None
     except ValueError:
         return None
 

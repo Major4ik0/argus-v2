@@ -10,7 +10,7 @@ const sections = [
   { title: 'Административные разделы', keys: ['tab_screen', 'tab_camera', 'tab_schedule', 'tab_monitoring', 'tab_logs', 'tab_audit'] },
   { title: 'Операции с данными', keys: ['can_edit_schedule', 'tab_tables', 'tab_sync'] },
   { title: 'Настройки системы', keys: ['can_manage_kiosk', 'can_manage_theming'] },
-  { title: 'Критические операции', keys: ['tab_security', 'tab_sessions', 'can_manage_sessions'] },
+  { title: 'Критические операции', keys: ['tab_security', 'tab_sessions', 'can_manage_sessions', 'tab_network', 'can_manage_network'] },
 ] as const
 const critical = ['Изменение системных реквизитов и роли ROOT', 'Управление ролями и шаблонами']
 const descriptions: Record<PermissionKey, string> = {
@@ -28,6 +28,8 @@ const descriptions: Record<PermissionKey, string> = {
   tab_sync: 'Сравнение и импорт из настроенного источника',
   can_manage_kiosk: 'Действия с киоском и табло',
   can_manage_theming: 'Общие темы и цвета',
+  tab_network: 'Просмотр сетей и ограничений',
+  can_manage_network: 'Управление сетями и ограничениями',
   tab_sessions: 'Просмотр списка и истории сессий',
   can_manage_sessions: 'Принудительное завершение сессий',
   tab_security: 'Управление учётными записями в пределах делегирования',

@@ -5,7 +5,7 @@ let failures = 0
 let established = false
 
 const adminSections = new Set([
-  'users', 'roles', 'access', 'sessions', 'schedule', 'sync', 'screens', 'cameras',
+  'users', 'roles', 'access', 'sessions', 'network', 'schedule', 'sync', 'screens', 'cameras',
   'monitoring', 'database', 'audit', 'logs', 'settings',
 ])
 let heartbeat

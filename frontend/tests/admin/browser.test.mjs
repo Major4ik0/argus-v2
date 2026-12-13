@@ -344,10 +344,8 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       await waitForCameraClose()
       if (dark) await admin.getByRole('button', { name: 'Включить светлую тему' }).click()
     }
-    for (const path of ['network']) {
-      await admin.goto(origin + '/admin/' + path)
-      await admin.getByRole('alert').getByText('Этот раздел не подключён.').waitFor()
-    }
+    await admin.goto(origin + '/admin/network')
+    await admin.getByRole('heading', { name: 'Сеть', exact: true }).waitFor()
     assert.equal(await admin.getByRole('link', { name: 'Сессии', exact: true }).count(), 1)
     await admin.goto(origin + '/admin/logs')
     await admin.getByText('Fixture log').waitFor()

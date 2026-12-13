@@ -1,3 +1,4 @@
+if (location.pathname.startsWith('/tavern/')) void import('/tavern/access-ui/access-watch.js').catch(() => {});
 'use strict';
 let hiddenFeatureDecision=null;
 let combatStyle=loadCombatStyle();document.documentElement.dataset.combatStyle=combatStyle;

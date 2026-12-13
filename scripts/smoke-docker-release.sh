@@ -243,6 +243,31 @@ async def check_live():
 
 asyncio.run(check_live())
 asyncio.run(check_revocation())
+policy = {"target": "127.0.0.1", "scope": "journal", "reason": "Проверка изолированного образа"}
+status, preview = call("network/rules/preview", "smoke-root-token", policy, "POST")
+assert status == 200 and not preview["self_block"], preview
+status, applied = call("network/rules/apply", "smoke-root-token", {**policy, "revision": preview["revision"]}, "POST")
+assert status == 200 and applied["revoked"] == 0, applied
+assert call("/journal/login", "smoke-root-token")[0] == 403
+assert opener.open("http://127.0.0.1:8000/display", timeout=5).status == 200
+subprocess.run(
+    ["python", "-m", "app.cli", "unblock-network", "--rule", str(applied["id"]), "--reason", "Проверка CLI"],
+    check=True,
+)
+for _ in range(25):
+    try:
+        if opener.open("http://127.0.0.1:8000/journal/login", timeout=3).status == 200:
+            break
+    except HTTPError:
+        time.sleep(.25)
+else:
+    raise RuntimeError("Network recovery was not applied")
+
+policy["target"] = "192.0.2.90"
+status, preview = call("network/rules/preview", "smoke-root-token", policy, "POST")
+assert status == 200
+status, applied = call("network/rules/apply", "smoke-root-token", {**policy, "revision": preview["revision"]}, "POST")
+assert status == 200 and applied["revoked"] == 0
 Path("/app/backend/data/smoke-sentinel").write_text("persistent-data")
 Path("/app/backend/uploads/smoke-sentinel").write_text("persistent-uploads")
 PY
@@ -266,6 +291,8 @@ page = request("sessions?search=smoke-root")
 assert page["total"] == 1 and page["items"][0]["own"]
 assert page["totals"]["online_tabs"] == 0
 assert request("sessions?state=ended&search=smoke-live")["total"] == 2
+assert request("network/tables/rules?status=enabled&search=192.0.2.90")["total"] == 1
+assert request("network/tables/history")["total"] >= 3
 
 '
 test "$(sql -Atc "SELECT custom_permissions->>'tab_security' FROM public.argus_users WHERE username='smoke-admin'")" = false

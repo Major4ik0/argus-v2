@@ -69,3 +69,4 @@ jobs:
         run: |
           python -m backend.tests.run_live_access_browser
           ARGUS_TEST_MODULES=1 python -m backend.tests.run_live_access_browser
+          ARGUS_TEST_NETWORK=1 python -m backend.tests.run_live_access_browser

@@ -43,6 +43,7 @@ TAB_PERMISSION_KEYS = (
     "tab_audit",
     "tab_security",
     "tab_sessions",
+    "tab_network",
 )
 
 FUNCTIONAL_PERMISSION_KEYS = (
@@ -53,6 +54,7 @@ FUNCTIONAL_PERMISSION_KEYS = (
     "can_view_kafedra",
     "can_view_journal",
     "can_manage_sessions",
+    "can_manage_network",
 )
 
 PERMISSION_KEYS = FUNCTIONAL_PERMISSION_KEYS + TAB_PERMISSION_KEYS
@@ -61,7 +63,7 @@ ADMIN_ROLE_KEYS = ("can_view_admin",) + TAB_PERMISSION_KEYS
 
 ROLE_DEFAULT_PERMISSIONS: Dict[str, Dict[str, bool]] = {
     "root": {k: True for k in PERMISSION_KEYS},
-    "admin": {k: k not in {"tab_sessions", "can_manage_sessions"} for k in PERMISSION_KEYS},
+    "admin": {k: k not in {"tab_sessions", "can_manage_sessions", "tab_network", "can_manage_network"} for k in PERMISSION_KEYS},
     "laborant": {
         "can_view_admin": False,
         "can_edit_schedule": True,
@@ -133,7 +135,7 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-PROTECTED_PERMISSION_KEYS = frozenset({"tab_security", "tab_sessions", "can_manage_sessions"})
+PROTECTED_PERMISSION_KEYS = frozenset({"tab_security", "tab_sessions", "can_manage_sessions", "tab_network", "can_manage_network"})
 
 USER_SELECT = """
     SELECT u.*, r.permissions AS role_permissions, r.name AS custom_role_name
@@ -875,24 +877,42 @@ class AdminService:
             return
         expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
         digest = token_digest(token)
-        inserted = await self.conn.fetchval(
-            """
-            INSERT INTO public.argus_sessions
-                (token_hash, username, expires_at, login_ip, last_ip, last_activity_at, client_os, client_browser)
-            SELECT $1, lower(username), $3, $4, $4, now(), $5, $6 FROM public.argus_users
-            WHERE lower(username) = $2 AND is_active
-            FOR SHARE
-            ON CONFLICT (token_hash) DO UPDATE
-            SET username = EXCLUDED.username,
-                expires_at = EXCLUDED.expires_at
-            RETURNING token_hash;
-            """,
-            digest,
-            clean_user,
-            expires_at, ip, client_os, client_browser,
-        )
-        if not inserted:
-            raise PermissionError("Учётная запись отключена или удалена")
+        async with self.conn.transaction():
+            if ip is not None:
+                from .network_policy import LOCK
+
+                await self.conn.execute(LOCK)
+                # The ledger may not exist in narrow service fixtures. Production initializes it
+                # before accepting requests through the network middleware.
+                ready = await self.conn.fetchval("""
+                    SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                        WHERE table_schema='public' AND table_name='argus_game_restrictions'
+                          AND column_name='network_scope')
+                """)
+                if ready and await self.conn.fetchval("""
+                    SELECT EXISTS(SELECT 1 FROM public.argus_game_restrictions WHERE network_scope='all'
+                        AND enabled AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())
+                        AND family(ip_from)=family($1::inet) AND $1::inet BETWEEN ip_from AND ip_to)
+                """, ip):
+                    raise PermissionError("Доступ ограничен сетевым правилом")
+            inserted = await self.conn.fetchval(
+                """
+                INSERT INTO public.argus_sessions
+                    (token_hash, username, expires_at, login_ip, last_ip, last_activity_at, client_os, client_browser)
+                SELECT $1, lower(username), $3, $4, $4, now(), $5, $6 FROM public.argus_users
+                WHERE lower(username) = $2 AND is_active
+                FOR SHARE
+                ON CONFLICT (token_hash) DO UPDATE
+                SET username = EXCLUDED.username,
+                    expires_at = EXCLUDED.expires_at
+                RETURNING token_hash;
+                """,
+                digest,
+                clean_user,
+                expires_at, ip, client_os, client_browser,
+            )
+            if not inserted:
+                raise PermissionError("Учётная запись отключена или удалена")
         remember_session_cache(token, clean_user, expires_at)
 
     async def resolve_session(self, token: Optional[str]) -> Optional[str]:

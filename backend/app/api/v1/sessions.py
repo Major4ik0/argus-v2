@@ -11,6 +11,7 @@ from ...core.database import get_db_connection
 from ...core.security import ARGUS_SESSION_COOKIE, extract_argus_token, require_permission
 from ...services.admin_service import AdminService, ROOT_LOGINS, token_digest
 from ...services.secure_approval import consume
+from ...services.network_policy import network_of
 from ...services.session_manager import IDLE_SECONDS, MODULES, presence
 
 router = APIRouter()
@@ -52,6 +53,7 @@ WHERE ($5 = '' OR state = $5 OR ($5 = 'inactive' AND inactive))
   AND ($8::timestamptz IS NULL OR created_at >= $8)
   AND ($9::timestamptz IS NULL OR created_at < $9)
   AND ($10::text IS NULL OR $10 = login_ip OR $10 = last_ip)
+  AND ($12::text IS NULL OR coalesce(last_ip, login_ip)::inet <<= $12::text::cidr)
   AND ($11 = '' OR strpos(translate(lower(username), 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ', 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'), $11) > 0
        OR strpos(translate(lower(full_name), 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ', 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'), $11) > 0
        OR strpos(coalesce(last_ip, '') || ' ' || coalesce(login_ip, ''), $11) > 0)
@@ -67,6 +69,7 @@ async def list_sessions(
     since: datetime | None = None,
     until: datetime | None = None,
     ip: str = Query("", max_length=64),
+    cidr: str = Query("", max_length=100),
     search: str = Query("", max_length=100),
     sort: Literal["login", "activity"] = "login",
     direction: Literal["asc", "desc"] = "desc",
@@ -83,6 +86,7 @@ async def list_sessions(
         raise HTTPException(422, "Укажите часовой пояс")
     try:
         normalized_ip = str(ip_address(ip)) if ip else None
+        normalized_cidr = str(network_of(cidr)) if cidr else None
     except ValueError as exc:
         raise HTTPException(422, "Недопустимый IP-адрес") from exc
     connected = presence()
@@ -90,7 +94,7 @@ async def list_sessions(
     args = (
         list(connected), [count for count, _ in connected.values()], IDLE_SECONDS, token_digest(token),
         state, role, [key for key, (_, modules) in connected.items() if module in modules] if module else None,
-        since, until, normalized_ip, search.strip().lower(),
+        since, until, normalized_ip, search.strip().lower(), normalized_cidr,
     )
     order = "created_at" if sort == "login" else "last_activity_at"
     async with conn.transaction(isolation="repeatable_read", readonly=True):
@@ -105,7 +109,7 @@ async def list_sessions(
         total = await conn.fetchval(SESSION_ROWS + "SELECT count(*) FROM entries " + FILTERS, *args)
         rows = await conn.fetch(
             SESSION_ROWS + "SELECT * FROM entries " + FILTERS
-            + f" ORDER BY {order} {direction} NULLS LAST, public_id LIMIT $12 OFFSET $13",
+            + f" ORDER BY {order} {direction} NULLS LAST, public_id LIMIT $13 OFFSET $14",
             *args, size, (page - 1) * size,
         )
     return {"items": [

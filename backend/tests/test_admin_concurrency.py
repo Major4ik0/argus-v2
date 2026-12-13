@@ -571,6 +571,7 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         from backend.app.api.v1 import admin
         from backend.app.services import protected_config
+        from backend.app.services.game_restrictions import ensure_game_restrictions
         from backend.app.services.secure_approval import issue
 
         database_url = urlsplit(os.environ["ARGUS_TEST_DATABASE_URL"])
@@ -580,6 +581,7 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             CREATE TABLE public.kiosk_settings (key text);
             CREATE TABLE public.nnz_schedule (sheid integer);
         """)
+        await ensure_game_restrictions(self.first)
         await self.admin1.remember_session("switch-fixture-root", "root-a")
 
         @asynccontextmanager

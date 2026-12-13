@@ -8,6 +8,7 @@ from ...core.database import db_connection
 from ...core.security import ARGUS_SESSION_COOKIE
 from ...services.admin_service import AdminService, token_digest
 from ...services.live_access import watch
+from ...services.network_policy import address_of, policy
 from ...services.session_manager import CONTACT_TIMEOUT, Tab, peer_ip, record_contact, tabs
 
 router = APIRouter()
@@ -43,10 +44,12 @@ async def access_socket(websocket: WebSocket):
 
     loop = asyncio.get_running_loop()
     tab = Tab(account["session_id"], peer_ip(websocket), loop.time())
+    changed = None
     try:
         with watch(account["username"], tab.session_id) as changed:
             await websocket.accept()
             tabs.add(tab)
+            policy.listeners[changed] = address_of(websocket.scope.get("client"))
             changed.set()
             expires_at = account["session_expires_at"]
             while True:
@@ -99,6 +102,8 @@ async def access_socket(websocket: WebSocket):
     except Exception:
         await websocket.close(code=1013)
     finally:
+        if changed is not None:
+            policy.listeners.pop(changed, None)
         tabs.discard(tab)
 
 

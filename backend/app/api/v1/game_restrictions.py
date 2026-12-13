@@ -92,10 +92,10 @@ async def list_rules(
 ):
     rows = await conn.fetch("""
         SELECT * FROM public.argus_game_restrictions
-        WHERE $1::text IS NULL OR (
+        WHERE network_scope IS NULL AND ($1::text IS NULL OR (
             kind = 'user' AND target = $1 AND enabled AND starts_at <= NOW()
             AND (ends_at IS NULL OR ends_at > NOW())
-        )
+        ))
         ORDER BY enabled DESC, starts_at DESC, id DESC
         """, username.strip().lower() if username is not None else None)
     now = datetime.now(timezone.utc)
@@ -120,7 +120,7 @@ async def add_rule(body: RuleInput, conn: asyncpg.Connection = Depends(get_db_co
 async def edit_rule(rule_id: int, body: RuleInput, conn: asyncpg.Connection = Depends(get_db_connection)):
     row = await conn.fetchrow("""
         UPDATE public.argus_game_restrictions SET kind=$1, target=$2, ip_from=$3::text::inet,
-            ip_to=$4::text::inet, starts_at=$5, ends_at=$6 WHERE id=$7 RETURNING *;
+            ip_to=$4::text::inet, starts_at=$5, ends_at=$6 WHERE id=$7 AND network_scope IS NULL RETURNING *;
     """, *await rule_values(conn, body), rule_id)
     if row is None:
         raise HTTPException(404, "Запрет не найден")
@@ -130,7 +130,7 @@ async def edit_rule(rule_id: int, body: RuleInput, conn: asyncpg.Connection = De
 @router.patch("/{rule_id}", dependencies=[Depends(same_origin)])
 async def set_enabled(rule_id: int, body: RuleState, conn: asyncpg.Connection = Depends(get_db_connection)):
     row = await conn.fetchrow("""
-        UPDATE public.argus_game_restrictions SET enabled=$2 WHERE id=$1 RETURNING *;
+        UPDATE public.argus_game_restrictions SET enabled=$2 WHERE id=$1 AND network_scope IS NULL RETURNING *;
     """, rule_id, body.enabled)
     if row is None:
         raise HTTPException(404, "Запрет не найден")
@@ -139,5 +139,5 @@ async def set_enabled(rule_id: int, body: RuleState, conn: asyncpg.Connection = 
 
 @router.delete("/{rule_id}", dependencies=[Depends(same_origin)], status_code=204)
 async def delete_rule(rule_id: int, conn: asyncpg.Connection = Depends(get_db_connection)):
-    if await conn.execute("DELETE FROM public.argus_game_restrictions WHERE id=$1", rule_id) == "DELETE 0":
+    if await conn.execute("DELETE FROM public.argus_game_restrictions WHERE id=$1 AND network_scope IS NULL", rule_id) == "DELETE 0":
         raise HTTPException(404, "Запрет не найден")
