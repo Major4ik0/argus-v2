@@ -325,7 +325,8 @@ function AdminWorkspace({ identity, siteTheme }: {
             {tab === 'security' && <AdminUserManager isRoot={identity.role === 'root'} canAudit={allows('tab_audit')} />}
             {tab === 'roles' && <AccessRoles isRoot={root} />}
             {tab && tab !== 'security' && tab !== 'roles' && <AdminPanel selectedTab={tab} effectiveRole={identity.role}
-              canEditSchedule={allows('can_edit_schedule')} canManageKiosk={allows('can_manage_kiosk')} />}
+              canEditSchedule={allows('can_edit_schedule')} canManageKiosk={allows('can_manage_kiosk')}
+              canManageTheming={allows('can_manage_theming')} />}
             {path === '/admin' && <AdminOverview version={version}
               canSeeUserCount={allows('tab_security')} canMonitor={allows('tab_monitoring')} />}
             {!item && <p role="alert" className="admin-card">

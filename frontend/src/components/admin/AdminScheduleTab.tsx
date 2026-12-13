@@ -4,6 +4,8 @@ import { AlertTriangle, FileSpreadsheet, Loader2, RotateCcw, Upload } from 'luci
 import type { ExcelImportBatch, ScheduleVariantCalendar } from '../../types/schedule'
 
 interface AdminScheduleTabProps {
+  canEditSchedule: boolean
+  canManageTheming: boolean
   selectedImportVariantId: number | ''
   setSelectedImportVariantId: React.Dispatch<React.SetStateAction<number | ''>>
   scheduleVariants: Array<{ sh_var_id: number; sh_var_name: string }>
@@ -32,6 +34,8 @@ interface AdminScheduleTabProps {
 }
 
 export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
+  canEditSchedule,
+  canManageTheming,
   selectedImportVariantId,
   setSelectedImportVariantId,
   scheduleVariants,
@@ -60,6 +64,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
+      {canEditSchedule && <>
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div>
           <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Импорт расписания из Excel (.xlsx / .xls)</h3>
@@ -313,6 +318,8 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
         </div>
       </div>
 
+      </>}
+
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div>
           <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Календарь вариантов расписания (недели)</h3>
@@ -348,6 +355,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                     <td data-label="Начало недели" className="py-2 px-3">
                       <input
                         type="date"
+                        disabled={!canEditSchedule}
                         value={draft.week_start}
                         onChange={(e) =>
                           setVariantDrafts((prev) => ({
@@ -361,6 +369,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                     <td data-label="Конец недели" className="py-2 px-3">
                       <input
                         type="date"
+                        disabled={!canEditSchedule}
                         value={draft.week_end}
                         onChange={(e) =>
                           setVariantDrafts((prev) => ({
@@ -374,7 +383,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                     <td data-label="Действие" className="py-2 px-3 text-right">
                       <button
                         type="button"
-                        disabled={savingVariantId === v.sh_var_id}
+                        disabled={!canEditSchedule || savingVariantId === v.sh_var_id}
                         onClick={() => handleSaveVariantDates(v.sh_var_id)}
                         className="px-2.5 py-1 bg-sky-700 hover:bg-sky-700 text-white rounded text-[11px] font-bold transition disabled:opacity-50"
                       >
@@ -413,6 +422,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                   <td data-label="Цвет" className="py-2 px-4">
                     <input
                       type="color"
+                      disabled={!canManageTheming}
                       value={f.color_hex || '#94a3b8'}
                       onChange={(e) => {
                         const val = e.target.value
@@ -430,6 +440,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                   <td data-label="Код HEX" className="py-2 px-4">
                     <input
                       type="text"
+                      disabled={!canManageTheming}
                       value={f.color_hex || ''}
                       onChange={(e) => {
                         const val = e.target.value
@@ -444,7 +455,7 @@ export const AdminScheduleTab: React.FC<AdminScheduleTabProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSaveFacultyColor(f.idfaculty, f.color_hex || '#94a3b8')}
-                      disabled={savingFacultyId === f.idfaculty}
+                      disabled={!canManageTheming || savingFacultyId === f.idfaculty}
                       className="px-3 py-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg font-semibold text-xs transition shadow-sm active:scale-95"
                     >
                       {savingFacultyId === f.idfaculty ? 'Сохранение...' : 'Сохранить'}

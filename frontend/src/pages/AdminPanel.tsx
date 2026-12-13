@@ -73,13 +73,14 @@ interface AdminPanelProps {
   effectiveRole: string
   canEditSchedule: boolean
   canManageKiosk: boolean
+  canManageTheming: boolean
 }
 
 function notifyScheduleUpdated() {
   localStorage.setItem('argus_schedule_updated', String(Date.now()))
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole, canEditSchedule, canManageKiosk }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole, canEditSchedule, canManageKiosk, canManageTheming }) => {
   // Глобальная унифицированная конфигурация
   const [config, setConfig] = useState<UnifiedKioskConfig>({
     carousel_interval: 6,
@@ -470,7 +471,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const [refRes, calRes, batchRes] = await Promise.allSettled([
         axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants', { signal: readSignal() }),
         fetchScheduleVariantsCalendar(readSignal()),
-        fetchExcelBatches(20, readSignal()),
+        canEditSchedule ? fetchExcelBatches(20, readSignal()) : Promise.resolve([]),
       ])
       if (refRes.status === 'fulfilled' && Array.isArray(refRes.value.data)) {
         setScheduleVariants(refRes.value.data || [])
@@ -1279,6 +1280,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
 
         {selectedTab === 'schedule' && (
           <AdminScheduleTab
+            canEditSchedule={canEditSchedule}
+            canManageTheming={canManageTheming}
             selectedImportVariantId={selectedImportVariantId}
             setSelectedImportVariantId={setSelectedImportVariantId}
             scheduleVariants={scheduleVariants}

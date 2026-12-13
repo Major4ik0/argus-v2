@@ -31,10 +31,11 @@ async def main():
             await conn.execute("""
                 INSERT INTO public.argus_roles (id, name, permissions)
                     VALUES ('role_000000000000000000000004', 'Live fixture',
-                            '{"can_view_admin":true,"tab_monitoring":true,"tab_logs":true,"tab_camera":true}');
+                            '{"can_view_admin":true,"tab_monitoring":true,"tab_logs":true,"tab_camera":true,"tab_schedule":true,"can_edit_schedule":true}');
                 INSERT INTO public.argus_users (username, role, permission_overrides)
                     VALUES ('live-owner','root','{}'),
-                           ('live-target','role_000000000000000000000004','{}');
+                           ('live-target','role_000000000000000000000004','{}'),
+                           ('live-other','role_000000000000000000000004','{}');
             """)
             for token, username in (("live-owner-fixture", "live-owner"),
                                     ("live-target-a-fixture", "live-target"),
@@ -54,7 +55,7 @@ async def main():
         app = FastAPI(version="2.2.6.7")
         app.include_router(router, prefix="/api/v1/admin")
         app.include_router(kiosk_router, prefix="/api/v1/kiosk")
-        port = 18769
+        port = int(os.environ.get("ARGUS_LIVE_API_PORT", 18769))
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
         serving = asyncio.create_task(server.serve())
         while not server.started:
