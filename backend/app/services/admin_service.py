@@ -42,6 +42,7 @@ TAB_PERMISSION_KEYS = (
     "tab_logs",
     "tab_audit",
     "tab_security",
+    "tab_sessions",
 )
 
 FUNCTIONAL_PERMISSION_KEYS = (
@@ -51,6 +52,7 @@ FUNCTIONAL_PERMISSION_KEYS = (
     "can_manage_theming",
     "can_view_kafedra",
     "can_view_journal",
+    "can_manage_sessions",
 )
 
 PERMISSION_KEYS = FUNCTIONAL_PERMISSION_KEYS + TAB_PERMISSION_KEYS
@@ -59,7 +61,7 @@ ADMIN_ROLE_KEYS = ("can_view_admin",) + TAB_PERMISSION_KEYS
 
 ROLE_DEFAULT_PERMISSIONS: Dict[str, Dict[str, bool]] = {
     "root": {k: True for k in PERMISSION_KEYS},
-    "admin": {k: True for k in PERMISSION_KEYS},
+    "admin": {k: k not in {"tab_sessions", "can_manage_sessions"} for k in PERMISSION_KEYS},
     "laborant": {
         "can_view_admin": False,
         "can_edit_schedule": True,
@@ -131,7 +133,7 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-PROTECTED_PERMISSION_KEYS = frozenset({"tab_security"})
+PROTECTED_PERMISSION_KEYS = frozenset({"tab_security", "tab_sessions", "can_manage_sessions"})
 
 USER_SELECT = """
     SELECT u.*, r.permissions AS role_permissions, r.name AS custom_role_name
@@ -323,6 +325,7 @@ def serialize_user_mutation(method):
                     actor["role"] != "root" and not actor["permissions"].get("tab_security")
                 ):
                     raise PermissionError("Недостаточно прав для управления пользователями")
+                await self.conn.execute("SELECT set_config('argus.session_actor', $1, true)", actor["username"])
                 kwargs["actor_role"] = actor["role"]
                 kwargs["actor"] = actor
             try:
@@ -863,21 +866,20 @@ class AdminService:
             raise UserConflictError("Учётная запись изменилась. Обновите карточку и повторите действие.")
         proposed = await self.prepare_user_change(existing, username=target, actor=actor, is_active=False)
         await self.require_root_change(existing, {**proposed, "delete": True}, actor, root_code)
-        await self.conn.execute("DELETE FROM public.argus_sessions WHERE LOWER(username) = $1", target)
         await self.conn.execute("DELETE FROM public.argus_users WHERE LOWER(username) = $1", target)
         return True
 
-    async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7) -> None:
+    async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7, *, ip=None, client_os=None, client_browser=None) -> None:
         clean_user = username.strip().lower()
         if not token or not clean_user:
             return
         expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
         digest = token_digest(token)
-        await self.conn.execute("DELETE FROM public.argus_sessions WHERE expires_at <= NOW();")
         inserted = await self.conn.fetchval(
             """
-            INSERT INTO public.argus_sessions (token_hash, username, expires_at)
-            SELECT $1, lower(username), $3 FROM public.argus_users
+            INSERT INTO public.argus_sessions
+                (token_hash, username, expires_at, login_ip, last_ip, last_activity_at, client_os, client_browser)
+            SELECT $1, lower(username), $3, $4, $4, now(), $5, $6 FROM public.argus_users
             WHERE lower(username) = $2 AND is_active
             FOR SHARE
             ON CONFLICT (token_hash) DO UPDATE
@@ -887,7 +889,7 @@ class AdminService:
             """,
             digest,
             clean_user,
-            expires_at,
+            expires_at, ip, client_os, client_browser,
         )
         if not inserted:
             raise PermissionError("Учётная запись отключена или удалена")
@@ -916,7 +918,8 @@ class AdminService:
         if not token:
             return
         revoke_session_cache(token)
-        await self.conn.execute(
-            "DELETE FROM public.argus_sessions WHERE token_hash = $1;",
-            token_digest(token),
-        )
+        async with self.conn.transaction():
+            await self.conn.execute("SELECT set_config('argus.session_end', 'logout', true)")
+            await self.conn.execute(
+                "DELETE FROM public.argus_sessions WHERE token_hash = $1;", token_digest(token),
+            )

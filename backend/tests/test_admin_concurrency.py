@@ -675,3 +675,120 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
         events = [await asyncio.wait_for(notices.get(), 2) for _ in range(2)]
         self.assertCountEqual(events, [{"user": "subject"}, {"role": "role_fixture"}])
+
+    async def test_stage005_list_and_scoped_revocation(self):
+        import json
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from backend.app.api.v1.sessions import router
+        from backend.app.core.database import get_db_connection
+        from backend.app.services.secure_approval import issue
+
+        app = FastAPI()
+        app.include_router(router, prefix="/sessions")
+        app.dependency_overrides[get_db_connection] = lambda: self.first
+        notices = asyncio.Queue()
+
+        def notified(_conn, _pid, _channel, payload):
+            notices.put_nowait(json.loads(payload))
+
+        await self.second.add_listener("argus_access_changed", notified)
+        self.addAsyncCleanup(self.second.remove_listener, "argus_access_changed", notified)
+        for token, name in [
+            ("owner", "root-a"), ("another-root", "root-b"), ("admin", "admin-a"),
+            ("device-a", "subject"), ("device-b", "subject"),
+        ]:
+            await self.admin1.remember_session(token, name, ip="192.0.2.14", client_os="Windows 7")
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+            owner = {"Authorization": "Bearer owner"}
+            admin = {"Authorization": "Bearer admin"}
+            self.assertEqual((await client.get("/sessions", headers=admin)).status_code, 403)
+            listed = await client.get("/sessions?size=10&ip=192.0.2.14", headers=owner)
+            self.assertEqual(listed.status_code, 200, listed.text)
+            rows = listed.json()["items"]
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(sum(row["own"] for row in rows), 1)
+            self.assertNotIn("token_hash", listed.text)
+            subject = next(row["public_id"] for row in rows if row["username"] == "subject")
+            root = next(row["public_id"] for row in rows if row["username"] == "root-b")
+            await self.first.execute("""
+                UPDATE public.argus_users
+                SET permission_overrides = '{"tab_sessions":true,"can_manage_sessions":true}'
+                WHERE username = 'admin-a'
+            """)
+            self.assertEqual(await asyncio.wait_for(notices.get(), 2), {"user": "admin-a"})
+            self.assertEqual((await client.post(f"/sessions/{root}/end", headers=admin, json={})).status_code, 403)
+            self.assertEqual((await client.post(f"/sessions/{root}/end", headers=owner, json={})).status_code, 403)
+
+            ended = await client.post(f"/sessions/{subject}/end", headers=owner, json={})
+            self.assertEqual(ended.json(), {"ended": 1, "own": False})
+            self.assertEqual(await asyncio.wait_for(notices.get(), 2), {"user": "subject", "session": subject})
+            valid = [await self.admin2.resolve_session(token) for token in ("device-a", "device-b")]
+            self.assertCountEqual(valid, [None, "subject"])
+            remaining = (await client.get("/sessions?search=subject", headers=owner)).json()["items"][0]
+            self.assertEqual((await client.post(
+                f"/sessions/{remaining['public_id']}/end", headers=owner, json={"all_sessions": True},
+            )).json()["ended"], 1)
+            self.assertIsNone(await self.admin2.resolve_session("device-a"))
+            self.assertIsNone(await self.admin2.resolve_session("device-b"))
+            self.assertTrue((await self.admin1.get_user_by_username("subject"))["is_active"])
+            history = (await client.get(f"/sessions/{subject}/history", headers=owner)).json()
+            self.assertEqual([entry["event"] for entry in history], ["login", "terminated"])
+            self.assertEqual(history[-1]["actor"], "root-a")
+            code, _ = await issue(self.first, "root-a", "end_root_session", "root-b", {"session": root})
+            denied = await client.post(f"/sessions/{root}/end", headers=owner,
+                                      json={"approval_code": code, "all_sessions": True})
+            self.assertEqual(denied.status_code, 403)
+            allowed = await client.post(f"/sessions/{root}/end", headers=owner, json={"approval_code": code})
+            self.assertEqual(allowed.json()["ended"], 1)
+            self.assertIsNone(await self.admin2.resolve_session("another-root"))
+
+    async def test_stage005_history_reasons_and_peer_ip(self):
+        from fastapi import Request
+        from backend.app.services.session_manager import peer_ip
+
+        request = Request({
+            "type": "http", "client": ("192.0.2.20", 50000),
+            "headers": [(b"x-forwarded-for", b"203.0.113.8")],
+        })
+        self.assertEqual(peer_ip(request), "192.0.2.20")
+        await self.admin1.remember_session("logged-out", "subject")
+        await self.admin1.revoke_session("logged-out")
+        await self.admin1.remember_session("expired", "subject", ttl_hours=-1)
+        self.assertIsNone(await self.admin1.resolve_session("expired"))
+        await self.admin1.remember_session("disabled", "subject")
+        await self.admin1.update_user_permissions(
+            "subject", None, is_active=False, actor_username="root-a",
+        )
+        self.assertIsNone(await self.admin2.resolve_session("disabled"))
+        rows = await self.first.fetch("""
+            SELECT event, actor FROM public.argus_session_history WHERE username='subject' AND event <> 'login'
+        """)
+        self.assertCountEqual([tuple(row) for row in rows], [
+            ("logout", None), ("expired", None), ("account_disabled", "root-a"),
+        ])
+
+    async def test_stage005_migration_preserves_preexisting_session(self):
+        from backend.app.services.admin_service import token_digest
+
+        await self.first.execute("""
+            DROP TRIGGER argus_session_end ON public.argus_sessions;
+            ALTER TABLE public.argus_sessions DROP COLUMN public_id, DROP COLUMN login_ip,
+                DROP COLUMN last_ip, DROP COLUMN last_contact_at, DROP COLUMN last_activity_at,
+                DROP COLUMN client_os, DROP COLUMN client_browser;
+        """)
+        token = "stage004-existing-fixture"
+        await self.first.execute("""
+            INSERT INTO public.argus_sessions (token_hash, username, expires_at)
+            VALUES ($1, 'subject', now() + interval '1 day')
+        """, token_digest(token))
+        with patch("backend.app.services.admin_service.os.path.exists", return_value=False):
+            await self.admin1.init_tables_and_seed()
+        migrated = await self.first.fetchrow("""
+            SELECT public_id, login_ip, last_activity_at FROM public.argus_sessions WHERE token_hash = $1
+        """, token_digest(token))
+        self.assertIsNotNone(migrated["public_id"])
+        self.assertIsNone(migrated["login_ip"])
+        self.assertIsNone(migrated["last_activity_at"])
+        self.assertEqual(await self.admin2.resolve_session(token), "subject")

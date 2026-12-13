@@ -1,11 +1,14 @@
 import asyncio
+import json
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ...core.database import db_connection
 from ...core.security import ARGUS_SESSION_COOKIE
-from ...services.admin_service import AdminService
+from ...services.admin_service import AdminService, token_digest
 from ...services.live_access import watch
+from ...services.session_manager import CONTACT_TIMEOUT, Tab, peer_ip, record_contact, tabs
 
 router = APIRouter()
 
@@ -13,9 +16,14 @@ router = APIRouter()
 async def active_account(token):
     async with db_connection() as conn:
         service = AdminService(conn)
-        username = await service.resolve_session(token)
-        account = await service.get_user_by_username(username) if username else None
-        return account if account and account["is_active"] else None
+        row = await conn.fetchrow("""
+            SELECT username, public_id, expires_at FROM public.argus_sessions
+            WHERE token_hash = $1 AND expires_at > now()
+        """, token_digest(token)) if token else None
+        account = await service.get_user_by_username(row["username"]) if row else None
+        if not account or not account["is_active"]:
+            return None
+        return {**account, "session_id": row["public_id"], "session_expires_at": row["expires_at"]}
 
 
 @router.websocket("/ws/access")
@@ -25,45 +33,73 @@ async def access_socket(websocket: WebSocket):
         return
     token = websocket.cookies.get(ARGUS_SESSION_COOKIE)
     try:
-        account = await active_account(token) if token else None
+        account = await active_account(token)
     except Exception:
         await websocket.close(code=1013)
         return
     if not account:
         await websocket.close(code=1008)
         return
+
+    loop = asyncio.get_running_loop()
+    tab = Tab(account["session_id"], peer_ip(websocket), loop.time())
     try:
-        with watch(account["username"]) as changed:
+        with watch(account["username"], tab.session_id) as changed:
             await websocket.accept()
-            received = asyncio.create_task(websocket.receive())
-            try:
-                while True:
+            tabs.add(tab)
+            changed.set()
+            expires_at = account["session_expires_at"]
+            while True:
+                if changed.is_set():
                     changed.clear()
                     current = await active_account(token)
-                    if not current or current["username"] != account["username"]:
+                    if not current or current["session_id"] != tab.session_id:
                         await websocket.send_json({"type": "access"})
                         await websocket.close(code=1008)
                         return
+                    expires_at = current["session_expires_at"]
                     await websocket.send_json({"type": "access"})
-                    update = asyncio.create_task(changed.wait())
-                    try:
-                        done, _ = await asyncio.wait(
-                            (received, update), timeout=30, return_when=asyncio.FIRST_COMPLETED,
-                        )
-                    finally:
-                        update.cancel()
-                        await asyncio.gather(update, return_exceptions=True)
-                    if received in done:
-                        if received.result()["type"] != "websocket.disconnect":
-                            await websocket.close(code=1008)
+                until_expiry = (expires_at - datetime.now(timezone.utc)).total_seconds()
+                if until_expiry <= 0:
+                    await websocket.send_json({"type": "access"})
+                    await websocket.close(code=1008)
+                    return
+                received = asyncio.create_task(websocket.receive())
+                update = asyncio.create_task(changed.wait())
+                remaining = max(0, tab.contact + CONTACT_TIMEOUT - loop.time())
+                try:
+                    done, _ = await asyncio.wait(
+                        (received, update), timeout=min(remaining, until_expiry), return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    for task in (received, update):
+                        task.cancel()
+                    await asyncio.gather(received, update, return_exceptions=True)
+                if not done:
+                    if until_expiry <= remaining:
+                        await websocket.send_json({"type": "access"})
+                        await websocket.close(code=1008)
+                    else:
+                        await websocket.close(code=1001)
+                    return
+                if received in done:
+                    message = received.result()
+                    if message["type"] == "websocket.disconnect":
                         return
-            finally:
-                received.cancel()
-                await asyncio.gather(received, return_exceptions=True)
+                    raw = message.get("text") or ""
+                    try:
+                        payload = json.loads(raw) if len(raw) <= 256 else None
+                    except ValueError:
+                        payload = None
+                    if not record_contact(tab, payload):
+                        await websocket.close(code=1008)
+                        return
     except (WebSocketDisconnect, RuntimeError):
         return
     except Exception:
         await websocket.close(code=1013)
+    finally:
+        tabs.discard(tab)
 
 
 def same_origin(websocket):
@@ -92,7 +128,7 @@ async def run_protected_socket(websocket, token, permission, handle):
             except TimeoutError:
                 pass
 
-    with watch(account["username"]) as signal:
+    with watch(account["username"], account["session_id"]) as signal:
         channel = asyncio.create_task(handle(websocket))
         authorizer = asyncio.create_task(verify(signal))
         try:

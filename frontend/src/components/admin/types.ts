@@ -30,6 +30,8 @@ export interface AdminPermissions {
   tab_logs: boolean
   tab_audit: boolean
   tab_security: boolean
+  tab_sessions?: boolean
+  can_manage_sessions?: boolean
 }
 
 export interface AdminUserItem {

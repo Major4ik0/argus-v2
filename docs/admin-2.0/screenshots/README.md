@@ -202,3 +202,14 @@ Playwright/Chromium, production-сборка. Показатели ресурс�
 | Светлая тема | Тёмная тема |
 | --- | --- |
 | [PNG](stage-004-live-light-revoked.png) | [PNG](stage-004-live-dark-revoked.png) |
+
+### Session Manager · v2.2.6.8
+
+Снимки Playwright с синтетическими учётными записями и адресами из диапазона документации.
+
+| Экран | Светлая тема | Тёмная тема |
+| --- | --- | --- |
+| 1024×768 | [PNG](stage-005-light-1024.png) | [PNG](stage-005-dark-1024.png) |
+| 1366×768 | [PNG](stage-005-light-1366.png) | [PNG](stage-005-dark-1366.png) |
+| 1920×1080 | [PNG](stage-005-light-1920.png) | [PNG](stage-005-dark-1920.png) |
+| Карточка сессии | [PNG](stage-005-light-drawer.png) | [PNG](stage-005-dark-drawer.png) |

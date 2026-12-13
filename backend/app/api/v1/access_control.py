@@ -271,6 +271,7 @@ async def apply_selection(
             if preview["revision"] != body.revision:
                 raise HTTPException(409, "Права или записи изменились. Повторите предварительный просмотр")
             if writes:
+                await conn.execute("SELECT set_config('argus.session_actor', $1, true)", actor.username)
                 await conn.execute("""
                     UPDATE public.argus_users AS u
                     SET role = x.role, is_active = x.is_active, permissions = x.permissions,

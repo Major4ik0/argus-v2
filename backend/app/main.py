@@ -29,6 +29,7 @@ from .services.admin_service import AdminService
 from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
 from .game_hub import router as game_hub_router
+from .services.session_manager import session_maintenance
 from .tavern import router as tavern_router, tavern_lifespan
 
 logger = logging.getLogger("argus.main")
@@ -150,7 +151,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Ошибка инициализации видеоаналитики киоска: {e}")
 
-    async with tavern_lifespan(app):
+    async with tavern_lifespan(app), session_maintenance():
         yield
 
     # Действия при остановке

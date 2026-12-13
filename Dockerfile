@@ -64,4 +64,5 @@ ENV ARGUS_TIMEZONE=Europe/Moscow TZ=Europe/Moscow
 ENV PYTHONPATH=/app/backend:/app:/app/kafedra_backend
 EXPOSE 8000
 
+ENV FORWARDED_ALLOW_IPS=""
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

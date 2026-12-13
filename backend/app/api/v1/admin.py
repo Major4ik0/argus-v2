@@ -56,14 +56,17 @@ from ...core.security import (
 from ...services.audit_service import AuditService, log_audit_event
 from ...services.camera import camera_service as face_recognition_service
 from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
+from ...services.session_manager import client_platform, peer_ip
 from ...services.settings_service import settings_service, UnifiedConfigSchema
 from ...repositories.kiosk import KioskRepository
 from .logs import router as logs_router
 from .live_access import router as live_access_router
 from .access_control import router as access_control_router
+from .sessions import router as sessions_router
 
 router = APIRouter()
 router.include_router(logs_router)
+router.include_router(sessions_router, prefix="/sessions")
 router.include_router(live_access_router)
 router.include_router(access_control_router, prefix="/access-control")
 
@@ -88,6 +91,8 @@ class AdminPermissions(BaseModel):
     tab_logs: bool = False
     tab_audit: bool = False
     tab_security: bool = False
+    tab_sessions: bool = False
+    can_manage_sessions: bool = False
 
 
 def resolve_argus_token(token: Optional[str]) -> Optional[str]:
@@ -293,7 +298,10 @@ async def login(
 
         token = secrets.token_hex(32)
         try:
-            await service.remember_session(token, username)
+            client_os, client_browser = client_platform(request.headers.get("user-agent", ""))
+            await service.remember_session(
+                token, username, ip=peer_ip(request), client_os=client_os, client_browser=client_browser,
+            )
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         response.set_cookie(
@@ -357,6 +365,7 @@ async def logout(
     response.delete_cookie(ARGUS_SESSION_COOKIE, path="/")
     response.delete_cookie("journal_session", path="/journal")
     response.delete_cookie("kafedra_session", path="/kafedra/")
+    response.delete_cookie("argus_tavern", path="/tavern")
     return {"success": True}
 
 
@@ -376,6 +385,9 @@ async def get_my_permissions(
     if not db_user or not db_user["is_active"]:
         if tok and tok == request.cookies.get(ARGUS_SESSION_COOKIE):
             response.delete_cookie(ARGUS_SESSION_COOKIE, path="/")
+            response.delete_cookie("journal_session", path="/journal")
+            response.delete_cookie("kafedra_session", path="/kafedra/")
+            response.delete_cookie("argus_tavern", path="/tavern")
         return {
             "authenticated": False,
             "username": "",
@@ -1221,7 +1233,9 @@ async def save_database_config(
                         ('public.argus_users','SELECT'), ('public.argus_users','INSERT'),
                         ('public.argus_users','UPDATE'), ('public.argus_users','DELETE'),
                         ('public.argus_sessions','SELECT'), ('public.argus_sessions','INSERT'),
-                        ('public.argus_sessions','DELETE'),
+                        ('public.argus_sessions','UPDATE'), ('public.argus_sessions','DELETE'),
+                        ('public.argus_session_history','SELECT'), ('public.argus_session_history','INSERT'),
+                        ('public.argus_session_history','DELETE'),
                         ('public.argus_audit_log','INSERT'), ('public.argus_roles','SELECT'),
                         ('public.argus_permission_templates','SELECT'), ('public.argus_system_codes','UPDATE'),
                         ('public.argus_approval_attempts','INSERT'), ('public.kiosk_settings','SELECT'),

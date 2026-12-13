@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import axios from 'axios'
 import { usersApi } from '../../api'
-import { X } from 'lucide-react'
+import AdminDrawer from './AdminDrawer'
 import { AdminUserForm, type AddAdminUser } from './AdminUserForm'
 import { UserDirectory } from './UserDirectory'
 import { emptyCatalogue, fetchCatalogue } from './accessControl'
@@ -9,31 +9,11 @@ import { BulkAccess } from './BulkAccess'
 import { UserDetails } from './UserDetails'
 import type { AdminUserItem } from './types'
 
-function UserDrawer({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const element = dialog.current
-    element?.showModal()
-    return () => element?.close()
-  }, [])
-  return (
-    <dialog ref={dialog} aria-labelledby="admin-user-drawer-title" onCancel={event => {
-      event.preventDefault()
-      close()
-    }} className="admin-user-drawer">
-      <div className="h-full overflow-y-auto">
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
-          <h2 className="text-base font-semibold" id="admin-user-drawer-title">{title}</h2>
-          <button type="button" className="admin-button" aria-label="Закрыть карточку" onClick={close}><X size={17} /></button>
-        </header>
-        <div className="p-4">{children}</div>
-      </div>
-    </dialog>
-  )
-}
-
 export default function AdminUserManager({ isRoot, canAudit }: { isRoot: boolean; canAudit: boolean }) {
-  const [selection, setSelection] = useState<{ username: string } | 'add' | null>(null)
+  const [selection, setSelection] = useState<{ username: string } | 'add' | null>(() => {
+    const username = new URLSearchParams(location.search).get('user')
+    return username ? { username } : null
+  })
   const [revision, setRevision] = useState(0)
   const [catalogue, setCatalogue] = useState(emptyCatalogue)
   const [selected, setSelected] = useState<string[]>([])
@@ -72,12 +52,12 @@ export default function AdminUserManager({ isRoot, canAudit }: { isRoot: boolean
       <UserDirectory revision={revision} onOpen={open} onCreate={openCreate}
         selected={selected} onToggle={toggle} roles={catalogue.roles} />
     </div>
-    {selection === 'add' && <UserDrawer title="Добавление пользователя" close={close}>
+    {selection === 'add' && <AdminDrawer title="Добавление пользователя" close={close}>
       <AdminUserForm isActorRoot={isRoot} handleAddAdmin={addUser} roles={catalogue.roles} />
-    </UserDrawer>}
-    {selection && selection !== 'add' && <UserDrawer key={selection.username} title="Карточка пользователя" close={close}>
+    </AdminDrawer>}
+    {selection && selection !== 'add' && <AdminDrawer key={selection.username} title="Карточка пользователя" close={close}>
       <UserDetails username={selection.username} isRoot={isRoot} canAudit={canAudit} roles={catalogue.roles}
         onProfileSaved={refresh} onDeleted={() => onDelete(selection.username)} />
-    </UserDrawer>}
+    </AdminDrawer>}
   </>
 }
