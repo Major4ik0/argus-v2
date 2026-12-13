@@ -3,6 +3,7 @@ import { AlertCircle, Check, CheckCircle2, GitPullRequest, Loader2, Save } from 
 import type { SourceDbConfig, SyncPreviewResponse } from '../../api'
 
 interface AdminSyncTabProps {
+  canConfigure: boolean
   sourceConfig: SourceDbConfig
   setSourceConfig: React.Dispatch<React.SetStateAction<SourceDbConfig>>
   sourceTestStatus: { status: 'idle' | 'testing' | 'success' | 'error'; message?: string }
@@ -34,6 +35,7 @@ interface AdminSyncTabProps {
 }
 
 export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
+  canConfigure,
   sourceConfig,
   setSourceConfig,
   sourceTestStatus,
@@ -58,7 +60,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
 }) => {
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
+      {canConfigure && <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Подключение к внешней (источниковой) базе данных</h3>
@@ -173,7 +175,7 @@ export const AdminSyncTab: React.FC<AdminSyncTabProps> = ({
             <span>Сохранить настройки источника</span>
           </button>
         </div>
-      </div>
+      </div>}
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 shadow-sm space-y-4">
         <div>

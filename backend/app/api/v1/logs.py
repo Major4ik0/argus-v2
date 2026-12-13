@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
+import re
 import asyncio
 import threading
 from datetime import datetime, timezone
@@ -11,7 +12,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query
 from ...core.time_format import iso_timestamp
 from ...core.database import db_connection
 from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, require_admin_tab
-from ...services.admin_service import AdminService
+from .live_access import run_protected_socket, same_origin
 
 router = APIRouter()
 
@@ -118,6 +119,27 @@ broadcast_log_handler = BroadcastLogHandler(log_buffer, log_ws_manager)
 broadcast_log_handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
 
 
+class RedactQueryCredentials(logging.Filter):
+    # Credentials still accepted in legacy URL parameters must stay out of both
+    # access logging and the administrative WebSocket stream.
+    secret_query = re.compile(r"""([?&](?:token|auth_token|session_token|password|root_code|approval_code)=)[^&\s"']+""", re.I)
+
+    @classmethod
+    def redact(cls, value):
+        return cls.secret_query.sub(lambda match: match[1] + "[redacted]", value)
+
+    def filter(self, record):
+        if isinstance(record.msg, str):
+            record.msg = self.redact(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self.redact(argument) if isinstance(argument, str) else argument
+                                for argument in record.args)
+        return True
+
+
+redact_query_credentials = RedactQueryCredentials()
+
+
 def setup_log_broadcaster(loop: asyncio.AbstractEventLoop):
     """Регистрация обработчика логов в корневом логгере и настройка цикла событий."""
     log_ws_manager.set_loop(loop)
@@ -127,6 +149,7 @@ def setup_log_broadcaster(loop: asyncio.AbstractEventLoop):
     # Также подключаем к логгерам uvicorn (у которых propagate=False) и argus
     for log_name in ("uvicorn", "uvicorn.error", "uvicorn.access", "argus", "fastapi"):
         l = logging.getLogger(log_name)
+        l.addFilter(redact_query_credentials)
         if not l.propagate and broadcast_log_handler not in l.handlers:
             l.addHandler(broadcast_log_handler)
 
@@ -136,47 +159,22 @@ async def logs_websocket_endpoint(
     websocket: WebSocket,
     token: Optional[str] = Query(None),
 ):
-    tok = (token or "").strip() or (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip()
+    tok = (websocket.cookies.get(ARGUS_SESSION_COOKIE) or "").strip() or (token or "").strip()
 
-    async def authorized() -> bool:
-        if not tok:
-            return False
-        try:
-            async with db_connection() as conn:
-                service = AdminService(conn)
-                username = await service.resolve_session(tok)
-                user = await service.get_user_by_username(username) if username else None
-                return bool(user and user["is_active"] and user["permissions"].get("tab_logs"))
-        except Exception:
-            return False
-
-    if not await authorized():
+    if websocket.headers.get("origin") is not None and not same_origin(websocket):
         await websocket.close(code=1008)
         return
 
-    await log_ws_manager.connect(websocket)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + 5
-    try:
-        while True:
-            if loop.time() >= deadline:
-                if not await authorized():
-                    log_ws_manager.disconnect(websocket)
-                    await websocket.close(code=1008)
-                    return
-                deadline = loop.time() + 5
-            try:
-                data = await asyncio.wait_for(websocket.receive_text(), deadline - loop.time())
-            except asyncio.TimeoutError:
-                continue
-            if data == "ping":
-                await websocket.send_text("pong")
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-    finally:
-        log_ws_manager.disconnect(websocket)
+    async def serve(connection):
+        await log_ws_manager.connect(connection)
+        try:
+            while True:
+                if await connection.receive_text() == "ping":
+                    await connection.send_text("pong")
+        finally:
+            log_ws_manager.disconnect(connection)
+
+    await run_protected_socket(websocket, tok, "tab_logs", serve)
 
 
 @router.get("/logs", summary="Получить последние записи журнала логов")

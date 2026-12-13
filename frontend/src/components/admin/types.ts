@@ -8,6 +8,7 @@ export type AdminTabKey =
   | 'audit'
   | 'monitoring'
   | 'security'
+  | 'roles'
   | 'settings'
   | 'gameRestrictions'
 
@@ -43,6 +44,9 @@ export interface AdminUserItem {
   is_superadmin: boolean
   permissions: AdminPermissions
   custom_permissions?: AdminPermissions
+  permission_overrides?: Partial<AdminPermissions>
+  role_permissions?: AdminPermissions
+  role_name?: string
   tavern_access?: boolean
 }
 

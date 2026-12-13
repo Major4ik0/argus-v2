@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import asyncpg
+from .secure_approval import ApprovalDenied, issue, require_approval
 
 from ..core.time_format import iso_timestamp
 from ..services.audit_service import ensure_audit_table
@@ -130,37 +131,60 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _code_digest(raw_code: str) -> str:
-    normalized = (raw_code or "").strip().upper()
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+PROTECTED_PERMISSION_KEYS = frozenset({"tab_security"})
+
+USER_SELECT = """
+    SELECT u.*, r.permissions AS role_permissions, r.name AS custom_role_name
+    FROM public.argus_users AS u
+    LEFT JOIN public.argus_roles AS r ON r.id = u.role
+"""
+
+
+def permission_flags(raw):
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {key: raw[key] for key in PERMISSION_KEYS if isinstance(raw.get(key), bool)}
+
+
+def resolve_permissions(role, defaults, overrides):
+    if role == "root":
+        return default_permissions_dict(True)
+    effective = normalize_permissions({**defaults, **overrides}, role="user")
+    if overrides.get("can_view_admin") is False:
+        effective["can_view_admin"] = False
+    return effective
 
 
 def _row_to_user_dict(row: asyncpg.Record) -> Dict[str, Any]:
-    uname = str(row["username"]).strip().lower()
-    fallback_role = "root" if uname in ROOT_LOGINS else "user"
-    role = normalize_role(row.get("role"), fallback=fallback_role)
-    raw_custom = row.get("custom_permissions")
-    if not raw_custom or raw_custom == "{}" or raw_custom == {}:
-        raw_custom = row.get("permissions")
-    perms = normalize_permissions(raw_custom, role=role)
-    created_at = row.get("created_at")
-    updated_at = row.get("updated_at")
-    last_login_at = row.get("last_login_at")
-    last_seen_errors_at = row.get("last_seen_errors_at")
+    username = str(row["username"]).strip().lower()
+    raw_role = row.get("role")
+    role = raw_role if row.get("custom_role_name") else normalize_role(raw_role, fallback="user")
+    defaults = (
+        {**default_permissions_dict(False), **permission_flags(row["role_permissions"])}
+        if row.get("custom_role_name") else dict(ROLE_DEFAULT_PERMISSIONS[role])
+    )
+    explicit = row.get("permission_overrides")
+    if explicit is None:
+        raw = permission_flags(row.get("custom_permissions")) or permission_flags(row.get("permissions"))
+        legacy = normalize_permissions(raw, role=role)
+        overrides = {key: value for key, value in legacy.items() if value != defaults.get(key)}
+        effective = legacy
+    else:
+        overrides = permission_flags(explicit)
+        effective = resolve_permissions(role, defaults, overrides)
     return {
-        "id": row["id"],
-        "username": uname,
-        "full_name": row.get("full_name") or "",
-        "role": role,
-        "is_active": bool(row.get("is_active", True)),
-        "is_superadmin": role == "root",
-        "added_by": row.get("added_by") or "LDAP",
-        "created_at": iso_timestamp(created_at),
-        "updated_at": iso_timestamp(updated_at),
-        "last_login_at": last_login_at,
-        "last_seen_errors_at": last_seen_errors_at,
-        "permissions": perms,
-        "custom_permissions": perms,
+        "id": row["id"], "username": username, "full_name": row.get("full_name") or "",
+        "role": role, "role_name": row.get("custom_role_name"), "is_active": bool(row.get("is_active", True)),
+        "is_superadmin": role == "root", "added_by": row.get("added_by") or "LDAP",
+        "created_at": iso_timestamp(row.get("created_at")), "updated_at": iso_timestamp(row.get("updated_at")),
+        "last_login_at": row.get("last_login_at"), "last_seen_errors_at": row.get("last_seen_errors_at"),
+        "permissions": effective, "custom_permissions": effective, "role_permissions": defaults,
+        "permission_overrides": overrides,
     }
 
 
@@ -218,7 +242,7 @@ def get_user_permissions_sync(username: str) -> Dict[str, bool]:
             return default_permissions_dict(False)
         if cached.get("role") == "root":
             return default_permissions_dict(True)
-        return normalize_permissions(cached.get("permissions"), role=cached.get("role", "user"))
+        return dict(cached["permissions"])
     if u in ROOT_LOGINS:
         return default_permissions_dict(True)
     return default_permissions_dict(False)
@@ -258,13 +282,7 @@ def revoke_session_cache(token: Optional[str]) -> None:
 
 async def sync_auth_cache(conn: asyncpg.Connection) -> None:
     """Синхронизирует in-memory кэш пользователей и активных сессий с PostgreSQL."""
-    rows = await conn.fetch(
-        """
-        SELECT id, username, full_name, role, permissions, custom_permissions,
-               is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
-        FROM public.argus_users;
-        """
-    )
+    rows = await conn.fetch(USER_SELECT)
     sess_rows = await conn.fetch(
         """
         SELECT token_hash, username, expires_at
@@ -296,6 +314,7 @@ def serialize_user_mutation(method):
     async def wrapped(self, *args, **kwargs):
         # The last-root invariant spans rows and Uvicorn processes.
         outer_transaction = self.conn.is_in_transaction()
+        declined = None
         async with self.conn.transaction():
             await self.conn.execute("SELECT pg_advisory_xact_lock(684223, 1)")
             if username := kwargs.get("actor_username"):
@@ -305,7 +324,14 @@ def serialize_user_mutation(method):
                 ):
                     raise PermissionError("Недостаточно прав для управления пользователями")
                 kwargs["actor_role"] = actor["role"]
-            result = await method(self, *args, **kwargs)
+                kwargs["actor"] = actor
+            try:
+                result = await method(self, *args, **kwargs)
+            except ApprovalDenied as error:
+                # Attempts and denial events must survive the rejected operation.
+                declined = error
+        if declined:
+            raise declined
         if outer_transaction:
             return result
         if isinstance(result, dict):
@@ -394,6 +420,29 @@ class AdminService:
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         );
 
+        CREATE TABLE IF NOT EXISTS public.argus_roles (
+            id VARCHAR(32) PRIMARY KEY,
+            name VARCHAR(100) NOT NULL,
+            description VARCHAR(500) NOT NULL DEFAULT '',
+            permissions JSONB NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS argus_roles_name_lower ON public.argus_roles (LOWER(name));
+        CREATE TABLE IF NOT EXISTS public.argus_permission_templates (
+            id VARCHAR(32) PRIMARY KEY,
+            name VARCHAR(100) NOT NULL,
+            description VARCHAR(500) NOT NULL DEFAULT '',
+            permissions JSONB NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS argus_templates_name_lower
+            ON public.argus_permission_templates (LOWER(name));
+        ALTER TABLE public.argus_users ADD COLUMN IF NOT EXISTS permission_overrides JSONB;
+        ALTER TABLE public.argus_system_codes ADD COLUMN IF NOT EXISTS initiator VARCHAR(100);
+        ALTER TABLE public.argus_system_codes ADD COLUMN IF NOT EXISTS binding_hash VARCHAR(64);
+        CREATE TABLE IF NOT EXISTS public.argus_approval_attempts (
+            initiator VARCHAR(100) PRIMARY KEY,
+            window_start TIMESTAMPTZ NOT NULL,
+            attempts INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_argus_system_codes_expires
             ON public.argus_system_codes (expires_at);
         """
@@ -501,6 +550,8 @@ class AdminService:
                 root_perms_json,
             )
 
+        from .live_access import install_access_triggers
+        await install_access_triggers(self.conn)
         await sync_auth_cache(self.conn)
 
     async def count_active_roots(self) -> int:
@@ -509,79 +560,16 @@ class AdminService:
         )
         return int(val or 0)
 
-    async def create_root_code(
-        self,
-        *,
-        ttl_seconds: int = 600,
-        created_by: str = "cli",
-        target_username: Optional[str] = None,
-    ) -> Tuple[str, datetime]:
-        raw_hex = secrets.token_hex(6).upper()
-        plain_code = f"ARGUS-{raw_hex[:4]}-{raw_hex[4:8]}-{raw_hex[8:12]}"
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(60, int(ttl_seconds)))
-        target = target_username.strip().lower() if target_username and target_username.strip() else None
-
-        await self.conn.execute(
-            "DELETE FROM public.argus_system_codes WHERE expires_at < NOW() - INTERVAL '1 day';"
-        )
-        await self.conn.execute(
-            """
-            INSERT INTO public.argus_system_codes (
-                code_hash, purpose, target_username, created_by, expires_at
-            ) VALUES ($1, 'grant_root', $2, $3, $4);
-            """,
-            _code_digest(plain_code),
-            target,
-            created_by[:100],
-            expires_at,
-        )
-        return plain_code, expires_at
-
-    async def verify_and_consume_root_code(
-        self,
-        raw_code: Optional[str],
-        *,
-        actor_username: str,
-        target_username: Optional[str] = None,
-    ) -> bool:
-        clean_code = (raw_code or "").strip().upper()
-        if not clean_code:
-            return False
-        digest = _code_digest(clean_code)
-        clean_target = target_username.strip().lower() if target_username else None
-
-        row = await self.conn.fetchrow(
-            """
-            UPDATE public.argus_system_codes
-            SET used_at = NOW(),
-                used_by = $2
-            WHERE code_hash = $1
-              AND purpose = 'grant_root'
-              AND used_at IS NULL
-              AND expires_at > NOW()
-              AND ($3::varchar IS NULL OR target_username IS NULL OR LOWER(target_username) = $3)
-            RETURNING id;
-            """,
-            digest,
-            actor_username[:100],
-            clean_target,
-        )
-        return row is not None
+    async def create_root_code(self, *, ttl_seconds=300, created_by, target_username):
+        return await issue(self.conn, created_by, "grant_root", target_username, ttl=ttl_seconds)
 
     async def get_user_by_username(self, username: str, *, for_update: bool = False) -> Optional[Dict[str, Any]]:
         u = (username or "").strip().lower()
         if not u:
             return None
-        lock = " FOR UPDATE" if for_update else ""
+        lock = " FOR UPDATE OF u" if for_update else ""
         row = await self.conn.fetchrow(
-            f"""
-            SELECT id, username, full_name, role, permissions, custom_permissions,
-                   is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
-            FROM public.argus_users
-            WHERE LOWER(username) = $1
-            LIMIT 1{lock};
-            """,
-            u,
+            USER_SELECT + " WHERE LOWER(u.username) = $1" + lock, u,
         )
         if not row:
             return None
@@ -627,7 +615,7 @@ class AdminService:
             )
             if row is None:
                 raise PermissionError("Учетная запись отключена или удалена")
-            user_dict = _row_to_user_dict(row)
+            user_dict = await self.get_user_by_username(u)
             _update_user_cache_entry(user_dict)
             return user_dict, prev_seen
 
@@ -652,7 +640,7 @@ class AdminService:
         )
         if row is None:
             raise PermissionError("Учетная запись отключена")
-        user_dict = _row_to_user_dict(row)
+        user_dict = await self.get_user_by_username(u)
         _update_user_cache_entry(user_dict)
         return user_dict, None
 
@@ -681,7 +669,8 @@ class AdminService:
             WHEN 'owner' THEN 'root' WHEN 'superadmin' THEN 'root'
             WHEN 'editor' THEN 'laborant' WHEN 'viewer' THEN 'user'
             WHEN 'root' THEN 'root' WHEN 'admin' THEN 'admin'
-            WHEN 'laborant' THEN 'laborant' ELSE 'user' END"""
+            WHEN 'laborant' THEN 'laborant' ELSE
+            CASE WHEN role LIKE 'role_%' THEN role ELSE 'user' END END"""
         where = f"""
             WHERE ($1::text = '' OR
                 CASE WHEN lower('Ё') = 'ё' THEN
@@ -722,255 +711,161 @@ class AdminService:
         }
 
     async def list_users(self) -> List[Dict[str, Any]]:
-        rows = await self.conn.fetch(
-            """
-            SELECT id, username, full_name, role, permissions, custom_permissions,
-                   is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at
-            FROM public.argus_users
-            ORDER BY
-                CASE role WHEN 'root' THEN 0 WHEN 'admin' THEN 1 WHEN 'laborant' THEN 2 ELSE 3 END,
-                created_at ASC,
-                id ASC;
-            """
-        )
-        return [_row_to_user_dict(r) for r in rows]
+        rows = await self.conn.fetch(USER_SELECT + """
+            ORDER BY CASE u.role WHEN 'root' THEN 0 WHEN 'admin' THEN 1 WHEN 'laborant' THEN 2 ELSE 3 END,
+                     u.created_at ASC, u.id ASC
+        """)
+        return [_row_to_user_dict(row) for row in rows]
+
+    async def role_permissions(self, role: str) -> dict[str, bool]:
+        if role in VALID_ROLES:
+            return dict(ROLE_DEFAULT_PERMISSIONS[role])
+        value = await self.conn.fetchval("SELECT permissions FROM public.argus_roles WHERE id = $1", role)
+        if value is None:
+            raise ValueError("Роль не найдена")
+        return {**default_permissions_dict(False), **permission_flags(value)}
+
+    async def prepare_user_change(
+        self, existing, *, username, actor, role=None, permissions=None,
+        merge_permissions=False, reset_permissions=False, is_active=None, full_name=None, defaults=None,
+    ):
+        old_role = existing["role"] if existing else "user"
+        next_role = (LEGACY_ROLE_MAP.get(role.strip().lower(), role.strip().lower()) if role else old_role)
+        defaults = defaults if defaults is not None else await self.role_permissions(next_role)
+        overrides = dict(existing["permission_overrides"]) if existing else {}
+        if reset_permissions:
+            overrides = {}
+        if permissions is not None:
+            requested = permission_flags(permissions)
+            if merge_permissions:
+                overrides.update(requested)
+            else:
+                # The compatibility APIs send complete permission sets.
+                overrides = {key: value for key, value in requested.items() if value != defaults.get(key)}
+        effective = resolve_permissions(next_role, defaults, overrides)
+        active = (existing["is_active"] if existing else True) if is_active is None else bool(is_active)
+        if actor and actor["role"] != "root":
+            rank = {"user": 0, "laborant": 1, "admin": 3, "root": 4}
+            actor_rank = rank.get(actor["role"], 2)
+            if any(rank.get(candidate, 2) > actor_rank for candidate in (old_role, next_role)):
+                raise PermissionError("Недостаточно полномочий для этой роли")
+            previous = existing["permissions"] if existing else {}
+            if username == actor["username"] and (
+                role is not None or permissions is not None or reset_permissions or is_active is not None
+            ):
+                raise PermissionError("Нельзя менять собственную роль, разрешения или состояние")
+            if any(enabled and not actor["permissions"].get(key) for grants in (previous, effective)
+                   for key, enabled in grants.items()):
+                raise PermissionError("Операция затрагивает полномочия, которых у вас нет")
+            if any(previous.get(key, False) != effective.get(key, False) or
+                   (existing or {}).get("permission_overrides", {}).get(key) != overrides.get(key)
+                   for key in PROTECTED_PERMISSION_KEYS):
+                raise PermissionError("Защищённые разрешения изменяет только ROOT")
+        return {
+            "username": username, "role": next_role, "is_active": active, "permissions": effective,
+            "permission_overrides": overrides,
+            "full_name": full_name.strip() if full_name is not None else (existing["full_name"] if existing else username),
+        }
+
+    async def require_root_change(self, existing, proposed, actor, code):
+        old_root = existing and existing["role"] == "root"
+        target = proposed["username"]
+        new_root = proposed["role"] == "root"
+        action = None
+        if proposed.get("delete") and old_root:
+            action = "delete_root"
+        elif old_root and not new_root:
+            action = "revoke_root"
+        elif old_root and existing["is_active"] and not proposed["is_active"]:
+            action = "disable_root"
+        elif new_root and not old_root:
+            action = "grant_root"
+        if action is None:
+            return
+        if not actor or actor["role"] != "root":
+            raise PermissionError("Операция доступна только ROOT")
+        if action != "grant_root":
+            if target in ROOT_LOGINS:
+                raise PermissionError("Системная учётная запись аварийного ROOT защищена")
+            if existing["is_active"] and await self.count_active_roots() <= 1:
+                raise PermissionError("Нельзя удалить, отключить или понизить последнего активного ROOT")
+        await require_approval(self.conn, code, actor["username"], action, target)
+
+    async def write_user_change(self, existing, proposed, *, added_by=None):
+        target = proposed["username"]
+        role, name, active = (proposed[key] for key in ("role", "full_name", "is_active"))
+        effective = json.dumps(proposed["permissions"])
+        overrides = json.dumps(proposed["permission_overrides"])
+        if existing:
+            await self.conn.execute("""
+                UPDATE public.argus_users
+                SET role = $2, full_name = $3, is_active = $4, permissions = $5::jsonb,
+                    custom_permissions = $5::jsonb, permission_overrides = $6::jsonb, updated_at = clock_timestamp()
+                WHERE lower(username) = $1
+            """, target, role, name, active, effective, overrides)
+        else:
+            inserted = await self.conn.fetchval("""
+                INSERT INTO public.argus_users
+                    (username, role, full_name, is_active, permissions, custom_permissions, permission_overrides, added_by)
+                VALUES ($1, $2, $3, $4, $5::jsonb, $5::jsonb, $6::jsonb, $7)
+                ON CONFLICT (lower(username)) DO NOTHING RETURNING id
+            """, target, role, name or target, active, effective, overrides, added_by)
+            if inserted is None:
+                raise UserConflictError("Учётная запись с таким логином уже существует")
+        return await self.get_user_by_username(target)
 
     @serialize_user_mutation
     async def upsert_user(
-        self,
-        username: str,
-        added_by: str,
-        *,
-        full_name: Optional[str] = None,
-        role: str = "user",
-        permissions: Optional[Dict[str, bool]] = None,
-        is_active: bool = True,
-        actor_username: Optional[str] = None,
-        actor_role: Optional[str] = None,
-        root_code: Optional[str] = None,
-        create_only: bool = False,
-    ) -> Dict[str, Any]:
-        u = username.strip().lower()
-        if not u or u == "admin":
-            raise ValueError("Недопустимый логин пользователя (встроенная учетная запись 'admin' запрещена)")
-
-        existing = await self.get_user_by_username(u, for_update=True)
+        self, username: str, added_by: str, *, full_name=None, role="user", permissions=None,
+        is_active=True, actor_username=None, actor_role=None, root_code=None, create_only=False, actor=None,
+    ):
+        target = username.strip().lower()
+        if not target or target == "admin":
+            raise ValueError("Недопустимый логин пользователя")
+        existing = await self.get_user_by_username(target, for_update=True)
         if create_only and existing:
             raise UserConflictError("Учётная запись с таким логином уже существует")
-        target_role = normalize_role(role, fallback=(existing["role"] if existing else "user"))
-        if u in ROOT_LOGINS:
-            target_role = "root"
-
-        actor_u = (actor_username or added_by or "").strip().lower()
-        actor_r = normalize_role(actor_role, fallback="user")
-
-        # Ограничения роли admin: не может редактировать root или назначать root
-        if existing and existing["role"] == "root" and actor_r != "root":
-            raise PermissionError("Только пользователь с ролью root может изменять учетную запись root")
-        if target_role == "root" and (not existing or existing["role"] != "root"):
-            if actor_r != "root":
-                raise PermissionError("Только пользователь с ролью root может назначать роль root")
-            ok_code = await self.verify_and_consume_root_code(
-                root_code, actor_username=actor_u or "root", target_username=u
-            )
-            if not ok_code:
-                raise PermissionError(
-                    "Для назначения роли root требуется действительный одноразовый код подтверждения (python -m app.cli get-root-code)"
-                )
-
-        # Защита от самопонижения / деактивации последнего root
-        if existing and existing["role"] == "root":
-            demoting = target_role != "root"
-            deactivating = not bool(is_active)
-            if demoting or deactivating:
-                if u in ROOT_LOGINS and deactivating:
-                    raise PermissionError("Системную учетную запись root нельзя деактивировать")
-                active_roots = await self.count_active_roots()
-                if active_roots <= 1:
-                    raise PermissionError(
-                        "Нельзя понизить или отключить единственного активного пользователя root в системе"
-                    )
-
-        clean_perms = normalize_permissions(permissions, role=target_role)
-        perms_json = json.dumps(clean_perms)
-        clean_full_name = (full_name or "").strip() or (existing["full_name"] if existing else u)
-        next_active = True if (u in ROOT_LOGINS and target_role == "root") else bool(is_active)
-
-        if existing:
-            row = await self.conn.fetchrow(
-                """
-                UPDATE public.argus_users
-                SET full_name = $2,
-                    role = $3,
-                    permissions = $4::jsonb,
-                    custom_permissions = $4::jsonb,
-                    is_active = $5,
-                    updated_at = clock_timestamp()
-                WHERE LOWER(username) = $1
-                RETURNING id, username, full_name, role, permissions, custom_permissions,
-                          is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
-                """,
-                u,
-                clean_full_name,
-                target_role,
-                perms_json,
-                next_active,
-            )
-        else:
-            row = await self.conn.fetchrow(
-                """
-                INSERT INTO public.argus_users (
-                    username, full_name, role, permissions, custom_permissions, is_active, added_by
-                ) VALUES ($1, $2, $3, $4::jsonb, $4::jsonb, $5, $6)
-                ON CONFLICT (LOWER(username)) DO NOTHING
-                RETURNING id, username, full_name, role, permissions, custom_permissions,
-                          is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
-                """,
-                u,
-                clean_full_name,
-                target_role,
-                perms_json,
-                next_active,
-                added_by or "Система",
-            )
-        if row is None:
-            raise UserConflictError("Учётная запись с таким логином уже существует")
-        user_dict = _row_to_user_dict(row)
-        return user_dict
+        proposed = await self.prepare_user_change(
+            existing, username=target, actor=actor, role=role, permissions=permissions,
+            full_name=full_name, is_active=is_active,
+        )
+        await self.require_root_change(existing, proposed, actor, root_code)
+        return await self.write_user_change(existing, proposed, added_by=added_by)
 
     @serialize_user_mutation
     async def update_user_permissions(
-        self,
-        username: str,
-        permissions: Optional[Dict[str, bool]],
-        *,
-        merge_permissions: bool = False,
-        role: Optional[str] = None,
-        full_name: Optional[str] = None,
-        is_active: Optional[bool] = None,
-        actor_username: Optional[str] = None,
-        actor_role: Optional[str] = None,
-        root_code: Optional[str] = None,
-        expected_updated_at: str | None = None,
-    ) -> Optional[Dict[str, Any]]:
-        u = username.strip().lower()
-        existing = await self.get_user_by_username(u, for_update=True)
-        if not existing:
+        self, username, permissions, *, merge_permissions=False, reset_permissions=False, role=None,
+        full_name=None, is_active=None, actor_username=None, actor_role=None, root_code=None,
+        expected_updated_at=None, actor=None,
+    ):
+        target = username.strip().lower()
+        existing = await self.get_user_by_username(target, for_update=True)
+        if existing is None:
             return None
-
         if expected_updated_at is not None and existing["updated_at"] != expected_updated_at:
             raise UserConflictError("Учётная запись изменилась. Обновите карточку и повторите действие.")
-
-        actor_u = (actor_username or "").strip().lower()
-        actor_r = normalize_role(actor_role, fallback="user")
-
-        if existing["role"] == "root" and actor_r != "root":
-            raise PermissionError("Недостаточно прав для изменения пользователя с ролью root")
-
-        next_role = existing["role"]
-        if role is not None:
-            requested_role = normalize_role(role, fallback=existing["role"])
-            if u in ROOT_LOGINS and requested_role != "root":
-                active_roots = await self.count_active_roots()
-                if active_roots <= 1 or actor_u == u:
-                    raise PermissionError(
-                        "Нельзя понизить учетную запись root, пока в системе нет другого активного root"
-                    )
-            next_role = requested_role
-
-        if next_role == "root" and existing["role"] != "root":
-            if actor_r != "root":
-                raise PermissionError("Только пользователь с ролью root может назначать роль root")
-            ok_code = await self.verify_and_consume_root_code(
-                root_code, actor_username=actor_u or "root", target_username=u
-            )
-            if not ok_code:
-                raise PermissionError(
-                    "Для назначения роли root требуется действительный одноразовый код подтверждения (python -m app.cli get-root-code)"
-                )
-
-        next_active = existing["is_active"] if is_active is None else bool(is_active)
-        if existing["role"] == "root" and (next_role != "root" or not next_active):
-            active_roots = await self.count_active_roots()
-            if active_roots <= 1:
-                raise PermissionError(
-                    "Нельзя понизить или деактивировать единственного активного пользователя root"
-                )
-
-        if permissions is None:
-            if next_role == existing["role"]:
-                permissions = existing["permissions"]
-            else:
-                defaults = ROLE_DEFAULT_PERMISSIONS[existing["role"]]
-                permissions = {key: value for key, value in existing["permissions"].items()
-                               if value != defaults.get(key)}
-        elif merge_permissions:
-            permissions = {**existing["permissions"], **permissions}
-        next_perms = normalize_permissions(permissions, role=next_role)
-        perms_json = json.dumps(next_perms)
-        next_name = full_name.strip() if full_name is not None else existing["full_name"]
-
-        row = await self.conn.fetchrow(
-            """
-            UPDATE public.argus_users
-            SET role = $2,
-                permissions = $3::jsonb,
-                custom_permissions = $3::jsonb,
-                full_name = $4,
-                is_active = $5,
-                updated_at = clock_timestamp()
-            WHERE LOWER(username) = $1
-            RETURNING id, username, full_name, role, permissions, custom_permissions,
-                      is_active, added_by, created_at, updated_at, last_login_at, last_seen_errors_at;
-            """,
-            u,
-            next_role,
-            perms_json,
-            next_name,
-            next_active,
+        proposed = await self.prepare_user_change(
+            existing, username=target, actor=actor, role=role, permissions=permissions,
+            merge_permissions=merge_permissions, reset_permissions=reset_permissions, full_name=full_name, is_active=is_active,
         )
-        if not row:
-            return None
-        user_dict = _row_to_user_dict(row)
-        return user_dict
+        await self.require_root_change(existing, proposed, actor, root_code)
+        return await self.write_user_change(existing, proposed)
 
     @serialize_user_mutation
     async def delete_user(
-        self,
-        username: str,
-        *,
-        actor_username: Optional[str] = None,
-        actor_role: Optional[str] = None,
-        expected_updated_at: str | None = None,
-    ) -> bool:
-        u = username.strip().lower()
-        existing = await self.get_user_by_username(u, for_update=True)
-        if not existing:
+        self, username, *, actor_username=None, actor_role=None, root_code=None, expected_updated_at=None, actor=None,
+    ):
+        target = username.strip().lower()
+        existing = await self.get_user_by_username(target, for_update=True)
+        if existing is None:
             return False
-
         if expected_updated_at is not None and existing["updated_at"] != expected_updated_at:
             raise UserConflictError("Учётная запись изменилась. Обновите карточку и повторите действие.")
-
-        actor_u = (actor_username or "").strip().lower()
-        actor_r = normalize_role(actor_role, fallback="user")
-
-        if existing.get("role") == "root":
-            if actor_r != "root":
-                raise PermissionError("Только пользователь с ролью root может удалить другого root")
-            if actor_u == u:
-                active_roots = await self.count_active_roots()
-                if active_roots <= 1:
-                    raise PermissionError("Запрещено удалять самого себя, если в системе нет другого активного root")
-            active_roots = await self.count_active_roots()
-            if active_roots <= 1:
-                raise PermissionError("Нельзя удалить единственного активного root-пользователя")
-
-        await self.conn.execute("DELETE FROM public.argus_sessions WHERE LOWER(username) = $1;", u)
-        res = await self.conn.execute(
-            "DELETE FROM public.argus_users WHERE LOWER(username) = $1;",
-            u,
-        )
-        return res == "DELETE 1"
+        proposed = await self.prepare_user_change(existing, username=target, actor=actor, is_active=False)
+        await self.require_root_change(existing, {**proposed, "delete": True}, actor, root_code)
+        await self.conn.execute("DELETE FROM public.argus_sessions WHERE LOWER(username) = $1", target)
+        await self.conn.execute("DELETE FROM public.argus_users WHERE LOWER(username) = $1", target)
+        return True
 
     async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7) -> None:
         clean_user = username.strip().lower()
@@ -979,18 +874,23 @@ class AdminService:
         expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
         digest = token_digest(token)
         await self.conn.execute("DELETE FROM public.argus_sessions WHERE expires_at <= NOW();")
-        await self.conn.execute(
+        inserted = await self.conn.fetchval(
             """
             INSERT INTO public.argus_sessions (token_hash, username, expires_at)
-            VALUES ($1, $2, $3)
+            SELECT $1, lower(username), $3 FROM public.argus_users
+            WHERE lower(username) = $2 AND is_active
+            FOR SHARE
             ON CONFLICT (token_hash) DO UPDATE
             SET username = EXCLUDED.username,
-                expires_at = EXCLUDED.expires_at;
+                expires_at = EXCLUDED.expires_at
+            RETURNING token_hash;
             """,
             digest,
             clean_user,
             expires_at,
         )
+        if not inserted:
+            raise PermissionError("Учётная запись отключена или удалена")
         remember_session_cache(token, clean_user, expires_at)
 
     async def resolve_session(self, token: Optional[str]) -> Optional[str]:

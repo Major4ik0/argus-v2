@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, RotateCw, SlidersHorizontal, UserPlus } from 'lucide-react'
 import { formatArgusTimestamp } from '../../utils/argusTime'
+import { roleName, roleNames, type AccessEntry } from './accessControl'
 import { InlineNotice } from '../InlineNotice'
 import { requestError, usersApi } from '../../api'
 
@@ -31,13 +32,16 @@ function preferences() {
   return { visible: columns.map(([key]) => key), compact: false }
 }
 
-const DirectoryRows = memo(function DirectoryRows({ rows, visible, onOpen }:
-  { rows: Row[]; visible: Column[]; onOpen: (username: string) => void }) {
+const DirectoryRows = memo(function DirectoryRows({ rows, visible, onOpen, roles, selected, onToggle }:
+  { rows: Row[]; visible: Column[]; onOpen: (username: string) => void; roles: AccessEntry[]; selected: string[]; onToggle: (username: string) => void }) {
   return <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
     {rows.map(user => <tr key={user.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+      <td><input type="checkbox" aria-label={`Выбрать ${user.username}`} checked={selected.includes(user.username)}
+        disabled={user.role === 'root' || (selected.length >= 100 && !selected.includes(user.username))}
+        onChange={() => onToggle(user.username)} /></td>
       {visible.includes('name') && <td className="font-medium">{user.full_name || '—'}</td>}
       {visible.includes('login') && <td className="break-all font-mono">{user.username}</td>}
-      {visible.includes('role') && <td>{user.role}</td>}
+      {visible.includes('role') && <td>{roleName(user.role, roles)}</td>}
       {visible.includes('active') && <td className={user.is_active ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-600 dark:text-slate-400'}>
         {user.is_active ? 'Активна' : 'Отключена'}
       </td>}
@@ -48,8 +52,8 @@ const DirectoryRows = memo(function DirectoryRows({ rows, visible, onOpen }:
   </tbody>
 })
 
-export function UserDirectory({ revision, onOpen, onCreate }:
-  { revision: number; onOpen: (username: string) => void; onCreate: () => void }) {
+export function UserDirectory({ revision, onOpen, onCreate, selected, onToggle, roles }:
+  { revision: number; onOpen: (username: string) => void; onCreate: () => void; selected: string[]; onToggle: (username: string) => void; roles: AccessEntry[] }) {
   const [query, setQuery] = useState(initial)
   const [result, setResult] = useState<Page>()
   const [error, setError] = useState('')
@@ -110,7 +114,7 @@ export function UserDirectory({ revision, onOpen, onCreate }:
         value={query.q} onChange={event => change('q', event.target.value)} className={field + ' min-w-48 flex-1'} />
       <select aria-label="Фильтр по роли" className={field} value={query.role} onChange={event => change('role', event.target.value)}>
         <option value="">Все роли</option>
-        {['root', 'admin', 'laborant', 'user'].map(role => <option key={role}>{role}</option>)}
+        {(roles.length ? roles : Object.entries(roleNames).map(([id, name]) => ({ id, name }))).map(role => <option key={role.id} value={role.id}>{role.name}</option>)}
       </select>
       <select aria-label="Фильтр по состоянию" className={field} value={query.active} onChange={event => change('active', event.target.value)}>
         <option value="">Все состояния</option><option value="true">Активные</option><option value="false">Отключённые</option>
@@ -141,14 +145,14 @@ export function UserDirectory({ revision, onOpen, onCreate }:
     <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-700" aria-busy={loading}>
       <table className={`admin-user-table w-full text-left text-xs ${prefs.compact ? 'admin-user-table-compact' : ''}`}>
         <thead className="bg-slate-50 dark:bg-slate-800">
-          <tr>{columns.filter(([key]) => prefs.visible.includes(key)).map(([key, label]) => <th scope="col" key={key}
+          <tr><th scope="col" aria-label="Выбор" />{columns.filter(([key]) => prefs.visible.includes(key)).map(([key, label]) => <th scope="col" key={key}
             aria-sort={query.sort === key ? query.direction === 'asc' ? 'ascending' : 'descending' : undefined}>
             <button type="button" className="flex items-center gap-1 font-semibold hover:text-sky-700 dark:hover:text-sky-300" onClick={() => sort(key)}>
               {label}{query.sort === key && (query.direction === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />)}
             </button>
           </th>)}<th scope="col">Действия</th></tr>
         </thead>
-        <DirectoryRows rows={result?.items ?? emptyRows} visible={prefs.visible} onOpen={onOpen} />
+        <DirectoryRows rows={result?.items ?? emptyRows} visible={prefs.visible} onOpen={onOpen} roles={roles} selected={selected} onToggle={onToggle} />
       </table>
       {!result?.items.length && !error && <p className="p-4 text-sm" role="status">{loading ? 'Загрузка пользователей…' : 'Учётные записи не найдены.'}</p>}
     </div>

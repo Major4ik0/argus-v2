@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 import asyncpg
 
 from ..core.config import settings
+from .live_access import CHANNEL as CHANNEL_ACCESS, invalidate, invalidate_all
 
 logger = logging.getLogger("argus.event_bus")
 
@@ -152,12 +153,21 @@ class PgEventBusListener:
         if not isinstance(data, dict):
             return
 
-        if channel == CHANNEL_VISION_EVENTS and self.on_vision_event:
+        if channel == CHANNEL_ACCESS:
+            asyncio.create_task(self._notify_access(data))
+        elif channel == CHANNEL_VISION_EVENTS and self.on_vision_event:
             asyncio.create_task(self.on_vision_event(data))
         elif channel == CHANNEL_BIOMETRICS_SYNC and self.on_biometrics_sync:
             asyncio.create_task(self.on_biometrics_sync(data))
         elif channel == CHANNEL_SETTINGS_SYNC and self.on_settings_sync:
             asyncio.create_task(self.on_settings_sync(data))
+
+    async def _notify_access(self, data):
+        try:
+            await invalidate(data)
+        except Exception:
+            invalidate_all()
+            logger.warning("Не удалось обработать обновление полномочий")
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -176,6 +186,8 @@ class PgEventBusListener:
                 await conn.add_listener(CHANNEL_VISION_EVENTS, self._handle_notification)
                 await conn.add_listener(CHANNEL_BIOMETRICS_SYNC, self._handle_notification)
                 await conn.add_listener(CHANNEL_SETTINGS_SYNC, self._handle_notification)
+                await conn.add_listener(CHANNEL_ACCESS, self._handle_notification)
+                invalidate_all()
                 self._ready_event.set()
                 logger.info(
                     "PgEventBusListener подключен к каналам %s, %s, %s",

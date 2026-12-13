@@ -15,11 +15,13 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
+from .api.v1.live_access import active_account
 from .core import database
 from .core.security import ARGUS_SESSION_COOKIE, extract_argus_token
 from .game_hub_ui import ASSETS as STATUS_ASSETS, game_page
 from .services.admin_service import token_digest
 from .services.game_restrictions import active_restriction
+from .services.live_access import watch
 
 router = APIRouter(prefix="/tavern", include_in_schema=False)
 GRANT_COOKIE = "argus_tavern"
@@ -145,8 +147,8 @@ async def require_tavern_access(request: Request) -> str:
 
 @router.get("/access-status")
 async def access_status(request: Request):
-    _, restriction = await game_session(request, _validated_grant_hash(request))
-    return JSONResponse(restriction or {"blocked": False}, headers=STATUS_HEADERS)
+    role, restriction = await game_session(request, _validated_grant_hash(request))
+    return JSONResponse({**(restriction or {"blocked": False}), "can_manage": role == "root"}, headers=STATUS_HEADERS)
 
 
 @router.get("/restricted")
@@ -247,17 +249,44 @@ async def game(request: Request, resource: str):
         if name in result.headers:
             outgoing[name] = result.headers[name]
 
+    async def verify(signal):
+        while True:
+            signal.clear()
+            await require_tavern_access(request)
+            try:
+                await asyncio.wait_for(signal.wait(), timeout=5)
+            except TimeoutError:
+                pass
+
     async def stream():
-        next_check = time.monotonic() + 10
         try:
-            async for chunk in result.aiter_bytes():
-                if resource == "api/events" and time.monotonic() >= next_check:
-                    try:
-                        await require_tavern_access(request)
-                    except HTTPException:
-                        return
-                    next_check = time.monotonic() + 10
-                yield chunk
+            if resource != "api/events":
+                async for chunk in result.aiter_bytes():
+                    yield chunk
+                return
+
+            account = await active_account(request.cookies.get(ARGUS_SESSION_COOKIE))
+            if not account:
+                return
+            with watch(account["username"]) as signal:
+                authorizer = asyncio.create_task(verify(signal))
+                chunks = result.aiter_bytes()
+                chunk = None
+                try:
+                    while True:
+                        chunk = asyncio.create_task(anext(chunks))
+                        done, _ = await asyncio.wait((chunk, authorizer), return_when=asyncio.FIRST_COMPLETED)
+                        if authorizer in done:
+                            return
+                        try:
+                            yield chunk.result()
+                        except StopAsyncIteration:
+                            return
+                finally:
+                    tasks = [task for task in (chunk, authorizer) if task is not None]
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await result.aclose()
 

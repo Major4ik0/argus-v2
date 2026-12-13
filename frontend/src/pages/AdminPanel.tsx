@@ -1,3 +1,4 @@
+import { RootCodeDialog, type ApprovalAction } from '../components/admin/RootCodeDialog'
 import { WebSocketProvider } from '../context/WebSocketContext'
 import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react'
 import axios from 'axios'
@@ -70,13 +71,16 @@ const AdminSecurityTab = lazy(() => import('../components/admin/AdminSecurityTab
 interface AdminPanelProps {
   selectedTab: AdminTabKey
   effectiveRole: string
+  canEditSchedule: boolean
+  canManageKiosk: boolean
+  canManageTheming: boolean
 }
 
 function notifyScheduleUpdated() {
   localStorage.setItem('argus_schedule_updated', String(Date.now()))
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRole, canEditSchedule, canManageKiosk, canManageTheming }) => {
   // Глобальная унифицированная конфигурация
   const [config, setConfig] = useState<UnifiedKioskConfig>({
     carousel_interval: 6,
@@ -232,6 +236,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
     ad_domain: 'academy.org',
   })
   const [savingSecurity, setSavingSecurity] = useState(false)
+  const [approval, setApproval] = useState<ApprovalAction>()
   const [securityNotice, setSecurityNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
   const [dbConfig, setDbConfig] = useState({
     host: 'localhost',
@@ -283,7 +288,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         break
       case 'sync':
         void loadVariantOptions()
-        void loadSourceConfig()
+        if (effectiveRole === 'root') void loadSourceConfig()
         break
       case 'logs':
         void loadAllConfig()
@@ -295,7 +300,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       noticeTimers.current.forEach(id => window.clearTimeout(id))
       noticeTimers.current.clear()
     }
-  }, [selectedTab])
+  }, [selectedTab, effectiveRole])
 
   const readSignal = () => tabLifetime.current?.signal
 
@@ -466,7 +471,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       const [refRes, calRes, batchRes] = await Promise.allSettled([
         axios.get<Array<{ sh_var_id: number; sh_var_name: string }>>('/api/v1/references/variants', { signal: readSignal() }),
         fetchScheduleVariantsCalendar(readSignal()),
-        fetchExcelBatches(20, readSignal()),
+        canEditSchedule ? fetchExcelBatches(20, readSignal()) : Promise.resolve([]),
       ])
       if (refRes.status === 'fulfilled' && Array.isArray(refRes.value.data)) {
         setScheduleVariants(refRes.value.data || [])
@@ -786,13 +791,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
     }
   }
 
-  const handleSaveSourceConfig = async () => {
+  const handleSaveSourceConfig = async (code: string) => {
     setSavingSourceConfig(true)
     try {
-      await updateSourceDbConfig(sourceConfig)
-      alert('Параметры подключения к источнику сохранены')
+      await updateSourceDbConfig(sourceConfig, code)
+      setSourceTestStatus({ status: 'success', message: 'Параметры источника сохранены' })
+      return true
     } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Ошибка сохранения параметров источника')
+      setSourceTestStatus({ status: 'error', message: err?.response?.data?.detail || 'Ошибка сохранения параметров источника' })
+      return false
     } finally {
       setSavingSourceConfig(false)
     }
@@ -1114,21 +1121,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
   }
 
   // Сохранение безопасности
-  const handleSaveSecurity = async () => {
+  const handleSaveSecurity = async (code: string, password: string) => {
     setSavingSecurity(true)
     setSecurityNotice(null)
     try {
-      const res = await saveSecurityConfig(securityConfig)
+      const res = await saveSecurityConfig({ ...securityConfig, verification_password: password }, code)
       if (res.success) {
         setSecurityNotice({ text: 'Параметры безопасности сохранены', type: 'success' })
+        return true
       } else {
         setSecurityNotice({ text: res.message || 'Ошибка сохранения', type: 'error' })
+        return false
       }
     } catch (err: any) {
       setSecurityNotice({
         text: err?.response?.data?.detail || 'Ошибка сохранения безопасности',
         type: 'error',
       })
+      return false
     } finally {
       setSavingSecurity(false)
       clearNotice(() => setSecurityNotice(null), 4000)
@@ -1154,18 +1164,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
   }
 
   // Сохранение БД
-  const handleSaveDb = async () => {
+  const handleSaveDb = async (code: string) => {
     setSavingDb(true)
     setDbNotice(null)
     try {
-      const res = await axios.post('/api/v1/admin/database/save', dbConfig)
+      const res = await axios.post('/api/v1/admin/database/save', dbConfig, { headers: { 'X-Argus-Approval': code } })
       if (res.data?.success) {
         setDbNotice({ text: 'Конфигурация БД сохранена. Пул перезапущен.', type: 'success' })
+        return true
       } else {
         setDbNotice({ text: res.data?.detail || 'Ошибка при сохранении конфигурации БД', type: 'error' })
+        return false
       }
     } catch (err: any) {
       setDbNotice({ text: err?.response?.data?.detail || 'Ошибка сохранения БД', type: 'error' })
+      return false
     } finally {
       setSavingDb(false)
     }
@@ -1212,6 +1225,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       >
         {selectedTab === 'screen' && (
           <AdminScreenTab
+            canManage={canManageKiosk}
             config={config}
             setConfig={setConfig}
             scheduleVariants={scheduleVariants}
@@ -1221,8 +1235,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
         )}
 
         {selectedTab === 'camera' && (
-          <WebSocketProvider>
+          <WebSocketProvider protectedCamera>
             <AdminCameraTab
+              canManage={canManageKiosk}
               config={config}
               setConfig={setConfig}
               savingConfig={savingConfig}
@@ -1265,6 +1280,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
 
         {selectedTab === 'schedule' && (
           <AdminScheduleTab
+            canEditSchedule={canEditSchedule}
+            canManageTheming={canManageTheming}
             selectedImportVariantId={selectedImportVariantId}
             setSelectedImportVariantId={setSelectedImportVariantId}
             scheduleVariants={scheduleVariants}
@@ -1293,6 +1310,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
 
         {selectedTab === 'tables' && (
           <AdminTablesTab
+            canWrite={canEditSchedule}
+            canDelete={effectiveRole === 'root'}
             dbTables={dbTables}
             selectedTableName={selectedTableName}
             onChangeTable={changeDbTable}
@@ -1349,11 +1368,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
 
         {selectedTab === 'sync' && (
           <AdminSyncTab
+            canConfigure={effectiveRole === 'root'}
             sourceConfig={sourceConfig}
             setSourceConfig={setSourceConfig}
             sourceTestStatus={sourceTestStatus}
             handleTestSourceConnection={handleTestSourceConnection}
-            handleSaveSourceConfig={handleSaveSourceConfig}
+            handleSaveSourceConfig={() => setApproval('source_database')}
             savingSourceConfig={savingSourceConfig}
             syncEntity={syncEntity}
             setSyncEntity={setSyncEntity}
@@ -1423,16 +1443,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
             securityConfig={securityConfig}
             setSecurityConfig={setSecurityConfig}
             savingSecurity={savingSecurity}
-            handleSaveSecurity={handleSaveSecurity}
+            handleSaveSecurity={() => setApproval('ldap')}
             dbNotice={dbNotice}
             dbConfig={dbConfig}
             setDbConfig={setDbConfig}
             testingDb={testingDb}
             handleTestDb={handleTestDb}
             savingDb={savingDb}
-            handleSaveDb={handleSaveDb}
+            handleSaveDb={() => setApproval('database')}
           />
         )}
+        {approval && effectiveRole === 'root' && <RootCodeDialog action={approval} summary={approval === 'ldap'
+          ? securityConfig.ad_server + ' · ' + securityConfig.ad_domain
+          : approval === 'database' ? dbConfig.host + ':' + dbConfig.port + ' / ' + dbConfig.db_name
+            : sourceConfig.host + ':' + sourceConfig.port + ' / ' + sourceConfig.db_name} onClose={() => setApproval(undefined)}
+          onConfirm={(code, password) => approval === 'ldap' ? handleSaveSecurity(code, password)
+            : approval === 'database' ? handleSaveDb(code) : handleSaveSourceConfig(code)} />}
       </Suspense>
     </div>
   )

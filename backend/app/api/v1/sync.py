@@ -5,13 +5,14 @@ import asyncio
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 import asyncpg
-from fastapi import APIRouter, HTTPException, Depends, Request, status, Query
+from fastapi import APIRouter, HTTPException, Depends, Header, Request, status, Query
 from pydantic import BaseModel, Field
 
 from ...core.config import settings, write_source_db_config_file
 from ...core.database import get_db_connection
-from ...core.security import AuthenticatedUser, require_permission
+from ...core.security import AuthenticatedUser, require_admin_tab, require_root
 from ...services.audit_service import log_audit_event
+from ...services.protected_config import CONFIG_LOCK, approve_config, authorize_config_write, record_config_result, test_postgres, validated_config, verify_config_actor
 
 logger = logging.getLogger("argus.sync")
 
@@ -36,6 +37,8 @@ class SyncExecutePayload(BaseModel):
 
 async def connect_source_db(custom_config: Optional[SyncDbConfigPayload] = None) -> asyncpg.Connection:
     """Установка временного соединения со вторичной (источниковой) базой данных."""
+    if custom_config is None and not settings.SOURCE_DB_ENABLED:
+        raise HTTPException(409, "Источник синхронизации отключён")
     host = custom_config.host.strip() if custom_config else settings.SOURCE_DB_HOST
     port = int(custom_config.port if custom_config else settings.SOURCE_DB_PORT)
     user = custom_config.user.strip() if custom_config else settings.SOURCE_DB_USER
@@ -65,15 +68,14 @@ async def connect_source_db(custom_config: Optional[SyncDbConfigPayload] = None)
             detail="Таймаут подключения к источнику данных (превышен лимит 4 сек)",
         )
     except Exception as e:
-        err_msg = str(e).strip() or type(e).__name__
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Не удалось подключиться к источнику: {err_msg}",
+            detail="Не удалось подключиться к источнику",
         )
 
 
 @router.get("/config", summary="Получить параметры подключения ко вторичной БД")
-async def get_source_config():
+async def get_source_config(actor: AuthenticatedUser = Depends(require_root)):
     """Текущая конфигурация вторичной базы данных."""
     return {
         "enabled": settings.SOURCE_DB_ENABLED,
@@ -88,71 +90,35 @@ async def get_source_config():
 @router.put("/config", summary="Сохранить параметры подключения ко вторичной БД")
 async def update_source_config(
     payload: SyncDbConfigPayload,
-    request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
-    conn: asyncpg.Connection = Depends(get_db_connection),
+    actor: AuthenticatedUser = Depends(authorize_config_write),
+    approval_code: str | None = Header(None, alias="X-Argus-Approval"),
 ):
-    """Сохранение конфигурации вторичной БД в файл data/source_db_config.json."""
-    actual_password = payload.password
-    if not actual_password or actual_password == "••••••••":
-        actual_password = settings.SOURCE_DB_PASSWORD
-
-    data = {
-        "host": payload.host.strip(),
-        "port": int(payload.port),
-        "user": payload.user.strip(),
-        "password": str(actual_password),
-        "db_name": payload.db_name.strip(),
-        "enabled": bool(payload.enabled),
-    }
-
-    write_source_db_config_file(data)
-    settings.apply_custom_source_db_config(respect_env=True)
-    await log_audit_event(
-        conn,
-        request=request,
-        actor=actor,
-        action_type="SYNC_CONFIG_UPDATE",
-        entity_type="source_db_config",
-        entity_id=data["db_name"],
-        details={"host": data["host"], "enabled": data["enabled"]},
-    )
-
-    return {
-        "status": "ok",
-        "message": "Параметры подключения к источнику успешно сохранены",
-        "config": {
-            "enabled": settings.SOURCE_DB_ENABLED,
-            "host": settings.SOURCE_DB_HOST,
-            "port": settings.SOURCE_DB_PORT,
-            "user": settings.SOURCE_DB_USER,
-            "db_name": settings.SOURCE_DB_NAME,
-        },
-    }
+    async with CONFIG_LOCK:
+        proposed = validated_config("source_database", payload.model_dump())
+        await approve_config(actor, "source_database", proposed, approval_code)
+        try:
+            if proposed["enabled"]:
+                await test_postgres(proposed)
+            await verify_config_actor(actor)
+            write_source_db_config_file({**proposed, "_argus_approved": True})
+            settings.apply_custom_source_db_config(respect_env=True)
+        except (OSError, asyncpg.PostgresError, TimeoutError, ValueError) as error:
+            await record_config_result(actor, "source_database", False)
+            raise HTTPException(422, "Не удалось проверить или сохранить настройки источника") from error
+        await record_config_result(actor, "source_database", True)
+    return {"status": "ok", "message": "Параметры источника сохранены"}
 
 
 @router.post("/test-connection", summary="Проверка тестового соединения со вторичной БД")
-async def test_source_connection(payload: SyncDbConfigPayload):
-    """Тестирование доступности вторичной базы данных с переданными параметрами."""
+async def test_source_connection(
+    payload: SyncDbConfigPayload, actor: AuthenticatedUser = Depends(require_root),
+):
+    proposed = validated_config("source_database", payload.model_dump())
     try:
-        conn = await connect_source_db(payload)
-        version = await conn.fetchval("SELECT version();")
-        await conn.close()
-        return {
-            "status": "ok",
-            "message": "Подключение к источнику успешно установлено",
-            "postgres_version": version,
-        }
-    except HTTPException as he:
-        return {
-            "status": "error",
-            "message": he.detail,
-        }
-    except Exception as e:
-        return {
-            "status": "error",
-            "message": f"Ошибка соединения: {str(e)}",
-        }
+        await test_postgres(proposed)
+    except (OSError, asyncpg.PostgresError, TimeoutError, ValueError):
+        return {"status": "error", "message": "Тестовое соединение с источником недоступно"}
+    return {"status": "ok", "message": "Подключение к источнику успешно установлено"}
 
 
 @router.get("/preview", summary="Сравнительный анализ (Diff) сущностей между источником и локальной БД")
@@ -443,7 +409,7 @@ async def preview_sync(
 async def execute_sync(
     payload: SyncExecutePayload,
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_admin_tab("tab_sync")),
     conn_local: asyncpg.Connection = Depends(get_db_connection),
 ):
     """

@@ -251,8 +251,9 @@ export const fetchSecurityConfig = async (signal?: AbortSignal): Promise<{
 export const saveSecurityConfig = async (payload: {
   ad_server: string
   ad_domain: string
-}): Promise<{ success: boolean; message: string }> => {
-  const { data } = await api.post('/admin/security/config', payload)
+  verification_password: string
+}, approval: string): Promise<{ success: boolean; message: string }> => {
+  const { data } = await api.post('/admin/security/config', payload, { headers: { 'X-Argus-Approval': approval } })
   return data
 }
 
@@ -647,8 +648,8 @@ export const fetchSourceDbConfig = async (signal?: AbortSignal): Promise<SourceD
   return data
 }
 
-export const updateSourceDbConfig = async (payload: SourceDbConfig): Promise<any> => {
-  const { data } = await api.put('/sync/config', payload)
+export const updateSourceDbConfig = async (payload: SourceDbConfig, approval: string): Promise<any> => {
+  const { data } = await api.put('/sync/config', payload, { headers: { 'X-Argus-Approval': approval } })
   return data
 }
 

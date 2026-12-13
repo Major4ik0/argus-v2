@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { browserHarness } from '../sandbox/browserSupport.mjs'
 import { ROLE_PRESETS } from '../../src/components/admin/userRolePresets.ts'
 
-const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.6' }
+const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.7' }
 const root = {
   authenticated: true, username: 'admin-fixture', full_name: 'Тестовый администратор',
   role: 'root', is_admin: true, is_superadmin: true, permissions: ROLE_PRESETS.root,
@@ -234,7 +234,8 @@ test('User Manager directory, drawers, paging, filters, permissions and permissi
     identity = { ...root, role: 'admin', is_superadmin: false,
       permissions: { ...ROLE_PRESETS.admin, tab_security: false } }
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await page.getByText('У вашей учётной записи нет доступа к этому разделу.').waitFor()
+    await page.getByText('Доступ отозван администратором').waitFor()
+    await page.waitForURL(origin + '/admin')
     assert.deepEqual(errors, [])
     await context.close()
   }, { port: 4176 })

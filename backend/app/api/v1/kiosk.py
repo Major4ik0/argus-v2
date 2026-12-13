@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse, FileResponse, Response
 import asyncpg
 
 from ...core.database import get_db_connection, pool
-from ...core.security import AuthenticatedUser, require_permission
+from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, extract_argus_token, require_permission
 from ...schemas.kiosk import (
     KioskSettingsSchema,
     TeacherBiometricStatusItem,
@@ -29,18 +29,20 @@ from ...services.camera import camera_service as face_recognition_service, PHOTO
 from ...services.face_quality import validate_teacher_photo_candidate
 from ...services.pg_event_bus import CHANNEL_BIOMETRICS_SYNC, publish_pg_notify
 from ...services.settings_service import settings_service
+from ...services.live_access import watch
+from .live_access import active_account, run_protected_socket, same_origin, stream_authorizer
 
 logger = logging.getLogger("argus.kiosk")
 
 router = APIRouter()
 
 
-async def frame_generator(request: Request):
+async def frame_generator(request: Request, authorize=None):
     """Асинхронный генератор MJPEG с кэшированием сжатия и мгновенным завершением при отключении клиента."""
     last_sent_key = None
     try:
         while True:
-            if await request.is_disconnected():
+            if await request.is_disconnected() or (authorize and not await authorize()):
                 break
 
             frame_bytes, cur_key, is_live = await asyncio.to_thread(
@@ -68,6 +70,23 @@ async def video_feed(request: Request):
             "Expires": "0",
         },
     )
+
+
+@router.get("/admin/video-feed", include_in_schema=False)
+async def protected_video_feed(request: Request):
+    token = extract_argus_token(request)
+    account = await active_account(token)
+    if not account or not account["permissions"].get("tab_camera"):
+        raise HTTPException(403, "Доступ к камере отозван")
+
+    async def stream():
+        with watch(account["username"]) as signal:
+            authorize = stream_authorizer(token, account["username"], "tab_camera", signal)
+            async for frame in frame_generator(request, authorize):
+                yield frame
+
+    return StreamingResponse(stream(), media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store"})
 
 
 @router.get("/video-feed", include_in_schema=False)
@@ -323,7 +342,7 @@ async def delete_teacher_biometrics(
 
 @router.get("/biometrics/status", response_model=List[TeacherBiometricStatusItem], summary="Статус биометрии всех преподавателей")
 async def get_teachers_biometrics_status(
-    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Возвращает список преподавателей с отметкой о наличии фото и эмбеддинга."""
@@ -333,7 +352,7 @@ async def get_teachers_biometrics_status(
 
 @router.get("/teachers-biometrics", response_model=List[TeacherBiometricStatusItem], summary="Список преподавателей с биометрией и визитами", include_in_schema=False)
 async def get_teachers_biometrics_alias(
-    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     return await get_teachers_biometrics_status(actor=actor, conn=conn)
@@ -422,7 +441,7 @@ async def get_kiosk_settings(
 async def update_kiosk_settings(
     payload: KioskSettingsSchema,
     request: Request,
-    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "can_view_admin")),
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Обновление параметров камеры и табло с авто-перезапуском видеопотока при необходимости."""
@@ -500,3 +519,12 @@ async def kiosk_websocket_endpoint(websocket: WebSocket):
         logger.warning(f"[Kiosk WS] Ошибка соединения WebSocket: {e}")
     finally:
         face_recognition_service.ws_manager.disconnect(websocket)
+
+
+@router.websocket("/admin/ws")
+async def protected_camera_socket(websocket: WebSocket):
+    if not same_origin(websocket):
+        await websocket.close(code=1008)
+        return
+    await run_protected_socket(websocket, websocket.cookies.get(ARGUS_SESSION_COOKIE),
+                               "tab_camera", kiosk_websocket_endpoint)

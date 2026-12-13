@@ -1,5 +1,6 @@
-import { lazy, memo, Suspense, useEffect, useState, type MouseEvent } from 'react'
+import { lazy, memo, Suspense, useEffect, useRef, useState, type MouseEvent } from 'react'
 import axios from 'axios'
+import { clearLocalIdentity, revokedText, useLiveAccessSignal } from '../utils/liveAccess'
 import {
   Activity, ArrowLeft, Calendar, Camera, ClipboardList, Database, GitPullRequest,
   House, Monitor, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings, Shield, Terminal, Users,
@@ -9,11 +10,13 @@ import { InlineNotice } from '../components/InlineNotice'
 import { ArgusBrand } from '../components/ArgusBrand'
 import { SiteThemeButton } from '../components/SiteThemeButton'
 import { useSiteTheme } from '../utils/siteTheme'
+import { roleNames } from '../components/admin/accessControl'
 import type { AdminPermissions, AdminTabKey } from '../components/admin/types'
 import { argusNow, formatArgusTime, useArgusClock } from '../utils/argusTime'
 import '../components/admin/adminLayout.css'
 
 const AdminPanel = lazy(() => import('./AdminPanel'))
+const AccessRoles = lazy(() => import('../components/admin/AccessRoles'))
 const AdminUserManager = lazy(() => import('../components/admin/AdminUserManager'))
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview'))
 
@@ -22,6 +25,7 @@ interface Identity {
   username: string
   full_name: string
   role: string
+  role_name?: string
   permissions: AdminPermissions
 }
 
@@ -38,7 +42,8 @@ const groups: Array<{ title: string; items: NavigationItem[] }> = [
     { path: '/admin', label: 'Главная', icon: House },
   ] },
   { title: 'Пользователи и доступ', items: [
-    { path: '/admin/users', label: 'Пользователи, роли и права', icon: Users, tab: 'security', permission: 'tab_security' },
+    { path: '/admin/users', label: 'Пользователи', icon: Users, tab: 'security', permission: 'tab_security' },
+    { path: '/admin/roles', label: 'Роли и шаблоны', icon: Shield, tab: 'roles', permission: 'tab_security' },
     { path: '/admin/access', label: 'Ограничения доступа и игр', icon: Shield, tab: 'gameRestrictions' },
   ] },
   { title: 'Учебный процесс', items: [
@@ -62,60 +67,100 @@ const groups: Array<{ title: string; items: NavigationItem[] }> = [
 
 function pathName() {
   const path = location.pathname.replace(/\/+$/, '')
-  return path === '/admin/roles' ? '/admin/users' : path
+  return path
 }
 
 type Access = Identity | 'loading' | 'signedOut' | 'unavailable'
 
 function useAdminAccess() {
   const [access, setAccess] = useState<Access>('loading')
+  const liveRefresh = useRef<() => void>(() => {})
+  useLiveAccessSignal(() => liveRefresh.current(), typeof access === 'object')
   useEffect(() => {
     let request: AbortController | undefined
-    let signedOutInAnotherTab = false
-    function refresh() {
-      if (request || signedOutInAnotherTab || document.visibilityState === 'hidden') return
+    let signedOut = false
+    let dirty = false
+    let heldAdmin = false
+    function endSession(redirect: boolean) {
+      signedOut = true
+      setAccess('signedOut')
+      if (redirect) {
+        localStorage.setItem('argus_access_revoked', String(Date.now()))
+        clearLocalIdentity()
+        sessionStorage.setItem('argus_access_notice', revokedText)
+        location.replace('/?login=1')
+      }
+    }
+    function refresh(force = false) {
+      if (signedOut || (!force && document.visibilityState === 'hidden')) return
+      if (request) {
+        if (force) dirty = true
+        return
+      }
       const current = new AbortController()
       request = current
       axios.get<Identity | { authenticated: false }>('/api/v1/admin/me/permissions', {
-        params: { include_missed_errors: false },
-        signal: current.signal,
-        timeout: 10_000,
+        params: { include_missed_errors: false }, signal: current.signal, timeout: 10_000,
       }).then(({ data }) => {
         if (current.signal.aborted) return
-        const next = data.authenticated === true && data.permissions ? data : 'signedOut'
-        setAccess(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next)
-      }).catch(error => {
-        if (!current.signal.aborted) {
-          setAccess(error.response?.status === 401 ? 'signedOut' : 'unavailable')
+        if (!data.authenticated || !data.permissions) {
+          endSession(heldAdmin)
+          return
         }
+        const allowed = data.role === 'root' || data.permissions.can_view_admin
+        if (heldAdmin && !allowed) {
+          sessionStorage.setItem('argus_access_notice', revokedText)
+          location.replace('/')
+        }
+        heldAdmin = Boolean(allowed)
+        setAccess(previous => JSON.stringify(previous) === JSON.stringify(data) ? previous : data)
+      }).catch(error => {
+        if (current.signal.aborted) return
+        if (error.response?.status === 401) endSession(heldAdmin)
+        else setAccess(previous => typeof previous === 'object' ? previous : 'unavailable')
       }).finally(() => {
-        if (request === current) request = undefined
+        if (request !== current) return
+        request = undefined
+        if (dirty) {
+          dirty = false
+          refresh(true)
+        }
       })
     }
     function onStorage(event: StorageEvent) {
+      if (event.key === 'argus_access_revoked' && !signedOut && location.search !== '?login=1') {
+        signedOut = true
+        request?.abort()
+        setAccess('signedOut')
+        sessionStorage.setItem('argus_access_notice', revokedText)
+        location.replace('/?login=1')
+        return
+      }
       if (event.key !== 'auth_token' && event.key !== 'argus_signed_out' && event.key !== null) return
       request?.abort()
       request = undefined
-      signedOutInAnotherTab = !event.newValue || event.newValue === 'guest_session' || event.key === 'argus_signed_out'
-      if (signedOutInAnotherTab) {
-        setAccess('signedOut')
-      } else {
+      if (!event.newValue || event.newValue === 'guest_session' || event.key === 'argus_signed_out') endSession(false)
+      else {
+        signedOut = false
         setAccess('loading')
-        refresh()
+        refresh(true)
       }
     }
-
-    refresh()
-    const timer = window.setInterval(refresh, 30_000)
-    window.addEventListener('focus', refresh)
+    const fallback = () => refresh()
+    liveRefresh.current = () => refresh(true)
+    refresh(true)
+    const timer = window.setInterval(fallback, 30_000)
+    window.addEventListener('focus', fallback)
     window.addEventListener('storage', onStorage)
-    document.addEventListener('visibilitychange', refresh)
+    document.addEventListener('visibilitychange', fallback)
     return () => {
+      signedOut = true
       request?.abort()
+      liveRefresh.current = () => {}
       window.clearInterval(timer)
-      window.removeEventListener('focus', refresh)
+      window.removeEventListener('focus', fallback)
       window.removeEventListener('storage', onStorage)
-      document.removeEventListener('visibilitychange', refresh)
+      document.removeEventListener('visibilitychange', fallback)
     }
   }, [])
   return access
@@ -178,6 +223,8 @@ function AdminWorkspace({ identity, siteTheme }: {
   siteTheme: ReturnType<typeof useSiteTheme>
 }) {
   const [path, setPath] = useState(pathName)
+  const [revoked, setRevoked] = useState(false)
+  const lastAllowedPath = useRef<string | undefined>(undefined)
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('argus_admin_sidebar') === 'collapsed')
   const { timeZone, ready, version } = useArgusClock()
   const root = identity.role === 'root'
@@ -211,6 +258,14 @@ function AdminWorkspace({ identity, siteTheme }: {
   const known = groups.some(group => group.items.some(item => item.path === path))
   const title = item?.label ?? (known ? 'Доступ запрещён' : 'Раздел недоступен')
   const contentKey = JSON.stringify([identity.username, identity.role, identity.permissions, path])
+  useEffect(() => {
+    if (item) lastAllowedPath.current = path
+    else if (lastAllowedPath.current === path && known) {
+      history.replaceState(null, '', '/admin')
+      setPath('/admin')
+      setRevoked(true)
+    }
+  }, [item, known, path])
 
   useEffect(() => {
     document.title = title + ' | АРГУС Admin 2.0'
@@ -256,18 +311,22 @@ function AdminWorkspace({ identity, siteTheme }: {
             <ServerClock ready={ready} timeZone={timeZone} />
             <div className="admin-identity">
               <strong title={identity.username}>{identity.full_name || identity.username}</strong>
-              <span>{identity.role.toUpperCase()}</span>
+              <span>{identity.role_name || roleNames[identity.role] || identity.role}</span>
             </div>
             <SiteThemeButton theme={siteTheme.theme} onToggle={() => siteTheme.toggleTheme(allows('can_manage_theming'))} />
-            {(allows('can_view_admin') || allows('can_manage_kiosk')) && <ReloadScreens />}
+            {allows('can_manage_kiosk') && <ReloadScreens />}
             <a href="/" className="admin-return"><ArrowLeft size={16} aria-hidden="true" /> Расписание</a>
           </div>
         </header>
         <main className="admin-workspace" key={contentKey}>
+          {revoked && <div className="mb-3"><InlineNotice type="error">{revokedText}</InlineNotice></div>}
           <h1 className="admin-page-title">{title}</h1>
           <Suspense fallback={<p role="status">Загрузка раздела…</p>}>
             {tab === 'security' && <AdminUserManager isRoot={identity.role === 'root'} canAudit={allows('tab_audit')} />}
-            {tab && tab !== 'security' && <AdminPanel selectedTab={tab} effectiveRole={identity.role} />}
+            {tab === 'roles' && <AccessRoles isRoot={root} />}
+            {tab && tab !== 'security' && tab !== 'roles' && <AdminPanel selectedTab={tab} effectiveRole={identity.role}
+              canEditSchedule={allows('can_edit_schedule')} canManageKiosk={allows('can_manage_kiosk')}
+              canManageTheming={allows('can_manage_theming')} />}
             {path === '/admin' && <AdminOverview version={version}
               canSeeUserCount={allows('tab_security')} canMonitor={allows('tab_monitoring')} />}
             {!item && <p role="alert" className="admin-card">

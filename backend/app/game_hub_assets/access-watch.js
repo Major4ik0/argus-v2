@@ -1,22 +1,39 @@
 (() => {
   let checking = false
+  let dirty = false
+  let stop = () => {}
+  import('/argus-live-access.js').then(client => {
+    stop = client.watchArgusAccess(checkAccess)
+    window.addEventListener("pagehide", stop, { once: true })
+  }).catch(() => {})
 
   async function checkAccess() {
-    if (checking) return
+    if (checking) { dirty = true; return }
     checking = true
     try {
       const response = await fetch("/tavern/access-status", { cache: "no-store" })
       if (response.status === 404) {
-        window.location.replace("/")
+        const identity = await fetch("/api/v1/admin/me/permissions?include_missed_errors=false", { cache: "no-store" })
+        if (!identity.ok && identity.status !== 401) return
+        const signedOut = identity.status === 401 || !(await identity.json()).authenticated
+        const client = await import('/argus-live-access.js')
+        stop()
+        client.leaveProtectedPage(signedOut)
         return
       }
-      if (response.ok && (await response.json()).blocked) {
-        window.location.replace("/tavern/restricted")
+      if (response.ok) {
+        const access = await response.json()
+        if (access.blocked && location.pathname !== "/tavern/restricted") {
+          window.location.replace("/tavern/restricted")
+        } else {
+          window.dispatchEvent(new CustomEvent("argus:games-access", { detail: access }))
+        }
       }
     } catch {
       // The next check will retry a temporary network failure.
     } finally {
       checking = false
+      if (dirty) { dirty = false; void checkAccess() }
     }
   }
 

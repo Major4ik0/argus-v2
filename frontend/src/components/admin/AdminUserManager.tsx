@@ -4,6 +4,8 @@ import { usersApi } from '../../api'
 import { X } from 'lucide-react'
 import { AdminUserForm, type AddAdminUser } from './AdminUserForm'
 import { UserDirectory } from './UserDirectory'
+import { emptyCatalogue, fetchCatalogue } from './accessControl'
+import { BulkAccess } from './BulkAccess'
 import { UserDetails } from './UserDetails'
 import type { AdminUserItem } from './types'
 
@@ -33,6 +35,19 @@ function UserDrawer({ title, children, close }: { title: string; children: React
 export default function AdminUserManager({ isRoot, canAudit }: { isRoot: boolean; canAudit: boolean }) {
   const [selection, setSelection] = useState<{ username: string } | 'add' | null>(null)
   const [revision, setRevision] = useState(0)
+  const [catalogue, setCatalogue] = useState(emptyCatalogue)
+  const [selected, setSelected] = useState<string[]>([])
+  useEffect(() => {
+    const request = new AbortController()
+    fetchCatalogue(request.signal).then(result => {
+      if (!request.signal.aborted) setCatalogue(result)
+    }).catch(() => {})
+    return () => request.abort()
+  }, [])
+  const toggle = useCallback((username: string) => {
+    setSelected(current => current.includes(username) ? current.filter(name => name !== username)
+      : current.length < 100 ? [...current, username].sort() : current)
+  }, [])
   const close = useCallback(() => setSelection(null), [])
   const open = useCallback((username: string) => setSelection({ username }), [])
   const openCreate = useCallback(() => setSelection('add'), [])
@@ -51,12 +66,17 @@ export default function AdminUserManager({ isRoot, canAudit }: { isRoot: boolean
   }
 
   return <>
-    <UserDirectory revision={revision} onOpen={open} onCreate={openCreate} />
+    <div className="space-y-4">
+      {selected.length > 0 && <BulkAccess key={JSON.stringify(selected)} catalogue={catalogue} names={selected} isRoot={isRoot}
+        onClear={() => setSelected([])} onApply={refresh} />}
+      <UserDirectory revision={revision} onOpen={open} onCreate={openCreate}
+        selected={selected} onToggle={toggle} roles={catalogue.roles} />
+    </div>
     {selection === 'add' && <UserDrawer title="Добавление пользователя" close={close}>
-      <AdminUserForm isActorRoot={isRoot} handleAddAdmin={addUser} />
+      <AdminUserForm isActorRoot={isRoot} handleAddAdmin={addUser} roles={catalogue.roles} />
     </UserDrawer>}
     {selection && selection !== 'add' && <UserDrawer key={selection.username} title="Карточка пользователя" close={close}>
-      <UserDetails username={selection.username} isRoot={isRoot} canAudit={canAudit}
+      <UserDetails username={selection.username} isRoot={isRoot} canAudit={canAudit} roles={catalogue.roles}
         onProfileSaved={refresh} onDeleted={() => onDelete(selection.username)} />
     </UserDrawer>}
   </>

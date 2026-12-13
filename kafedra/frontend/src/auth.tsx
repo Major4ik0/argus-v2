@@ -1,6 +1,6 @@
 import { synchronizeClock, type ClockSample } from "./clock";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { api, ApiError, ARGUS_HOME, setApiDepartment, type Me } from "./api";
 
@@ -13,7 +13,7 @@ interface AuthState {
   departmentId: number | null;
   /** Администратор: открыть кафедру (null — закрыть). */
   openDepartment: (id: number | null) => void;
-  /** Приложение открыто из АРГУСа: вход по его токену, по паролю — только администратор. */
+  /** Приложение открыто из АРГУСа и использует его действующую сессию. */
   argus: boolean;
   /** Почему не пустили по кнопке из АРГУСа (нет входа в АРГУС, нет учётки). */
   argusMessage: string | null;
@@ -87,8 +87,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     },
     staleTime: 60_000,
+    refetchInterval: argus ? 15_000 : false,
   });
   const me = q.data ?? null;
+  useEffect(() => {
+    if (!argus || !me) return;
+    const moduleGuard = "/argus-module-guard.js";
+    void import(/* @vite-ignore */ moduleGuard).catch(() => {});
+    const liveClient = "/argus-live-access.js";
+    let dispose: (() => void) | undefined;
+    let stopped = false;
+    let pending = false;
+    let dirty = false;
+    async function refreshLive() {
+      if (stopped) return;
+      if (pending) {
+        dirty = true;
+        return;
+      }
+      pending = true;
+      try {
+        await q.refetch({ cancelRefetch: false });
+      } finally {
+        pending = false;
+        if (dirty) {
+          dirty = false;
+          void refreshLive();
+        }
+      }
+    }
+    void import(/* @vite-ignore */ liveClient).then(client => {
+      if (!stopped) dispose = client.watchArgusAccess(refreshLive);
+    }).catch(() => {});
+    return () => { stopped = true; dispose?.(); };
+  }, [argus, Boolean(me)]);
+  const previousRole = useRef(me?.role);
+  useEffect(() => {
+    if (previousRole.current && previousRole.current !== me?.role) {
+      qc.removeQueries({ predicate: query => !["me", "auth-mode"].includes(String(query.queryKey[0])) });
+      setAdminDept(null);
+    }
+    previousRole.current = me?.role;
+  }, [me?.role, qc]);
   const isAdmin = me?.role === "admin";
   const departmentId = isAdmin ? adminDept : (me?.department_id ?? null);
   // до первого запроса страницы: у администратора каждый запрос данных уходит с ?department_id=

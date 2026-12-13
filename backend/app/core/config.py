@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from pydantic import PrivateAttr
@@ -27,9 +28,17 @@ def _read_json_file(path: Path, label: str) -> Dict[str, Any]:
 
 
 def _write_json_file(path: Path, data: Dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=2, ensure_ascii=False)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(filename, path)
+    finally:
+        if os.path.exists(filename):
+            os.unlink(filename)
 
 
 def read_source_db_config_file() -> Dict[str, Any]:
@@ -172,6 +181,7 @@ class Settings(BaseSettings):
     def apply_custom_source_db_config(self, respect_env: bool = True) -> bool:
         """Применяет параметры подключения к источнику из data/source_db_config.json."""
         custom = read_source_db_config_file()
+        respect_env = respect_env and custom.get("_argus_approved") is not True
         return self._apply_mapped(
             custom,
             {
@@ -189,6 +199,7 @@ class Settings(BaseSettings):
     def apply_custom_security_config(self, respect_env: bool = True) -> bool:
         """Применяет параметры AD/LDAP из data/security_config.json (только ad_server и ad_domain)."""
         custom = read_security_config_file()
+        respect_env = respect_env and custom.get("_argus_approved") is not True
         return self._apply_mapped(
             custom,
             {
@@ -202,6 +213,7 @@ class Settings(BaseSettings):
     def apply_custom_db_config(self, respect_env: bool = True) -> bool:
         """Применяет параметры подключения из файла data/db_config.json при его наличии."""
         custom = read_db_config_file()
+        respect_env = respect_env and custom.get("_argus_approved") is not True
         return self._apply_mapped(
             custom,
             {

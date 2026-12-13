@@ -45,7 +45,7 @@ def _extract_display_name(conn: Connection, base_dn: str, short_user: str) -> Op
                     if text and text.lower() != short_user.lower():
                         return text
     except Exception as exc:
-        logger.debug("[AUTH LDAP] Не удалось прочитать профиль пользователя %s: %s", short_user, exc)
+        logger.debug("[AUTH LDAP] Не удалось прочитать профиль пользователя %s (%s)", short_user, type(exc).__name__)
     return None
 
 
@@ -93,13 +93,13 @@ def _is_ad_hard_rejection(code: int, message: str) -> bool:
     return any(marker in msg_lower for marker in ("data 775", "data 533", "data 532", "data 701", "data 52e"))
 
 
-def _sync_authenticate_ad_with_profile(username: str, password: str) -> Tuple[bool, Optional[str]]:
+def _sync_authenticate_ad_with_profile(username: str, password: str, config: dict | None = None) -> Tuple[bool, Optional[str]]:
     clean_user = (username or "").strip()
     if not clean_user or password is None or password == "":
         return False, None
 
-    server_ip = (getattr(settings, "ad_server", "") or "").strip()
-    domain = (getattr(settings, "ad_domain", "") or "").strip()
+    server_ip = (config["ad_server"] if config else settings.ad_server).strip()
+    domain = (config["ad_domain"] if config else settings.ad_domain).strip()
     if not server_ip or not domain:
         logger.error("[AUTH LDAP] Не заданы AD_SERVER (%r) или AD_DOMAIN (%r)", server_ip, domain)
         return False, None
@@ -163,7 +163,7 @@ def _sync_authenticate_ad_with_profile(username: str, password: str) -> Tuple[bo
                     return False, None
                 anon_conn.unbind()
         except Exception as exc:
-            logger.debug("[AUTH LDAP] Анонимный поиск пропущен (%s): %s", server_ip, exc)
+            logger.debug("[AUTH LDAP] Анонимный поиск пропущен (%s, %s)", server_ip, type(exc).__name__)
 
         # 3. Если пользователь явно указал UPN (user@domain) или Down-level (DOMAIN\user)
         if "@" in clean_user or "\\" in clean_user:
@@ -174,7 +174,7 @@ def _sync_authenticate_ad_with_profile(username: str, password: str) -> Tuple[bo
                 logger.info("[AUTH LDAP] Успешная авторизация по принципалу: %s", clean_user)
                 return True, display
             if _is_ad_hard_rejection(code, msg):
-                logger.warning("[AUTH LDAP] Отказ AD для %s (code=%s, %s)", clean_user, code, msg)
+                logger.warning("[AUTH LDAP] Отказ AD для %s (code=%s)", clean_user, code)
                 return False, None
 
         # 4. Windows Active Directory: сначала UPN <login>@<domain>, затем NETBIOS\<login>
@@ -194,7 +194,7 @@ def _sync_authenticate_ad_with_profile(username: str, password: str) -> Tuple[bo
             if code == 34:
                 break
             if _is_ad_hard_rejection(code, msg):
-                logger.warning("[AUTH LDAP] Отказ AD для %s (%s): %s", principal, code, msg)
+                logger.warning("[AUTH LDAP] Отказ AD для %s (code=%s)", principal, code)
                 return False, None
 
         # 5. OpenLDAP DNs: прямой корень и стандартные организационные подразделения
@@ -217,13 +217,13 @@ def _sync_authenticate_ad_with_profile(username: str, password: str) -> Tuple[bo
         logger.warning("[AUTH LDAP] Авторизация отклонена для %s (сервер=%s, домен=%s)", clean_user, server_ip, domain)
         return False, None
     except Exception as exc:
-        logger.error("[AUTH LDAP] Сетевая ошибка соединения с %s: %s", server_ip, exc)
+        logger.error("[AUTH LDAP] Сетевая ошибка соединения с %s (%s)", server_ip, type(exc).__name__)
         return False, None
 
 
-async def authenticate_ad_with_profile(username: str, password: str) -> Tuple[bool, Optional[str]]:
+async def authenticate_ad_with_profile(username: str, password: str, config: dict | None = None) -> Tuple[bool, Optional[str]]:
     """Асинхронная проверка учетных данных через ldap3 с возвратом (success, display_name)."""
-    return await asyncio.to_thread(_sync_authenticate_ad_with_profile, username, password)
+    return await asyncio.to_thread(_sync_authenticate_ad_with_profile, username, password, config)
 
 
 async def authenticate_ad(username: str, password: str) -> bool:

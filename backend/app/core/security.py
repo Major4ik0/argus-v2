@@ -32,8 +32,6 @@ class AuthenticatedUser:
             return False
         if self.is_superadmin or self.role == "root":
             return True
-        if self.role == "admin":
-            return bool(self.permissions.get(key, True))
         return bool(self.permissions.get(key, False))
 
 

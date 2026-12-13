@@ -42,6 +42,11 @@ done
 sql() {
   docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres -d argus_smoke "$@"
 }
+# Run the backend suite against isolated databases before starting the release app.
+docker run --pull never --rm --name "$prefix-tests" --network "$network" --workdir /app \
+  -e "ARGUS_TEST_DATABASE_URL=postgresql://postgres:release-smoke-password@argus-db:5432/argus_smoke" \
+  --entrypoint python "$image" -m unittest discover -s backend/tests -v
+
 # The production timetable is preexisting. Only the relations needed at startup
 # are provided here, with synthetic fixtures and no production data.
 sql <<'SQL'
@@ -113,15 +118,20 @@ start_app
 sql <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
-       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true}');
+       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true}'),
+       ('smoke-subject', 'user', '{}'),
+       ('smoke-live', 'admin', '{}');
 INSERT INTO public.argus_sessions (token_hash, username, expires_at)
 VALUES
  (encode(sha256(convert_to('smoke-root-token','UTF8')), 'hex'), 'smoke-root', now() + interval '10 minutes'),
- (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes');
+ (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes'),
+ (encode(sha256(convert_to('smoke-live-a','UTF8')), 'hex'), 'smoke-live', now() + interval '10 minutes'),
+ (encode(sha256(convert_to('smoke-live-b','UTF8')), 'hex'), 'smoke-live', now() + interval '10 minutes');
 SQL
 docker exec -i "$app" python - <<'PY'
 import asyncio
 import json
+import subprocess
 import time
 from pathlib import Path
 from urllib.error import HTTPError
@@ -131,7 +141,8 @@ from websockets import connect
 
 opener = build_opener(ProxyHandler({}))
 def call(path, token, body=None, method=None):
-    req = Request(f"http://127.0.0.1:8000/api/v1/admin/{path}",
+    target = path if path.startswith("/") else "/api/v1/admin/" + path
+    req = Request("http://127.0.0.1:8000" + target,
                   data=json.dumps(body).encode() if body is not None else None, method=method,
                   headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:
@@ -166,6 +177,29 @@ status, directory = call("users/page?q=smoke-admin&limit=10&sort=name", "smoke-a
 assert status == 200 and directory["total"] == 1 and directory["limit"] == 10, directory
 assert directory["items"][0]["username"] == "smoke-admin" and "permissions" not in directory["items"][0]
 assert call("users/detail?username=smoke-admin", "smoke-admin-token")[1]["permissions"]["tab_security"]
+assert call("/api/v1/sync/config", "smoke-admin-token")[0] == 403
+assert call("/api/v1/sync/test-connection", "smoke-admin-token",
+            {"host": "argus-db", "user": "postgres", "db_name": "argus_smoke"}, "POST")[0] == 403
+assert call("users/smoke-subject", "smoke-admin-token", {"role": "root"}, "PUT")[0] == 403
+assert call("users/smoke-admin/permissions", "smoke-admin-token",
+            {"permission_patch": {"tab_monitoring": False}}, "PUT")[0] == 403
+assert call("access-control/roles/root", "smoke-root-token", None, "DELETE")[0] == 403
+
+selection = {"usernames": ["smoke-subject"], "operation": "permissions", "permissions": {"tab_monitoring": True}}
+status, plan = call("access-control/bulk/preview", "smoke-root-token", selection, "POST")
+assert status == 200 and plan["count"] == 1
+status, applied = call("access-control/bulk/apply", "smoke-root-token",
+                       {**selection, "revision": plan["revision"]}, "POST")
+assert status == 200 and applied["updated"] == 1
+
+code_output = subprocess.check_output(
+    ["python", "-m", "app.cli", "get-root-code", "--actor", "smoke-root", "--user", "smoke-subject"],
+    text=True,
+)
+approval = next(line for line in code_output.splitlines() if line.startswith("ARGUS-"))
+assert call("users/smoke-subject", "smoke-root-token", {"role": "root", "root_code": approval}, "PUT")[0] == 200
+assert call("users/smoke-subject", "smoke-root-token", {"role": "user", "root_code": approval}, "PUT")[0] == 403
+
 async def check_revocation():
     async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
         status, _ = await asyncio.to_thread(
@@ -178,6 +212,32 @@ async def check_revocation():
         await asyncio.wait_for(logs.wait_closed(), timeout=12)
         assert logs.close_code == 1008
 
+async def check_live():
+    origin = "http://127.0.0.1:8000"
+    url = "ws://127.0.0.1:8000/api/v1/admin/ws/access"
+    def cookie(value):
+        return {"Cookie": "argus_session=" + value}
+
+    async with connect(url, origin=origin, additional_headers=cookie("smoke-live-a")) as first, \
+               connect(url, origin=origin, additional_headers=cookie("smoke-live-b")) as second:
+        for socket in (first, second):
+            assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
+        status, _ = await asyncio.to_thread(call, "users/smoke-live/permissions", "smoke-root-token",
+                                            {"permission_patch": {"tab_monitoring": False}}, "PUT")
+        assert status == 200
+        for socket in (first, second):
+            assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
+        status, _ = await asyncio.to_thread(call, "users/smoke-live", "smoke-root-token", {"is_active": False}, "PUT")
+        assert status == 200
+        for socket in (first, second):
+            assert json.loads(await asyncio.wait_for(socket.recv(), 3)) == {"type": "access"}
+            await asyncio.wait_for(socket.wait_closed(), timeout=3)
+            assert socket.close_code == 1008
+    assert (await asyncio.to_thread(call, "users/smoke-live", "smoke-root-token", {"is_active": True}, "PUT"))[0] == 200
+    for token in ("smoke-live-a", "smoke-live-b"):
+        assert not call("me/permissions", token)[1]["authenticated"]
+
+asyncio.run(check_live())
 asyncio.run(check_revocation())
 Path("/app/backend/data/smoke-sentinel").write_text("persistent-data")
 Path("/app/backend/uploads/smoke-sentinel").write_text("persistent-uploads")

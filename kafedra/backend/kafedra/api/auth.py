@@ -21,7 +21,8 @@ from ..security import (
     verify_password,
 )
 from ..settings import settings
-from .deps import COOKIE, DB, User
+from anyio import from_thread
+from .deps import COOKIE, DB, User, active_argus_account
 
 router = APIRouter(prefix="/api/auth", tags=["вход"])
 throttle = LoginThrottle(settings.login_attempts)
@@ -113,6 +114,8 @@ def _check_argus_user_access(login: str) -> tuple[bool, bool]:
 
 @router.post("/login")
 def login(data: LoginIn, request: Request, response: Response, db: DB) -> UserOut:
+    if settings.argus_sso:
+        raise HTTPException(403, "Войдите через АРГУС")
     key = normalize_login(data.login)
     if throttle.blocked(key):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много попыток, попробуйте через 15 минут")
@@ -179,27 +182,35 @@ NOT_IN_ARGUS = "Войдите в АРГУС под своей доменной 
 
 @router.post("/argus")
 def argus_login(data: ArgusIn, request: Request, response: Response, db: DB) -> UserOut:
-    """Вход по кнопке из АРГУСа: токен АРГУСа → доменный логин (запомнен при входе в АРГУС) → наша учётка.
-
-    Сессия всегда соответствует тому, кто сейчас вошёл в АРГУС в этом браузере: другой человек, гость
-    или выход из АРГУСа закрывают прежнюю сессию. Сессия администратора, открытая по паролю, остаётся,
-    пока в АРГУС не вошёл кто-то другой (на случай, когда AD недоступен).
-    """
+    """Начинает сеанс по действующему токену АРГУСа, связанному с доменной учётной записью."""
     if not settings.argus_sso:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Вход через АРГУС выключен")
     now = dt.datetime.now(dt.UTC)
-    digest = token_hash(data.token) if data.token else None
+    token = request.cookies.get("argus_session") or data.token
+    digest = token_hash(token) if token else None
     rec = db.get(m.ArgusToken, digest) if digest else None
     if rec is not None and rec.expires_at <= now:
         rec = None
     cookie = request.cookies.get(COOKIE)
     q = select(m.UserSession).where(m.UserSession.token_hash == token_hash(cookie)) if cookie else None
     sess = db.scalar(q) if q is not None else None
+    if rec is not None:
+        account = from_thread.run(active_argus_account, rec.login, digest)
+        if account is None:
+            raise HTTPException(403, "Доступ из АРГУСа отозван")
+    else:
+        account = None
+
+    def effective_profile(profile):
+        value = UserOut.of(profile, db.get(m.Person, profile.person_id) if profile.person_id else None)
+        if value.role == m.Role.ADMIN.value and not (account and account["permissions"].get("can_view_admin")):
+            value.role = m.Role.USER.value
+        return value
+
     if sess is not None and sess.expires_at > now and sess.user.is_active:
         same_argus = sess.argus_token_hash is not None and sess.argus_token_hash == digest
-        by_password = sess.argus_token_hash is None and (rec is None or rec.login == sess.user.login)
-        if same_argus or by_password:
-            return UserOut.of(sess.user, db.get(m.Person, sess.user.person_id) if sess.user.person_id else None)
+        if same_argus and rec is not None:
+            return effective_profile(sess.user)
     if sess is not None:  # сессия от другого входа — закрыть
         db.delete(sess)
         db.commit()
@@ -233,7 +244,7 @@ def argus_login(data: ArgusIn, request: Request, response: Response, db: DB) -> 
         raise HTTPException(status.HTTP_403_FORBIDDEN, msg)
     expires = min(rec.expires_at, now + dt.timedelta(hours=settings.session_hours))
     _open_session(db, request, response, user, expires, argus_hash=digest)
-    return UserOut.of(user, db.get(m.Person, user.person_id) if user.person_id else None)
+    return effective_profile(user)
 
 
 @router.post("/logout")

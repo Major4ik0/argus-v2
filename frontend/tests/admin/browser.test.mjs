@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { browserHarness } from '../sandbox/browserSupport.mjs'
 import { ROLE_PRESETS } from '../../src/components/admin/userRolePresets.ts'
 
-const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.6' }
+const clock = { utc: '2026-12-11T13:00:00Z', timezone: 'Europe/Moscow', version: '2.2.6.7' }
 const root = {
   authenticated: true, username: 'admin-fixture', full_name: 'Тестовый администратор',
   role: 'root', is_admin: true, is_superadmin: true, permissions: ROLE_PRESETS.root,
@@ -82,7 +82,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       })
       page.on('request', request => requests.push(new URL(request.url()).pathname))
     })
-    await context.routeWebSocket('**/api/v1/kiosk/ws', () => {})
+    await context.routeWebSocket('**/api/v1/kiosk/admin/ws', () => {})
     await context.routeWebSocket('**/api/v1/admin/ws/logs', socket => {
       assert.equal(new URL(socket.url()).search, '')
       socket.send(JSON.stringify({ type: 'INIT_LOGS', logs: [
@@ -106,7 +106,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
         }
         return route.fulfill({ json: resourceResponse })
       }
-      if (path === '/api/v1/kiosk/video_feed') {
+      if (path === '/api/v1/kiosk/admin/video-feed') {
         return route.fulfill({ contentType: 'image/svg+xml', body: cameraFrame })
       }
       if (path === '/api/v1/admin/settings' && route.request().method() === 'POST') {
@@ -159,7 +159,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     const popup = main.waitForEvent('popup')
     await main.getByRole('link', { name: 'Административный центр' }).click()
     const admin = await popup
-    await admin.routeWebSocket('**/api/v1/kiosk/ws', socket => {
+    await admin.routeWebSocket('**/api/v1/kiosk/admin/ws', socket => {
       kioskConnections++
       openCameraSockets.add(socket)
       cameraClosed = new Promise(resolve => socket.onClose(() => {
@@ -171,7 +171,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
       }))
     })
     await admin.getByRole('heading', { name: 'Главная', exact: true }).waitFor()
-    await admin.getByText('2.2.6.6', { exact: true }).waitFor()
+    await admin.getByText('2.2.6.7', { exact: true }).waitFor()
     await admin.getByText('Хранилище стенда').waitFor()
     assert.equal(new URL(admin.url()).pathname, '/admin')
     assert.equal(new URL(admin.url()).search, '')
@@ -276,7 +276,7 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.getByRole('button', { name: 'Включить тёмную тему' }).click()
     await expectDark(main, true)
     await admin.getByRole('button', { name: 'Свернуть меню' }).click()
-    await admin.getByRole('link', { name: 'Пользователи, роли и права' }).click()
+    await admin.getByRole('link', { name: 'Пользователи' }).click()
     await admin.getByText('fixture-user', { exact: true }).waitFor()
     const userSearch = admin.getByPlaceholder('Поиск по логину или ФИО')
     await userSearch.fill('unknown-user')
@@ -289,19 +289,20 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.goForward()
     await admin.getByText('fixture-user', { exact: true }).waitFor()
     await admin.goto(origin + '/admin/roles')
-    await admin.getByText('fixture-user', { exact: true }).waitFor()
+    await admin.getByRole('table', { name: 'Матрица разрешений' }).waitFor()
+    await admin.goto(origin + '/admin/users')
 
     await admin.getByRole('button', { name: 'Открыть fixture-user' }).click()
     await admin.getByRole('dialog', { name: 'Карточка пользователя' }).getByRole('combobox', { name: 'Роль', exact: true }).selectOption('root')
     await admin.getByRole('button', { name: 'Сохранить изменения' }).click()
     const rootDialog = admin.getByRole('dialog', { name: /Подтверждение назначения роли ROOT/ })
-    await rootDialog.getByPlaceholder('ARGUS-XXXX-XXXX-XXXX').waitFor()
+    await rootDialog.getByPlaceholder('ARGUS-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX').waitFor()
     assert.equal(await rootDialog.evaluate(node => getComputedStyle(node).colorScheme), 'dark')
     await rootDialog.getByRole('button', { name: 'Отмена' }).click()
 
     const pages = [
-      ['users', 'Пользователи, роли и права', 'fixture-user'],
-      ['roles', 'Пользователи, роли и права', 'fixture-user'],
+      ['users', 'Пользователи', 'fixture-user'],
+      ['roles', 'Роли и шаблоны', 'Основные модули'],
       ['settings', 'LDAP и PostgreSQL', 'Подключение к PostgreSQL (Основная база)'],
       ['schedule', 'Расписание', 'Календарь вариантов расписания (недели)'],
       ['sync', 'Импорт и синхронизация', 'Параметры селективного импорта'],
@@ -363,7 +364,9 @@ test('Admin 2.0 routes, isolated tabs, permission recheck and session lifecycle'
     await admin.getByRole('heading', { name: 'Журнал аудита', exact: true }).waitFor()
     identity = { ...root, role: 'user', permissions: ROLE_PRESETS.user }
     await admin.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await admin.getByText('У вашей учётной записи нет доступа к администрированию.').waitFor()
+    await admin.waitForURL(origin + '/')
+    await admin.getByRole('alert').getByText('Доступ отозван администратором').waitFor()
+    await admin.goto(origin + '/admin/audit')
     identity = { authenticated: false }
     await admin.evaluate(() => window.dispatchEvent(new Event('focus')))
     await admin.getByText('Сессия завершена. Войдите в АРГУС.').waitFor()

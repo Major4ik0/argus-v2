@@ -54,11 +54,15 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user['full_name'], 'New name')
 
     async def test_two_roots_cannot_remove_each_other_concurrently(self):
+        from backend.app.services.secure_approval import issue
+
+        disable_code, _ = await issue(self.first, "root-a", "disable_root", "root-b")
+        delete_code, _ = await issue(self.first, "root-b", "delete_root", "root-a")
         results = await asyncio.gather(
             self.admin1.update_user_permissions(
-                'root-b', None, is_active=False, actor_username='root-a', actor_role='root',
+                'root-b', None, is_active=False, actor_username='root-a', actor_role='root', root_code=disable_code,
             ),
-            self.admin2.delete_user('root-a', actor_username='root-b', actor_role='root'),
+            self.admin2.delete_user('root-a', actor_username='root-b', actor_role='root', root_code=delete_code),
             return_exceptions=True,
         )
         self.assertEqual(sum(isinstance(result, PermissionError) for result in results), 1, results)
@@ -306,3 +310,368 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             page=1, limit=25, sort="name", direction="asc",
         )
         self.assertEqual([row["username"] for row in page["items"]], ["c-fixture"])
+
+    async def test_stage004_code_binding_expiration_and_parallel_use(self):
+        from backend.app.services.secure_approval import consume, issue
+
+        params = {"host": "pg.fixture.test", "password": "fixture-password", "port": 5432}
+        code, _ = await issue(self.first, "root-a", "database", "primary", params)
+        async def try_code(conn, value, actor="root-a", action="database", target="primary", proposed=params):
+            async with conn.transaction():
+                return await consume(conn, value, actor, action, target, proposed)
+        self.assertFalse(await try_code(self.second, code, actor="root-b"))
+        self.assertFalse(await try_code(self.second, code, action="source_database", target="secondary"))
+        self.assertFalse(await try_code(self.second, code, proposed={**params, "port": 5433}))
+        self.assertFalse(await try_code(self.second, code, target="wrong"))
+        self.assertEqual(sorted(await asyncio.gather(try_code(self.first, code), try_code(self.second, code))), [False, True])
+        # A separate initiator exercises expiration after the first window reached its limit.
+        stale, _ = await issue(self.first, "root-b", "grant_root", "subject")
+        await self.first.execute("UPDATE public.argus_system_codes SET expires_at = NOW() - INTERVAL '1 second' WHERE purpose='grant_root'")
+        self.assertFalse(await try_code(self.second, stale, actor="root-b", action="grant_root", target="subject", proposed=None))
+        audit = await self.first.fetchval("SELECT string_agg(details_json::text, ' ') FROM public.argus_audit_log")
+        self.assertIn("declined", audit)
+        self.assertIn("confirmed", audit)
+        self.assertNotIn(code, audit)
+        self.assertNotIn(params["password"], audit)
+
+    async def test_stage004_attempt_limit_persists_on_rejected_account_changes(self):
+        from backend.app.services.secure_approval import issue
+
+        owner = dict(actor_username="root-a", actor_role="root")
+        for _ in range(6):
+            with self.assertRaises(PermissionError):
+                await self.admin1.update_user_permissions(
+                    "subject", None, role="root", root_code="ARGUS-INVALID", **owner,
+                )
+        valid, _ = await issue(self.first, "root-a", "grant_root", "subject")
+        with self.assertRaises(PermissionError):
+            await self.admin1.update_user_permissions("subject", None, role="root", root_code=valid, **owner)
+        self.assertEqual(await self.first.fetchval(
+            "SELECT attempts FROM public.argus_approval_attempts WHERE initiator='root-a'"), 7)
+        self.assertEqual((await self.admin1.get_user_by_username("subject"))["role"], "user")
+
+    async def test_stage004_legacy_migration_and_inheritance(self):
+        import json
+
+        await self.first.execute("UPDATE public.argus_users SET permissions=$1::jsonb WHERE username='subject'",
+                                 json.dumps({"tab_monitoring": True, "can_view_journal": False}))
+        before = (await self.admin1.get_user_by_username("subject"))["permissions"]
+        with patch("backend.app.services.admin_service.os.path.exists", return_value=False):
+            await self.admin1.init_tables_and_seed()
+        migrated = await self.admin1.get_user_by_username("subject")
+        self.assertEqual(before, migrated["permissions"])
+        self.assertEqual(migrated["permission_overrides"]["tab_monitoring"], True)
+        await self.first.execute("""
+            INSERT INTO public.argus_roles (id,name,permissions) VALUES ('role_fixture','Fixture role','{"tab_logs":true}')
+        """)
+        kwargs = dict(actor_username="root-a", actor_role="root")
+        assigned = await self.admin1.update_user_permissions("subject", None, role="role_fixture", **kwargs)
+        self.assertEqual(assigned["permission_overrides"], migrated["permission_overrides"])
+        self.assertTrue(assigned["permissions"]["tab_logs"])
+        reset = await self.admin1.update_user_permissions("subject", None, reset_permissions=True, **kwargs)
+        self.assertEqual(reset["permission_overrides"], {})
+        self.assertFalse(reset["permissions"]["tab_monitoring"])
+        self.assertTrue(reset["permissions"]["tab_logs"])
+        await self.first.execute("UPDATE public.argus_roles SET permissions='{}' WHERE id='role_fixture'")
+        self.assertFalse((await self.admin2.get_user_by_username("subject"))["permissions"]["tab_logs"])
+
+    async def test_stage004_direct_api_delegation_catalogue_and_bulk(self):
+        from contextlib import asynccontextmanager
+
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from backend.app.api.v1 import admin, sync
+        from backend.app.services import protected_config
+
+        await self.admin1.remember_session("actor-root", "root-a")
+        manager = dict(actor_username="root-a", actor_role="root")
+        await self.admin1.update_user_permissions("admin-a", {"tab_logs": False}, merge_permissions=True, **manager)
+        await self.admin1.remember_session("actor-admin", "admin-a")
+        async def connection():
+            yield self.second
+        @asynccontextmanager
+        async def auth_connection():
+            yield self.second
+
+        config_db = patch.object(protected_config, "db_connection", auth_connection)
+        config_db.start()
+        self.addCleanup(config_db.stop)
+        app = FastAPI()
+        app.include_router(admin.router)
+        app.include_router(sync.router, prefix="/sync")
+        app.dependency_overrides[admin.get_db_connection] = connection
+        root = {"Authorization": "Bearer actor-root"}
+        delegated = {"Authorization": "Bearer actor-admin"}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for path, body in (
+                ("/users/add", {"username": "denied", "role": "root"}),
+                ("/users/subject", {"role": "root"}),
+                ("/users/admin-a/permissions", {"permission_patch": {"tab_logs": True}}),
+                ("/users/subject/permissions", {"permission_patch": {"tab_logs": True}}),
+                ("/users/subject/permissions", {"permission_patch": {"tab_security": True}}),
+                ("/sync/config", {"host": "pg.fixture.test", "user": "fixture", "db_name": "fixture"}),
+                ("/sync/test-connection", {"host": "pg.fixture.test", "user": "fixture", "db_name": "fixture"}),
+            ):
+                method = "POST" if path.endswith(("add", "test-connection")) else "PUT"
+                response = await client.request(method, path, headers=delegated, json=body)
+                self.assertEqual(response.status_code, 403, (path, response.text))
+            self.assertEqual((await client.delete("/access-control/roles/root", headers=root)).status_code, 403)
+            created = await client.post("/access-control/roles", headers=root, json={"name": "Fixture", "permissions": {"tab_monitoring": True}})
+            self.assertEqual(created.status_code, 201, created.text)
+            identifier = created.json()["id"]
+            config = "/access-control/bulk/"
+            body = {"operation": "role", "role": identifier, "usernames": ["subject"]}
+            preview = await client.post(config + "preview", headers=root, json=body)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            await self.admin1.update_user_permissions("subject", None, full_name="Concurrent update", **manager)
+            self.assertEqual((await client.post(config + "apply", headers=root, json={
+                **body, "revision": preview.json()["revision"],
+            })).status_code, 409)
+            preview = await client.post(config + "preview", headers=root, json=body)
+            updated = await client.post(config + "apply", headers=root, json={
+                **body, "revision": preview.json()["revision"],
+            })
+            self.assertEqual(updated.json()["updated"], 1, updated.text)
+            self.assertEqual((await client.delete(f"/access-control/roles/{identifier}", headers=root)).status_code, 409)
+            template = await client.post("/access-control/templates", headers=root,
+                                         json={"name": "Audit fixture", "permissions": {"tab_audit": True}})
+            self.assertEqual(template.status_code, 201, template.text)
+            copied = await client.post(f"/access-control/templates/{template.json()['id']}/copy",
+                                       headers=root, json={"name": "Copy fixture"})
+            self.assertEqual(copied.status_code, 201, copied.text)
+            body = {"operation": "template", "template": copied.json()["id"], "usernames": ["subject"]}
+            preview = await client.post(config + "preview", headers=root, json=body)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            updated = await client.post(config + "apply", headers=root, json={**body, "revision": preview.json()["revision"]})
+            self.assertEqual(updated.json()["updated"], 1, updated.text)
+            self.assertEqual((await client.post(config + "preview", headers=root, json={
+                "operation": "copy", "source": "root-b", "keys": ["tab_security"], "usernames": ["subject"],
+            })).status_code, 403)
+            for op in ("role", "disable"):
+                self.assertEqual((await client.post(config + "preview", headers=root, json={
+                    "operation": op, "role": "root", "usernames": ["root-b"],
+                })).status_code, 403)
+
+    async def test_stage004_bad_service_credentials_leave_previous_configuration(self):
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from backend.app.api.v1 import admin, sync
+        from backend.app.services import protected_config
+        from backend.app.services.secure_approval import issue
+
+        await self.admin1.remember_session("service-root", "root-a")
+        async def dependency():
+            yield self.second
+
+        @asynccontextmanager
+        async def connection():
+            yield self.second
+
+        app = FastAPI()
+        app.include_router(admin.router)
+        app.include_router(sync.router, prefix="/sync")
+        app.dependency_overrides[admin.get_db_connection] = dependency
+        from urllib.parse import urlsplit
+        database_url = urlsplit(os.environ["ARGUS_TEST_DATABASE_URL"])
+        postgres = {"host": database_url.hostname or "127.0.0.1", "port": database_url.port or 5432,
+                    "user": database_url.username or "postgres", "db_name": self.database,
+                    "password": "incorrect fixture password"}
+        directory = {"ad_server": "ldap.fixture.test", "ad_domain": "fixture.test"}
+        writes = []
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for action, target, path, method, params, extra in (
+                ("database", "primary", "/database/save", "POST", postgres, {}),
+                ("source_database", "secondary", "/sync/config", "PUT", {**postgres, "enabled": True}, {}),
+                ("ldap", "directory", "/security/config", "POST", directory, {"verification_password": "fixture password"}),
+            ):
+                code, _ = await issue(self.first, "root-a", action, target, params)
+                headers = {"Authorization": "Bearer service-root", "X-Argus-Approval": code}
+                with patch.object(protected_config, "db_connection", connection), patch.object(
+                    admin, "authenticate_ad_with_profile", AsyncMock(return_value=(False, None))
+                ), patch.object(admin, "write_db_config_file", writes.append), patch.object(
+                    admin, "write_security_config_file", writes.append
+                ), patch.object(sync, "write_source_db_config_file", writes.append):
+                    response = await client.request(method, path, json={**params, **extra}, headers=headers)
+                self.assertEqual(response.status_code, 422, (path, response.text))
+                self.assertNotIn("incorrect fixture password", response.text)
+        self.assertEqual(writes, [])
+
+    async def test_stage004_directory_and_bounded_selection_at_scale(self):
+        import json
+        import math
+        import time
+
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from backend.app.api.v1 import admin
+
+        await self.admin1.remember_session("scale-root", "root-a")
+
+        async def connection():
+            yield self.second
+
+        app = FastAPI()
+        app.include_router(admin.router)
+        app.dependency_overrides[admin.get_db_connection] = connection
+        headers = {"Authorization": "Bearer scale-root"}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+            for size in (5000, 10000):
+                await self.first.execute("""
+                    INSERT INTO public.argus_users (username, full_name)
+                    SELECT 'stage4-load-' || i, 'Синтетический пользователь ' || i
+                    FROM generate_series($1::int, $2::int) AS i
+                """, size - 4999, size)
+                await self.first.execute("ANALYZE public.argus_users")
+                directory = "/users/page?q=stage4-load-&limit=25&sort=login"
+                await client.get(directory)
+                elapsed = []
+                for _ in range(24):
+                    started = time.perf_counter()
+                    response = await client.get(directory)
+                    elapsed.append((time.perf_counter() - started) * 1000)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["total"], size)
+                    self.assertEqual(len(response.json()["items"]), 25)
+                elapsed.sort()
+                preview = "/access-control/bulk/preview"
+                body = {"operation": "permissions", "permissions": {"tab_monitoring": True},
+                        "usernames": [f"stage4-load-{i}" for i in range(size - 99, size + 1)]}
+                started = time.perf_counter()
+                plan = await client.post(preview, json=body)
+                preview_ms = (time.perf_counter() - started) * 1000
+                self.assertEqual(plan.status_code, 200, plan.text)
+                self.assertEqual(plan.json()["count"], 100)
+                started = time.perf_counter()
+                applied = await client.post("/access-control/bulk/apply", json={**body, "revision": plan.json()["revision"]})
+                apply_ms = (time.perf_counter() - started) * 1000
+                self.assertEqual(applied.status_code, 200, applied.text)
+                self.assertEqual(applied.json()["updated"], 100)
+                self.assertEqual((await client.post(preview, json={
+                    **body, "usernames": [*body["usernames"], "subject"],
+                })).status_code, 422)
+                print("STAGE004_SCALE", json.dumps({
+                    "size": size, "bytes": len(response.content), "p50_ms": round(elapsed[11], 2),
+                    "p95_ms": round(elapsed[math.ceil(.95 * len(elapsed)) - 1], 2),
+                    "preview_100_ms": round(preview_ms, 2), "apply_100_ms": round(apply_ms, 2),
+                }), flush=True)
+
+    async def test_stage004_primary_database_prepares_backup_before_switch(self):
+        from contextlib import asynccontextmanager
+        from urllib.parse import unquote, urlsplit
+        from unittest.mock import AsyncMock, Mock
+
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from backend.app.api.v1 import admin
+        from backend.app.services import protected_config
+        from backend.app.services.secure_approval import issue
+
+        database_url = urlsplit(os.environ["ARGUS_TEST_DATABASE_URL"])
+        if not database_url.hostname:
+            self.skipTest("requires TCP credentials for the candidate PostgreSQL pool")
+        await self.first.execute("""
+            CREATE TABLE public.kiosk_settings (key text);
+            CREATE TABLE public.nnz_schedule (sheid integer);
+        """)
+        await self.admin1.remember_session("switch-fixture-root", "root-a")
+
+        @asynccontextmanager
+        async def connection():
+            yield self.second
+
+        async def dependency():
+            yield self.second
+
+        app = FastAPI()
+        app.include_router(admin.router)
+        app.dependency_overrides[admin.get_db_connection] = dependency
+        postgres = {
+            "host": database_url.hostname, "port": database_url.port or 5432,
+            "user": unquote(database_url.username or "postgres"), "db_name": self.database,
+            "password": unquote(database_url.password or ""),
+        }
+        code, _ = await issue(self.first, "root-a", "database", "primary", postgres)
+        writes = []
+        previous_pool = Mock(close=AsyncMock())
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with patch.object(protected_config, "db_connection", connection), patch.object(
+                admin.db_module, "pool", previous_pool
+            ), patch.object(type(admin.settings), "apply_custom_db_config"), patch.object(
+                admin, "_write_json_file", lambda path, data: writes.append((path.name, data))
+            ), patch.object(
+                admin, "write_db_config_file", lambda data: writes.append(("db_config.json", data))
+            ), patch.object(admin.face_recognition_service, "load_biometrics_from_db", AsyncMock()):
+                try:
+                    response = await client.post("/database/save", json=postgres, headers={
+                        "Authorization": "Bearer switch-fixture-root", "X-Argus-Approval": code,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertNotEqual(admin.db_module.pool, previous_pool)
+                    async with admin.db_module.pool.acquire() as candidate:
+                        self.assertEqual(await candidate.fetchval("SELECT current_database()"), self.database)
+                    previous_pool.close.assert_awaited_once()
+                    self.assertEqual([name for name, _ in writes], ["db_config.previous.json", "db_config.json"])
+                    self.assertEqual(writes[1][1], {**postgres, "_argus_approved": True})
+                finally:
+                    if admin.db_module.pool is not previous_pool:
+                        await admin.db_module.pool.close()
+
+    async def test_live_notifications_commit_rollback_and_old_sessions(self):
+        import json
+
+        notices = asyncio.Queue()
+
+        def notified(_conn, _pid, _channel, payload):
+            notices.put_nowait(json.loads(payload))
+
+        await self.second.add_listener("argus_access_changed", notified)
+        self.addAsyncCleanup(self.second.remove_listener, "argus_access_changed", notified)
+        await self.admin1.remember_session("live-a-fixture", "subject")
+        await self.admin1.remember_session("live-b-fixture", "subject")
+        with self.assertRaises(RuntimeError):
+            async with self.first.transaction():
+                await self.first.execute("UPDATE public.argus_users SET is_active=false WHERE username='subject'")
+                self.assertTrue(notices.empty())
+                raise RuntimeError("fixture rollback")
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(notices.get(), .15)
+        self.assertEqual(await self.admin1.resolve_session("live-a-fixture"), "subject")
+        await self.first.execute("UPDATE public.argus_users SET is_active=false WHERE username='subject'")
+        self.assertEqual(await asyncio.wait_for(notices.get(), 2), {"user": "subject"})
+        with self.assertRaises(PermissionError):
+            await self.admin1.remember_session("after-disable-fixture", "subject")
+        await self.first.execute("UPDATE public.argus_users SET is_active=true WHERE username='subject'")
+        self.assertIsNone(await self.admin1.resolve_session("live-a-fixture"))
+        self.assertIsNone(await self.admin1.resolve_session("live-b-fixture"))
+        await self.admin1.remember_session("new-login-fixture", "subject")
+        self.assertEqual(await self.admin1.resolve_session("new-login-fixture"), "subject")
+
+    async def test_live_parallel_changes_emit_separate_account_and_role_updates(self):
+        import json
+
+        notices = asyncio.Queue()
+
+        def notified(_conn, _pid, _channel, payload):
+            notices.put_nowait(json.loads(payload))
+
+        await self.second.add_listener("argus_access_changed", notified)
+        self.addAsyncCleanup(self.second.remove_listener, "argus_access_changed", notified)
+        await self.first.execute("""
+            INSERT INTO public.argus_roles (id,name,permissions) VALUES ('role_fixture','Fixture','{}')
+        """)
+        import asyncpg
+        another = await asyncpg.connect(os.environ["ARGUS_TEST_DATABASE_URL"], database=self.database)
+        self.addAsyncCleanup(another.close)
+        await asyncio.gather(
+            self.first.execute("UPDATE public.argus_users SET role='laborant' WHERE username='subject'"),
+            another.execute("UPDATE public.argus_roles SET permissions='{\"tab_audit\":true}' WHERE id='role_fixture'"),
+        )
+        events = [await asyncio.wait_for(notices.get(), 2) for _ in range(2)]
+        self.assertCountEqual(events, [{"user": "subject"}, {"role": "role_fixture"}])

@@ -78,6 +78,7 @@ def resolve_local_photo_path(file_path: str) -> Optional[str]:
 @router.get("/{teacher_id}/photos", response_model=List[TeacherPhotoItem], summary="Список всех фотографий преподавателя")
 async def get_teacher_photos(
     teacher_id: int,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Возвращает список всех фотографий преподавателя с отметкой об основной."""
@@ -106,6 +107,7 @@ async def get_teacher_photos(
 @router.get("/photos/{photo_id}/image", summary="Получить изображение фотографии (с диска или из PostgreSQL)")
 async def get_teacher_photo_image(
     photo_id: int,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     row = await conn.fetchrow(
