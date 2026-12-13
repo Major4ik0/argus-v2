@@ -5,6 +5,7 @@ set -Eeuo pipefail
 image=${1:?Usage: smoke-docker-release.sh IMAGE}
 pg_image=${ARGUS_SMOKE_PG_IMAGE:-postgres:16-alpine}
 rtsp_image=${ARGUS_SMOKE_RTSP_IMAGE:-bluenviron/mediamtx:1-ffmpeg}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 for dependency in "$image" "$pg_image" "$rtsp_image"; do
   docker image inspect "$dependency" >/dev/null
 done
@@ -24,7 +25,7 @@ cleanup() {
     done
   fi
   docker exec "$app" chown -R "$(id -u):$(id -g)" /app/backend/data /app/backend/uploads >/dev/null 2>&1 || true
-  docker rm -fv "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
+  docker rm -fv "$app-load" "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -rf "$scratch" || true
 }
@@ -80,8 +81,11 @@ start_app() {
     --mount "type=bind,src=$scratch/data,dst=/app/backend/data" \
     --mount "type=bind,src=$scratch/uploads,dst=/app/backend/uploads" \
     --mount "type=bind,src=$scratch/models,dst=/app/models,readonly" "$image" >/dev/null
-  docker exec -i "$app" python - <<'PY'
+  local started_at
+  started_at=$(docker inspect --format '{{.State.StartedAt}}' "$app")
+  docker exec -i "$app" python - "$started_at" <<'PY'
 import json
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -91,12 +95,16 @@ opener = build_opener(ProxyHandler({}))
 def request(path):
     return opener.open("http://127.0.0.1:8000" + path, timeout=3).read()
 
-for _ in range(60):
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
     try:
         health = json.loads(request("/api/v1/health"))
-        break
+        if health.get("database") == "connected":
+            ready = time.time()
+            break
     except OSError:
-        time.sleep(1)
+        pass
+    time.sleep(.1)
 else:
     raise RuntimeError("ARGUS did not reach readiness")
 
@@ -111,10 +119,14 @@ assert json.loads(request("/kafedra/api/auth/mode"))["argus"] is True
 assert request("/journal/login")
 assert not Path("/dev/video0").exists()
 assert Path("/app/models/sentinel").read_text().strip() == "smoke-model-mount"
+print(round((ready - datetime.fromisoformat(sys.argv[1]).timestamp()) * 1000))
 PY
 }
 
-start_app
+startup_ms=$(start_app)
+if [[ -n ${ARGUS_SMOKE_METRICS_FILE:-} ]]; then
+  python3 "$script_dir/measure-docker-smoke.py" "$app" "$image" "$network" "$startup_ms" "$ARGUS_SMOKE_METRICS_FILE" "$pg_image" "$rtsp_image"
+fi
 sql <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
