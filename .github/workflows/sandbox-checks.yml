@@ -24,9 +24,13 @@ permissions:
 jobs:
   sandbox:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['9.6.23-alpine', '12-alpine', '16-alpine']
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_PASSWORD: argus_fixture
         ports:
@@ -66,6 +70,18 @@ jobs:
         env:
           ARGUS_TEST_DATABASE_URL: postgresql://postgres:argus_fixture@127.0.0.1:5432/postgres
         run: python -m unittest discover -s backend/tests -p 'test_*.py'
+      - name: Upgrade fixtures from published releases
+        working-directory: .
+        env:
+          ARGUS_TEST_DATABASE_URL: postgresql://postgres:argus_fixture@127.0.0.1:5432/postgres
+        run: |
+          tags=()
+          for patch in {3..9}; do
+            ref="refs/tags/v2.2.6.$patch"
+            tags+=("$ref:$ref")
+          done
+          git fetch --depth=1 origin "${tags[@]}"
+          python -m backend.tests.verify_release_upgrades
       - name: Real Live Access, session and protected module browser checks
         working-directory: .
         env:
@@ -75,3 +91,10 @@ jobs:
           python -m backend.tests.run_live_access_browser
           ARGUS_TEST_MODULES=1 python -m backend.tests.run_live_access_browser
           ARGUS_TEST_NETWORK=1 python -m backend.tests.run_live_access_browser
+      - name: System logs browser regression on PostgreSQL 9.6.23
+        if: matrix.postgres == '9.6.23-alpine'
+        working-directory: .
+        env:
+          ARGUS_TEST_DATABASE_URL: postgresql://postgres:argus_fixture@127.0.0.1:5432/postgres
+          ARGUS_TEST_LOGS: '1'
+        run: python -m backend.tests.run_live_access_browser

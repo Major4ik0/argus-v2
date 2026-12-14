@@ -18,7 +18,7 @@ from websockets.asyncio.client import connect
 from backend.app.api.v1.admin import router as admin_router
 from backend.app.api.v1.schedule import router as schedule_router
 from backend.app.core import database
-from backend.app.services.admin_service import AdminService
+from backend.app.services.admin_service import AdminService, token_digest
 from backend.app.services.session_manager import session_maintenance
 
 PORT = 18773
@@ -142,9 +142,6 @@ async def main():
                     SELECT 'subject-' || i, 'Сотрудник ' || i, 'user' FROM generate_series(0, 9999) i;
                     INSERT INTO public.argus_users (username, full_name, role)
                     VALUES ('benchmark-root', 'Администратор стенда', 'root');
-                    INSERT INTO public.argus_sessions (token_hash, username, expires_at)
-                    SELECT encode(sha256(convert_to('fixture-' || i, 'UTF8')), 'hex'),
-                           'subject-' || i, now() + interval '1 hour' FROM generate_series(0, 9999) i;
                     CREATE TABLE public.nnz_schedule_variants (sh_var_id int, sh_var_name text, s_year_id int);
                     CREATE TABLE public.argus_variant_calendar (variant_id int, week_start date, week_end date);
                     CREATE TABLE public.nnz_schedule (
@@ -169,8 +166,13 @@ async def main():
                     INSERT INTO public.nnz_schedule
                         SELECT i, 1, ARRAY[1], ARRAY[1], i % 200 + 1, i % 5 + 1, 1, 1, 1, 1, 1
                         FROM generate_series(1, 50) i;
-                    ANALYZE;
                 """)
+                await conn.execute("""
+                    INSERT INTO public.argus_sessions (token_hash, username, expires_at)
+                    SELECT digest, 'subject-' || (ordinal - 1), now() + interval '1 hour'
+                    FROM unnest($1::varchar[]) WITH ORDINALITY AS tokens(digest, ordinal);
+                """, [token_digest(f"fixture-{index}") for index in range(10_000)])
+                await conn.execute("ANALYZE")
                 await AdminService(conn).remember_session("benchmark-root", "benchmark-root")
                 server = subprocess.Popen(
                     [sys.executable, "-m", "backend.tests.benchmark_sessions", "serve"],

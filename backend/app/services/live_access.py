@@ -84,7 +84,7 @@ async def install_access_triggers(conn):
 
             DROP TRIGGER IF EXISTS argus_account_access ON public.argus_users;
             CREATE TRIGGER argus_account_access AFTER UPDATE OR DELETE ON public.argus_users
-                FOR EACH ROW EXECUTE FUNCTION public.argus_notify_account_access();
+                FOR EACH ROW EXECUTE PROCEDURE public.argus_notify_account_access();
 
             CREATE OR REPLACE FUNCTION public.argus_notify_role_access() RETURNS trigger
             LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
@@ -97,7 +97,7 @@ async def install_access_triggers(conn):
 
             DROP TRIGGER IF EXISTS argus_role_access ON public.argus_roles;
             CREATE TRIGGER argus_role_access AFTER UPDATE OF permissions ON public.argus_roles
-                FOR EACH ROW EXECUTE FUNCTION public.argus_notify_role_access();
+                FOR EACH ROW EXECUTE PROCEDURE public.argus_notify_role_access();
 
             SELECT set_config('argus.session_end', 'account_disabled', true);
             DELETE FROM public.argus_sessions AS s USING public.argus_users AS u

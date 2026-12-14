@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           version=$(cat VERSION)
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){3,4}$ ]]
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -56,12 +56,20 @@ jobs:
       - name: Preload disposable smoke dependencies
         run: |
           docker pull postgres:16-alpine
+          docker pull postgres:9.6.23-alpine
           docker pull bluenviron/mediamtx:1-ffmpeg
 
       - name: Verify the built image without internet or a vision worker
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ARGUS_SMOKE_METRICS_FILE: ${{ runner.temp }}/argus-smoke-metrics.json
+        run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
+
+      - name: Verify PostgreSQL 9.6.23 migration recovery and embedded RTSP
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          ARGUS_SMOKE_PG_IMAGE: postgres:9.6.23-alpine
+          ARGUS_SMOKE_CHECK_RECOVERY: '1'
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
       - name: Save and checksum the tested image

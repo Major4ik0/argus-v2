@@ -30,7 +30,7 @@ from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
 from .game_hub import router as game_hub_router
 from .services.session_manager import session_maintenance
-from .services.network_policy import NetworkMiddleware, network_maintenance
+from .services.network_policy import NetworkMiddleware, network_maintenance, policy as network_policy
 from .tavern import router as tavern_router, tavern_lifespan
 
 logger = logging.getLogger("argus.main")
@@ -122,38 +122,50 @@ async def lifespan(app: FastAPI):
     face_recognition_service.set_log_callback(db_log_callback)
     face_recognition_service.set_error_callback(_camera_error_callback)
 
-    try:
-        active_pool = getattr(app.state, "db_pool", None) or db_module.pool
-        if active_pool and len(face_recognition_service.known_face_encodings) == 0:
+    async def start_configured_vision(active_pool):
+        if len(face_recognition_service.known_face_encodings) == 0:
             await face_recognition_service.load_biometrics_from_db(active_pool)
 
+        async with active_pool.acquire() as conn:
+            camera = await KioskRepository(conn).get_settings()
         if vision_mode == "embedded":
-            if active_pool:
-                async with active_pool.acquire() as conn:
-                    repo = KioskRepository(conn)
-                    settings_dict = await repo.get_settings()
-                    face_recognition_service.start(
-                        camera_source=str(settings_dict.get("camera_source", "0")),
-                        threshold=float(settings_dict.get("recognition_threshold", 0.48)),
-                        idle_timeout=int(settings_dict.get("idle_timeout", 6)),
-                        is_active=bool(settings_dict.get("is_active", True)),
-                        flip_horizontal=bool(settings_dict.get("camera_flip", True)),
-                    )
-            else:
-                face_recognition_service.start()
+            face_recognition_service.start(
+                camera_source=str(camera.get("camera_source", "0")),
+                threshold=float(camera.get("recognition_threshold", 0.48)),
+                idle_timeout=int(camera.get("idle_timeout", 6)),
+                is_active=bool(camera.get("is_active", True)),
+                flip_horizontal=bool(camera.get("camera_flip", True)),
+            )
         else:
-            if active_pool:
-                async with active_pool.acquire() as conn:
-                    repo = KioskRepository(conn)
-                    settings_dict = await repo.get_settings()
-                    face_recognition_service.camera_source = str(settings_dict.get("camera_source", "0")).strip()
-                    face_recognition_service.video_source = face_recognition_service.camera_source
+            face_recognition_service.camera_source = str(camera.get("camera_source", "0")).strip()
+            face_recognition_service.video_source = face_recognition_service.camera_source
             logger.info("Режим VISION_MODE=%s: захват камеры вынесен в отдельный воркер vision_worker.", vision_mode)
-    except Exception as e:
-        print(f"Ошибка инициализации видеоаналитики киоска: {e}")
 
-    async with tavern_lifespan(app), session_maintenance(), network_maintenance():
-        yield
+    async def start_vision_when_ready(active_pool):
+        try:
+            while active_pool is None:
+                await asyncio.sleep(5)
+                active_pool = await init_db_pool()
+            await start_configured_vision(active_pool)
+        except Exception:
+            logger.exception("Не удалось загрузить сохранённые настройки видеоаналитики киоска")
+
+    pending_vision = None
+    if db_module.pool is None:
+        logging.getLogger("uvicorn.error").warning(
+            "Запуск камеры отложен до готовности схемы PostgreSQL и загрузки настроек"
+        )
+        pending_vision = asyncio.create_task(start_vision_when_ready(None))
+    else:
+        await start_vision_when_ready(db_module.pool)
+
+    try:
+        async with tavern_lifespan(app), session_maintenance(), network_maintenance():
+            yield
+    finally:
+        if pending_vision is not None:
+            pending_vision.cancel()
+            await asyncio.gather(pending_vision, return_exceptions=True)
 
     # Действия при остановке
     await event_bus_listener.stop()
@@ -404,6 +416,9 @@ async def root():
 async def health_check():
     """Готовность подключения и служебной схемы."""
     status, payload = await db_module.readiness()
+    if status == 200 and not network_policy.ready:
+        status = 503
+        payload.update(status="unavailable", network="not_ready")
     return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 

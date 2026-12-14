@@ -28,7 +28,7 @@ def api(resource, *options, data=None):
 
 
 def version(tag):
-    return tuple(map(int, tag[1:].split("."))) if re.fullmatch(r"v\d+\.\d+\.\d+\.\d+", tag or "") else ()
+    return tuple(map(int, tag[1:].split("."))) if re.fullmatch(r"v\d+(?:\.\d+){3,4}", tag or "") else ()
 
 
 def previous_release(repo, tag):

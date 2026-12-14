@@ -4,6 +4,7 @@ import json
 import os
 import unittest
 from contextlib import asynccontextmanager
+from datetime import date
 from unittest.mock import AsyncMock, mock_open, patch
 from uuid import uuid4
 
@@ -14,15 +15,18 @@ from httpx import ASGITransport, AsyncClient
 from backend.app.api.v1 import live_access
 from backend.app.api.v1.sessions import router
 from backend.app.core import database
+from backend.app.repositories.schedule import ScheduleRepository
 from backend.app.services.admin_service import AdminService, token_digest
 
 
 LEGACY_SCHEDULE = """
-CREATE TABLE public.people (mid int PRIMARY KEY, lastname text);
+CREATE TABLE public.people (mid int PRIMARY KEY, lastname text, firstname text, patronymic text);
 CREATE TABLE public.studyyears (school_year int PRIMARY KEY, name text, number int);
 CREATE TABLE public.nnz_schedule_variants (sh_var_id int PRIMARY KEY, sh_var_name text, s_year_id int);
 CREATE TABLE public.kiosk_settings (key varchar(50) PRIMARY KEY, value text NOT NULL);
-INSERT INTO public.people VALUES (1, 'Тест');
+INSERT INTO public.people VALUES (1, 'Тест', 'Иван', '');
+INSERT INTO public.studyyears VALUES (35, '2026', 26);
+INSERT INTO public.nnz_schedule_variants VALUES (1, 'Неделя (07.12.2026)', 35);
 INSERT INTO public.kiosk_settings VALUES ('camera_source', 'synthetic');
 """
 LEGACY_AUTH = """
@@ -70,6 +74,10 @@ class SchemaReadinessTests(unittest.IsolatedAsyncioTestCase):
             ALTER TABLE public.argus_sessions ADD COLUMN public_id uuid;
             INSERT INTO public.argus_sessions VALUES
                 ('kept-digest','admin',now()+interval '1 day',now(),'fcf58066-3095-49f7-8cb9-2bf71a79da67');
+            CREATE TABLE public.argus_named_networks (
+                id bigserial PRIMARY KEY, name text NOT NULL, prefix cidr NOT NULL
+            );
+            INSERT INTO public.argus_named_networks (name, prefix) VALUES ('partial','192.0.2.0/24');
         """)
         await self.upgrade()
         before = await self.conn.fetch("SELECT token_hash, public_id FROM public.argus_sessions ORDER BY token_hash")
@@ -88,6 +96,35 @@ class SchemaReadinessTests(unittest.IsolatedAsyncioTestCase):
                          "Доменная учётная запись")
         self.assertEqual(await self.conn.fetchval("SELECT value FROM public.kiosk_settings WHERE key='camera_source'"), "synthetic")
         self.assertEqual(await self.conn.fetchval("SELECT lastname FROM public.people WHERE mid=1"), "Тест")
+        self.assertEqual(await self.conn.fetchval("""
+            SELECT host(network(prefix)) FROM public.argus_named_networks
+            WHERE id=1 AND name='partial' AND enabled AND changed_by='migration'
+        """), "192.0.2.0")
+
+    async def test_schedule_lookup_and_lessons_after_schema_upgrade(self):
+        await self.conn.execute("""
+            CREATE TABLE public.nnz_schedule (
+                sheid int PRIMARY KEY, day_of_week int, period int, gid int, cid int, pair_type_id int,
+                sh_var_id int, idcathedra int, teacher_mid int[], rid int[]
+            );
+            CREATE TABLE public.courses (cid int, alias text, title text);
+            CREATE TABLE public.eventtools (typeid int, alias text);
+            CREATE TABLE public.groupname (gid int, name text, idfaculty int);
+            CREATE TABLE public.fuculty (idfaculty int, "shortName" text, color text);
+            CREATE TABLE public.faculty_colors (idfaculty int, color text);
+            CREATE TABLE public.periods (lid int, name text);
+            CREATE TABLE public.rooms (rid int, short_name text);
+            INSERT INTO public.courses VALUES (1, 'Физика', 'Физика');
+            INSERT INTO public.rooms VALUES (1, 'А-101');
+            INSERT INTO public.nnz_schedule VALUES (11, 1, 1, 1, 1, 1, 1, 1, ARRAY[1], ARRAY[1]);
+        """)
+        await self.upgrade()
+        schedule = ScheduleRepository(self.conn)
+        day = date(2026, 12, 7)
+        self.assertEqual(await schedule.get_study_year_id_by_date(day), 35)
+        self.assertEqual(await schedule.get_sh_var_id_by_date(day), 1)
+        rows = await schedule.get_schedule(teacher_id=1, sh_var_id=1)
+        self.assertEqual([(row["sheid"], row["course_title"]) for row in rows], [(11, "Физика")])
 
     async def test_uuid_function_absent_fallback_keeps_old_insert_compatible(self):
         from backend.app.services import session_manager

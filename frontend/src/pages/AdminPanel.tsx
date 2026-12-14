@@ -31,6 +31,7 @@ import {
   testSourceDbConnection,
   fetchSyncPreview,
   executeSync,
+  fetchAdminLogs,
   fetchAuditLogs,
   fetchExcelBatches,
   rollbackExcelBatch,
@@ -226,9 +227,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [logFilter, setLogFilter] = useState('')
   const [autoscrollLogs, setAutoscrollLogs] = useState(true)
-  const [isLogWsConnected, setIsLogWsConnected] = useState(false)
+  const [logConnection, setLogConnection] = useState<'connecting' | 'live' | 'rest' | 'unavailable'>('connecting')
   const logTerminalRef = useRef<HTMLDivElement>(null)
-  const logWsRef = useRef<WebSocket | null>(null)
 
   // Вкладка 5: Безопасность и аккаунты
   const [securityConfig, setSecurityConfig] = useState({
@@ -321,24 +321,91 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
 
   const auditRequest = useRef<AbortController | null>(null)
 
-  // Подключение к WebSocket логов при переходе на вкладку логов
   useEffect(() => {
-    if (selectedTab === 'logs') {
-      connectLogWebSocket()
-    }
     if (selectedTab === 'audit') {
       loadAuditLogs(auditPage)
     }
+    return () => auditRequest.current?.abort()
+  }, [selectedTab])
+
+  useEffect(() => {
+    if (selectedTab !== 'logs') return
+
+    const lifetime = new AbortController()
+    let socket: WebSocket | undefined
+    let retry: number | undefined
+    let initialBufferDeadline: number | undefined
+
+    function accessDenied() {
+      setLogs([])
+      setLogConnection('unavailable')
+    }
+
+    async function fallBackToRest() {
+      try {
+        const { logs: recent } = await fetchAdminLogs(100, lifetime.signal)
+        if (lifetime.signal.aborted) return
+        setLogs(recent)
+        setLogConnection('rest')
+      } catch (error) {
+        if (lifetime.signal.aborted) return
+        if (axios.isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) {
+          accessDenied()
+          return
+        }
+        setLogConnection('unavailable')
+      }
+      retry = window.setTimeout(connect, 5000)
+    }
+
+    function connect() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      try {
+        socket = new WebSocket(`${protocol}//${window.location.host}/api/v1/admin/ws/logs`)
+      } catch {
+        void fallBackToRest()
+        return
+      }
+      const connection = socket
+      let initialized = false
+      initialBufferDeadline = window.setTimeout(() => connection.close(), 5000)
+      connection.onmessage = ({ data }) => {
+        try {
+          const entry = JSON.parse(data)
+          if (entry.type === 'INIT_LOGS' && Array.isArray(entry.logs)) {
+            initialized = true
+            window.clearTimeout(initialBufferDeadline)
+            setLogs(entry.logs)
+            setLogConnection('live')
+          } else if (initialized && entry.type === 'NEW_LOG' && entry.log) {
+            setLogs(previous => [...previous.slice(-499), entry.log])
+          }
+        } catch {
+          // Ignore non-JSON keepalive responses.
+        }
+      }
+      connection.onclose = ({ code }) => {
+        window.clearTimeout(initialBufferDeadline)
+        if (code === 1008) {
+          accessDenied()
+        } else {
+          setLogConnection(current => current === 'live' ? 'connecting' : current)
+          void fallBackToRest()
+        }
+      }
+    }
+
+    setLogs([])
+    setLogConnection('connecting')
+    connect()
     return () => {
-      auditRequest.current?.abort()
-      if (logWsRef.current) {
-        logWsRef.current.onmessage = null
-        logWsRef.current.onopen = null
-        logWsRef.current.onclose = null
-        logWsRef.current.onerror = null
-        logWsRef.current.close()
-        setIsLogWsConnected(false)
-        logWsRef.current = null
+      lifetime.abort()
+      window.clearTimeout(retry)
+      window.clearTimeout(initialBufferDeadline)
+      if (socket) {
+        socket.onmessage = null
+        socket.onclose = null
+        socket.close()
       }
     }
   }, [selectedTab])
@@ -368,46 +435,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
       if (!request.signal.aborted) console.error('Ошибка загрузки журнала аудита:', err)
     } finally {
       if (!request.signal.aborted) setAuditLoading(false)
-    }
-  }
-
-  const connectLogWebSocket = () => {
-    if (logWsRef.current && logWsRef.current.readyState === WebSocket.OPEN) {
-      return
-    }
-
-    try {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/admin/ws/logs`
-      const ws = new WebSocket(wsUrl)
-      logWsRef.current = ws
-
-      ws.onopen = () => {
-        setIsLogWsConnected(true)
-      }
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data)
-          if (data.type === 'INIT_LOGS' && Array.isArray(data.logs)) {
-            setLogs(data.logs)
-          } else if (data.type === 'NEW_LOG' && data.log) {
-            setLogs((prev) => [...prev.slice(-499), data.log])
-          }
-        } catch {
-          // Игнорируем технические пакеты
-        }
-      }
-
-      ws.onclose = () => {
-        setIsLogWsConnected(false)
-      }
-
-      ws.onerror = () => {
-        setIsLogWsConnected(false)
-      }
-    } catch {
-      setIsLogWsConnected(false)
     }
   }
 
@@ -1399,7 +1426,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
             activeScreensCount={activeScreensCount ?? 0}
             config={config}
             kioskStats={kioskStats}
-            isLogWsConnected={isLogWsConnected}
+            logConnection={logConnection}
             logFilter={logFilter}
             setLogFilter={setLogFilter}
             autoscrollLogs={autoscrollLogs}

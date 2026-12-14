@@ -110,7 +110,7 @@ class NetworkDatabaseTests(unittest.IsolatedAsyncioTestCase):
         owner = await asyncpg.connect(dsn)
         self.addAsyncCleanup(owner.close)
         await owner.execute(f'CREATE DATABASE "{name}"')
-        self.addAsyncCleanup(owner.execute, f'DROP DATABASE "{name}" WITH (FORCE)')
+        self.addAsyncCleanup(owner.execute, f'DROP DATABASE "{name}"')
         self.conn = await asyncpg.connect(dsn, database=name)
         self.addAsyncCleanup(self.conn.close)
         self.service = AdminService(self.conn)
