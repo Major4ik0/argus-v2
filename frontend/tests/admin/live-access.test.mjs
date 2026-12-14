@@ -85,6 +85,9 @@ test('live rights across independent browsers, role and bulk changes, reconnect 
         if (path === '/api/v1/admin/config') {
           return route.fulfill({ json: { camera_source: '0', camera_similarity_threshold: 0.45 } })
         }
+        if (path === '/api/v1/admin/logs') {
+          return real ? route.continue() : route.fulfill({ json: { total: 0, logs: [] } })
+        }
         if (path === '/api/v1/admin/health-status') return route.fulfill({ status: 503, json: {} })
         if (path === '/api/v1/kiosk/biometrics/status') return route.fulfill({ json: [] })
         if (path === '/api/v1/kiosk/admin/video-feed') {
@@ -241,5 +244,5 @@ test('live rights across independent browsers, role and bulk changes, reconnect 
     console.log('ARGUS_LIVE_MS', JSON.stringify({ real: Boolean(real), times: timings.map(value => +value.toFixed(1)) }))
     assert.ok(timings.every(value => value < 1000), String(timings))
     for (const [context] of tokens) await context.close()
-  }, { port: Number(process.env.ARGUS_LIVE_WEB_PORT || 4179), proxy: real ? { '/api': { target: real, ws: true } } : undefined })
+  }, { port: Number(process.env.ARGUS_LIVE_WEB_PORT || 4185), proxy: real ? { '/api': { target: real, ws: true } } : undefined })
 })

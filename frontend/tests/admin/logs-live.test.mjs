@@ -113,5 +113,5 @@ test('System logs use cookie authorization, the initial buffer, live delivery, R
     const authorized = await owner.request.get(origin + logsPath)
     assert.equal(authorized.status(), 200)
     assert.ok((await authorized.json()).logs.some(log => log.message.includes(marker('restricted'))))
-  }, { port: 4184, proxy: { '/api': { target: backend, ws: true } } })
+  }, { port: 4186, proxy: { '/api': { target: backend, ws: true } } })
 })

@@ -230,6 +230,7 @@ export const reloadKioskScreens = async (): Promise<{ success: boolean; message:
 
 export const fetchAdminLogs = async (limit = 100, signal?: AbortSignal): Promise<{ total: number; logs: Array<{ timestamp: string; level: string; logger?: string; message: string }> }> => {
   const { data } = await api.get('/admin/logs', { params: { limit }, signal, timeout: 5000 })
+  if (!Array.isArray(data?.logs)) throw new Error('Сервер вернул некорректный буфер логов')
   return data
 }
 
