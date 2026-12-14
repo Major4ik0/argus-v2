@@ -9,7 +9,7 @@
 
 <!-- release-version:start -->
 
-**Опубликован [`v2.2.6.8`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.8)** · **[`v2.2.6.9` на ревью](https://github.com/Major4ik0/argus-v2/pull/20)**
+**Опубликован [`v2.2.6.9`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.9)**
 
 <!-- release-version:end -->
 
@@ -106,7 +106,7 @@
 
 <!-- release-availability:start -->
 
-Сессии и предыдущие функции Admin 2.0 опубликованы в v2.2.6.8. Network Manager входит в v2.2.6.9, который проходит независимое ревью.
+В таблице перечислены функции, доступные в опубликованном v2.2.6.9.
 
 <!-- release-availability:end -->
 
@@ -137,16 +137,16 @@ flowchart LR
 
 <!-- release-metrics:start -->
 
-Измерения сборки [`v2.2.6.9` в CI](https://github.com/Major4ik0/argus-v2/actions/runs/49147077359). Лабораторный Docker smoke с синтетическими данными.
+Измерения опубликованного [`v2.2.6.9`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.9). Лабораторный Docker smoke с синтетическими данными.
 
 | Показатель | Значение |
 | --- | ---: |
-| Сжатый архив `tar.gz` | 483 394 491 байт |
-| Распакованный образ (`docker image inspect`) | 1 093 715 530 байт |
-| Артефакт GitHub Actions | 483 394 883 байт |
-| Запуск до готовности | 2,236 с |
-| Средняя RAM в простое / под нагрузкой | 152,4 / 152,5 МиБ |
-| CPU под нагрузкой, среднее / пик | 3,71 / 4,73% одного ядра |
+| Сжатый архив `tar.gz` | 483 378 195 байт |
+| Распакованный образ (`docker image inspect`) | 1 093 737 815 байт |
+| Артефакт GitHub Actions | 483 378 587 байт |
+| Запуск до готовности | 2,349 с |
+| Средняя RAM в простое / под нагрузкой | 152,6 / 152,5 МиБ |
+| CPU под нагрузкой, среднее / пик | 3,96 / 5,37% одного ядра |
 
 <!-- release-metrics:end -->
 
