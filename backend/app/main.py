@@ -152,7 +152,9 @@ async def lifespan(app: FastAPI):
 
     pending_vision = None
     if db_module.pool is None:
-        logger.warning("Запуск камеры отложен до готовности схемы PostgreSQL и загрузки настроек")
+        logging.getLogger("uvicorn.error").warning(
+            "Запуск камеры отложен до готовности схемы PostgreSQL и загрузки настроек"
+        )
         pending_vision = asyncio.create_task(start_vision_when_ready(None))
     else:
         await start_vision_when_ready(db_module.pool)

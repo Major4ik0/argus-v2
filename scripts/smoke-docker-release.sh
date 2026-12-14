@@ -158,7 +158,11 @@ assert assert_unavailable("/api/v1/health")["schema"] == "not_ready"
 assert assert_unavailable("/")["detail"] == "Сетевые правила недоступны"
 PY
   test -z "$(sql -Atc "SELECT to_regclass('public.argus_session_history')")"
-  docker logs "$app" 2>&1 | grep -F 'Запуск камеры отложен' >/dev/null
+  docker logs "$app" >"$scratch/recovery.log" 2>&1
+  grep -F 'Запуск камеры отложен' "$scratch/recovery.log" >/dev/null
+  if grep -E 'Camera index out of range|can.t open camera by index' "$scratch/recovery.log"; then
+    exit 1
+  fi
   sql -c 'ALTER TABLE public.studyyears_waiting RENAME TO studyyears'
   startup_ms=$(wait_for_app)
 else
