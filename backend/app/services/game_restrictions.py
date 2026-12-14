@@ -8,22 +8,26 @@ from ..core.time_format import format_local_timestamp
 
 
 async def ensure_game_restrictions(conn: asyncpg.Connection) -> None:
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS public.argus_game_restrictions (
-            id BIGSERIAL PRIMARY KEY,
-            kind TEXT NOT NULL CHECK (kind IN ('all', 'ip', 'user')),
-            target TEXT NOT NULL DEFAULT '',
-            ip_from INET,
-            ip_to INET,
-            starts_at TIMESTAMPTZ NOT NULL,
-            ends_at TIMESTAMPTZ,
-            enabled BOOLEAN NOT NULL DEFAULT TRUE,
-            CHECK ((kind = 'ip' AND ip_from IS NOT NULL AND ip_to IS NOT NULL)
-                OR (kind <> 'ip' AND ip_from IS NULL AND ip_to IS NULL)),
-            CHECK ((ends_at IS NOT NULL AND ends_at > starts_at)
-                OR (ends_at IS NULL AND kind = 'ip'))
-        );
-    """)
+    from .network_policy import ensure_network_schema
+
+    async with conn.transaction():
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS public.argus_game_restrictions (
+                id BIGSERIAL PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN ('all', 'ip', 'user')),
+                target TEXT NOT NULL DEFAULT '',
+                ip_from INET,
+                ip_to INET,
+                starts_at TIMESTAMPTZ NOT NULL,
+                ends_at TIMESTAMPTZ,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                CHECK ((kind = 'ip' AND ip_from IS NOT NULL AND ip_to IS NOT NULL)
+                    OR (kind <> 'ip' AND ip_from IS NULL AND ip_to IS NULL)),
+                CHECK ((ends_at IS NOT NULL AND ends_at > starts_at)
+                    OR (ends_at IS NULL AND kind = 'ip'))
+            );
+        """)
+        await ensure_network_schema(conn)
 
 
 def parse_address(value: str):
@@ -63,7 +67,7 @@ async def active_restriction(conn: asyncpg.Connection, username: str, request: R
         address = None
     rules = await conn.fetch("""
         SELECT starts_at, ends_at FROM public.argus_game_restrictions
-        WHERE enabled AND (ends_at IS NULL OR ends_at > $1)
+        WHERE network_scope IS NULL AND enabled AND (ends_at IS NULL OR ends_at > $1)
           AND (kind = 'all' OR (kind = 'user' AND target = $2)
                OR (kind = 'ip' AND family(ip_from) = family($3::text::inet)
                    AND $3::text::inet BETWEEN ip_from AND ip_to))

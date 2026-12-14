@@ -29,7 +29,8 @@ async def main():
     serving = None
     listener = None
     clean_modules = None
-    modules = os.environ.get("ARGUS_TEST_MODULES") == "1"
+    network = os.environ.get("ARGUS_TEST_NETWORK") == "1"
+    modules = network or os.environ.get("ARGUS_TEST_MODULES") == "1"
     try:
         database.pool = await asyncpg.create_pool(dsn, database=name)
         async with database.pool.acquire() as conn:
@@ -61,8 +62,20 @@ async def main():
         if not await listener.wait_ready():
             raise RuntimeError("LISTEN was not ready")
         from app.services.session_manager import session_maintenance
+        from app.services.network_policy import NetworkMiddleware, network_maintenance
 
-        app = FastAPI(version=(ROOT / "VERSION").read_text().strip(), lifespan=lambda _: session_maintenance())
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def lifespan(_):
+            if network:
+                async with session_maintenance(), network_maintenance():
+                    yield
+            else:
+                async with session_maintenance():
+                    yield
+
+        app = FastAPI(version=(ROOT / "VERSION").read_text().strip(), lifespan=lifespan)
         if modules:
             sys.path.insert(0, str(ROOT / "kafedra" / "backend"))
             from app.game_hub import router as hub_router
@@ -81,6 +94,11 @@ async def main():
             app.include_router(hub_router)
             app.include_router(tavern_router)
             attach(app)
+            if network:
+                app.add_middleware(NetworkMiddleware)
+                @app.get("/display")
+                async def display_fixture():
+                    return {"ready": True}
             async with database.pool.acquire() as conn:
                 await ensure_game_restrictions(conn)
                 await conn.execute("""
@@ -94,7 +112,8 @@ async def main():
         app.include_router(router, prefix="/api/v1/admin")
         app.include_router(kiosk_router, prefix="/api/v1/kiosk")
         port = int(os.environ.get("ARGUS_LIVE_API_PORT", 18769))
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                             proxy_headers=network, forwarded_allow_ips="127.0.0.1"))
         serving = asyncio.create_task(server.serve())
         while not server.started:
             if serving.done():
@@ -104,7 +123,7 @@ async def main():
         if modules:
             from app.tavern import ENTRY_PHRASE
             env = {**os.environ, "ARGUS_TEST_GAME_PHRASE": ENTRY_PHRASE.decode()}
-            test_file = "tests/admin/sessions-live.test.mjs"
+            test_file = "tests/admin/network-live.test.mjs" if network else "tests/admin/sessions-live.test.mjs"
         else:
             env = os.environ
             test_file = "tests/admin/live-access.test.mjs"

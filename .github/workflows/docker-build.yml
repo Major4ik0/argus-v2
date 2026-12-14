@@ -10,6 +10,10 @@ on:
       - .dockerignore
       - VERSION
       - scripts/smoke-docker-release.sh
+      - scripts/measure-docker-smoke.py
+      - scripts/release-metrics.py
+      - docs/RELEASE-METRICS.md
+      - AGENTS.md
       - backend/**
       - frontend/**
       - kafedra/**
@@ -18,10 +22,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build-and-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       release_tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -56,6 +61,7 @@ jobs:
       - name: Verify the built image without internet or a vision worker
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          ARGUS_SMOKE_METRICS_FILE: ${{ runner.temp }}/argus-smoke-metrics.json
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
       - name: Save and checksum the tested image
@@ -69,6 +75,7 @@ jobs:
           sha256sum "$archive" > "$archive.sha256"
 
       - name: Upload the tested image
+        id: image-artifact
         uses: actions/upload-artifact@v4
         with:
           name: argus-docker-${{ steps.version.outputs.tag }}
@@ -78,20 +85,60 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Measure image and compare with previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          IMAGE_ARTIFACT: ${{ steps.image-artifact.outputs.artifact-id }}
+        run: |
+          python3 scripts/release-metrics.py collect \
+            --tag "$RELEASE_TAG" --image "argus-v2:$RELEASE_TAG" \
+            --archive "argus_$RELEASE_TAG.tar.gz" --smoke "$RUNNER_TEMP/argus-smoke-metrics.json" \
+            --artifact "$IMAGE_ARTIFACT"
+
+      - name: Upload release measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-release-metrics-${{ steps.version.outputs.tag }}
+          path: |
+            release-metrics.json
+            release-metrics-summary.md
+          if-no-files-found: error
+
   publish:
     needs: build-and-smoke
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
+    concurrency:
+      group: argus-release-publication
+      cancel-in-progress: false
     steps:
+      - name: Checkout release tools
+        uses: actions/checkout@v4
+
       - name: Download the tested image
         uses: actions/download-artifact@v4
         with:
           name: argus-docker-${{ needs.build-and-smoke.outputs.release_tag }}
 
+      - name: Download release measurements
+        uses: actions/download-artifact@v4
+        with:
+          name: argus-release-metrics-${{ needs.build-and-smoke.outputs.release_tag }}
+
       - name: Verify the archive checksum
         run: sha256sum -c argus_*.tar.gz.sha256
+
+      - name: Write release description
+        run: |
+          cat > release-body.md <<'EOF'
+          Проверенный образ АРГУСа для закрытого сервера.
+          Перенос в GitLab академии, обновление через docker run и откат описаны в [инструкции](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/docker-run.md).
+
+          EOF
+          cat release-metrics-summary.md >> release-body.md
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -99,10 +146,14 @@ jobs:
           tag_name: ${{ needs.build-and-smoke.outputs.release_tag }}
           target_commitish: ${{ github.sha }}
           name: "Argus ${{ needs.build-and-smoke.outputs.release_tag }} — Готовый контейнер для сервера"
-          body: |
-            Проверенный образ АРГУСа для закрытого сервера.
-            Перенос в GitLab академии, обновление через docker run и откат описаны в [инструкции](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/docker-run.md).
+          body_path: release-body.md
           files: |
             argus_*.tar.gz
             argus_*.tar.gz.sha256
+            release-metrics.json
           fail_on_unmatched_files: true
+
+      - name: Update the metrics table and README with the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-metrics.py catalog

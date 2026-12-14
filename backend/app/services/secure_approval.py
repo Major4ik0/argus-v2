@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from .audit_service import AuditService
 
-USER_ACTIONS = {"grant_root", "revoke_root", "disable_root", "delete_root", "end_root_session"}
+USER_ACTIONS = {"grant_root", "revoke_root", "disable_root", "delete_root", "end_root_session", "network_change"}
 CONFIG_TARGETS = {"database": "primary", "source_database": "secondary", "ldap": "directory"}
 CODE_PATTERN = re.compile(r"ARGUS-(?:[0-9A-F]{8}-){3}[0-9A-F]{8}")
 
@@ -41,7 +41,7 @@ async def issue(conn, actor, purpose, target, params=None, *, ttl=300):
         raise ValueError("Недопустимое действие или объект")
     if not actor or not target or len(target) > 100 or not 1 <= ttl <= 900:
         raise ValueError("Проверьте инициатора, объект и срок подтверждения")
-    if (purpose in CONFIG_TARGETS or purpose == "end_root_session") != isinstance(params, dict):
+    if (purpose in CONFIG_TARGETS or purpose in {"end_root_session", "network_change"}) != isinstance(params, dict):
         raise ValueError("Для подтверждения настройки передайте её параметры")
     active = await conn.fetchval(
         "SELECT is_active AND role = 'root' FROM public.argus_users WHERE lower(username) = $1", actor,

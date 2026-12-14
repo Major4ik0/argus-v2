@@ -22,6 +22,10 @@ def watch(username, session_id=None):
 
 
 async def invalidate(payload):
+    if payload.get("network"):
+        from .network_policy import refresh
+        await refresh()
+        return
     if username := payload.get("user"):
         session = payload.get("session")
         for signal, identifier in tuple(_clients.get(username, {}).items()):

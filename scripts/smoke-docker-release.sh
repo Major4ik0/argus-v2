@@ -5,6 +5,7 @@ set -Eeuo pipefail
 image=${1:?Usage: smoke-docker-release.sh IMAGE}
 pg_image=${ARGUS_SMOKE_PG_IMAGE:-postgres:16-alpine}
 rtsp_image=${ARGUS_SMOKE_RTSP_IMAGE:-bluenviron/mediamtx:1-ffmpeg}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 for dependency in "$image" "$pg_image" "$rtsp_image"; do
   docker image inspect "$dependency" >/dev/null
 done
@@ -24,7 +25,7 @@ cleanup() {
     done
   fi
   docker exec "$app" chown -R "$(id -u):$(id -g)" /app/backend/data /app/backend/uploads >/dev/null 2>&1 || true
-  docker rm -fv "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
+  docker rm -fv "$app-load" "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -rf "$scratch" || true
 }
@@ -80,8 +81,11 @@ start_app() {
     --mount "type=bind,src=$scratch/data,dst=/app/backend/data" \
     --mount "type=bind,src=$scratch/uploads,dst=/app/backend/uploads" \
     --mount "type=bind,src=$scratch/models,dst=/app/models,readonly" "$image" >/dev/null
-  docker exec -i "$app" python - <<'PY'
+  local started_at
+  started_at=$(docker inspect --format '{{.State.StartedAt}}' "$app")
+  docker exec -i "$app" python - "$started_at" <<'PY'
 import json
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -91,16 +95,21 @@ opener = build_opener(ProxyHandler({}))
 def request(path):
     return opener.open("http://127.0.0.1:8000" + path, timeout=3).read()
 
-for _ in range(60):
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
     try:
         health = json.loads(request("/api/v1/health"))
-        break
+        if health.get("database") == "connected" and health.get("schema") == "ready":
+            ready = time.time()
+            break
     except OSError:
-        time.sleep(1)
+        pass
+    time.sleep(.1)
 else:
     raise RuntimeError("ARGUS did not reach readiness")
 
 assert health["database"] == "connected", health
+assert health["schema"] == "ready", health
 clock = json.loads(request("/api/v1/time"))
 utc, local = map(datetime.fromisoformat, (clock["utc"], clock["local"]))
 assert clock["timezone"] == "Europe/Moscow" and utc == local
@@ -111,14 +120,18 @@ assert json.loads(request("/kafedra/api/auth/mode"))["argus"] is True
 assert request("/journal/login")
 assert not Path("/dev/video0").exists()
 assert Path("/app/models/sentinel").read_text().strip() == "smoke-model-mount"
+print(round((ready - datetime.fromisoformat(sys.argv[1]).timestamp()) * 1000))
 PY
 }
 
-start_app
+startup_ms=$(start_app)
+if [[ -n ${ARGUS_SMOKE_METRICS_FILE:-} ]]; then
+  python3 "$script_dir/measure-docker-smoke.py" "$app" "$image" "$network" "$startup_ms" "$ARGUS_SMOKE_METRICS_FILE" "$pg_image" "$rtsp_image"
+fi
 sql <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
-       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true}'),
+       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true,"tab_camera":true}'),
        ('smoke-subject', 'user', '{}'),
        ('smoke-live', 'admin', '{}');
 INSERT INTO public.argus_sessions (token_hash, username, expires_at)
@@ -138,6 +151,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 from websockets import connect
+from websockets.exceptions import InvalidStatus
 
 opener = build_opener(ProxyHandler({}))
 def call(path, token, body=None, method=None):
@@ -201,16 +215,36 @@ assert call("users/smoke-subject", "smoke-root-token", {"role": "root", "root_co
 assert call("users/smoke-subject", "smoke-root-token", {"role": "user", "root_code": approval}, "PUT")[0] == 403
 
 async def check_revocation():
-    async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
+    camera_url = "ws://127.0.0.1:8000/api/v1/kiosk/admin/ws"
+    origin = "http://127.0.0.1:8000"
+    headers = {"Cookie": "argus_session=smoke-admin-token"}
+    async with (
+        connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs,
+        connect(camera_url, origin=origin, additional_headers=headers) as camera,
+    ):
+        assert json.loads(await asyncio.wait_for(camera.recv(), 3))["event"] == "CONNECTED"
+        await camera.send("ping")
+        async with asyncio.timeout(3):
+            while await camera.recv() != "pong":
+                pass
         status, _ = await asyncio.to_thread(
             call, "users/smoke-admin/permissions", "smoke-root-token",
-            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False, "tab_monitoring": False}}, "PUT",
+            {"permission_patch": {
+                "tab_logs": False, "tab_audit": False, "tab_security": False,
+                "tab_monitoring": False, "tab_camera": False,
+            }}, "PUT",
         )
         assert status == 200
         for endpoint in ("logs", "audit", "users", "users/page", "users/detail?username=smoke-admin", "resource-status", "health-status"):
             assert (await asyncio.to_thread(call, endpoint, "smoke-admin-token"))[0] == 403, endpoint
-        await asyncio.wait_for(logs.wait_closed(), timeout=12)
-        assert logs.close_code == 1008
+        for socket in (logs, camera):
+            await asyncio.wait_for(socket.wait_closed(), timeout=12)
+            assert socket.close_code == 1008
+    try:
+        async with connect(camera_url, origin=origin, additional_headers=headers):
+            raise AssertionError("Camera WebSocket accepted a session without camera permission")
+    except InvalidStatus as exc:
+        assert exc.response.status_code == 403
 
 async def check_live():
     origin = "http://127.0.0.1:8000"
@@ -243,6 +277,31 @@ async def check_live():
 
 asyncio.run(check_live())
 asyncio.run(check_revocation())
+policy = {"target": "127.0.0.1", "scope": "journal", "reason": "Проверка изолированного образа"}
+status, preview = call("network/rules/preview", "smoke-root-token", policy, "POST")
+assert status == 200 and not preview["self_block"], preview
+status, applied = call("network/rules/apply", "smoke-root-token", {**policy, "revision": preview["revision"]}, "POST")
+assert status == 200 and applied["revoked"] == 0, applied
+assert call("/journal/login", "smoke-root-token")[0] == 403
+assert opener.open("http://127.0.0.1:8000/display", timeout=5).status == 200
+subprocess.run(
+    ["python", "-m", "app.cli", "unblock-network", "--rule", str(applied["id"]), "--reason", "Проверка CLI"],
+    check=True,
+)
+for _ in range(25):
+    try:
+        if opener.open("http://127.0.0.1:8000/journal/login", timeout=3).status == 200:
+            break
+    except HTTPError:
+        time.sleep(.25)
+else:
+    raise RuntimeError("Network recovery was not applied")
+
+policy["target"] = "192.0.2.90"
+status, preview = call("network/rules/preview", "smoke-root-token", policy, "POST")
+assert status == 200
+status, applied = call("network/rules/apply", "smoke-root-token", {**policy, "revision": preview["revision"]}, "POST")
+assert status == 200 and applied["revoked"] == 0
 Path("/app/backend/data/smoke-sentinel").write_text("persistent-data")
 Path("/app/backend/uploads/smoke-sentinel").write_text("persistent-uploads")
 PY
@@ -266,6 +325,8 @@ page = request("sessions?search=smoke-root")
 assert page["total"] == 1 and page["items"][0]["own"]
 assert page["totals"]["online_tabs"] == 0
 assert request("sessions?state=ended&search=smoke-live")["total"] == 2
+assert request("network/tables/rules?status=enabled&search=192.0.2.90")["total"] == 1
+assert request("network/tables/history")["total"] >= 3
 
 '
 test "$(sql -Atc "SELECT custom_permissions->>'tab_security' FROM public.argus_users WHERE username='smoke-admin'")" = false

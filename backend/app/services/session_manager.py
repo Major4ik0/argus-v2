@@ -4,14 +4,14 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from ipaddress import ip_address
+from .game_restrictions import parse_address
 from uuid import UUID
 
 from ..core.database import db_connection
 
 MODULES = frozenset({
     "schedule", "admin", "admin/users", "admin/roles", "admin/access", "admin/sessions",
-    "admin/schedule", "admin/sync", "admin/screens", "admin/cameras", "admin/monitoring",
+    "admin/network", "admin/schedule", "admin/sync", "admin/screens", "admin/cameras", "admin/monitoring",
     "admin/database", "admin/audit", "admin/logs", "admin/settings", "journal", "kafedra", "games",
 })
 CONTACT_TIMEOUT = 90
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 def peer_ip(connection):
     try:
-        return str(ip_address(connection.client.host)) if connection.client else None
+        return str(parse_address(connection.client.host)) if connection.client else None
     except ValueError:
         return None
 
@@ -75,10 +75,38 @@ def presence():
     return grouped
 
 
+async def session_uuid_default(conn):
+    # PostgreSQL 13+ has the built-in generator. An extension in a user's
+    # search_path is irrelevant. Application inserts always use Python UUIDv4.
+    available = await conn.fetchval("""
+        SELECT has_function_privilege(to_regprocedure('pg_catalog.gen_random_uuid()'), 'EXECUTE')
+    """)
+    if available:
+        return "pg_catalog.gen_random_uuid()"
+    return """pg_catalog.md5(pg_catalog.random()::text || pg_catalog.clock_timestamp()::text
+               || pg_catalog.pg_backend_pid()::text || pg_catalog.random()::text)::uuid"""
+
+
 async def install_session_schema(conn):
+    from uuid import uuid4
+
+    await conn.execute("""
+        ALTER TABLE public.argus_sessions ADD COLUMN IF NOT EXISTS public_id uuid;
+    """)
+    default = await session_uuid_default(conn)
+    await conn.execute(f"ALTER TABLE public.argus_sessions ALTER COLUMN public_id SET DEFAULT {default}")
+    while missing := await conn.fetch("""
+        SELECT token_hash FROM public.argus_sessions WHERE public_id IS NULL ORDER BY token_hash LIMIT 1000
+    """):
+        await conn.execute("""
+            UPDATE public.argus_sessions s SET public_id = batch.id
+            FROM unnest($1::varchar[], $2::uuid[]) AS batch(digest, id)
+            WHERE s.token_hash = batch.digest AND s.public_id IS NULL
+        """, [row["token_hash"] for row in missing], [uuid4() for _ in missing])
+    await conn.execute("ALTER TABLE public.argus_sessions ALTER COLUMN public_id SET NOT NULL")
+
     await conn.execute("""
         ALTER TABLE public.argus_sessions
-            ADD COLUMN IF NOT EXISTS public_id uuid NOT NULL DEFAULT gen_random_uuid(),
             ADD COLUMN IF NOT EXISTS login_ip inet,
             ADD COLUMN IF NOT EXISTS last_ip inet,
             ADD COLUMN IF NOT EXISTS last_contact_at timestamptz,
@@ -98,6 +126,7 @@ async def install_session_schema(conn):
             happened_at timestamptz NOT NULL,
             actor text
         );
+        ALTER TABLE public.argus_session_history ADD COLUMN IF NOT EXISTS actor text;
         CREATE INDEX IF NOT EXISTS argus_session_history_date ON public.argus_session_history(happened_at);
         CREATE INDEX IF NOT EXISTS argus_session_history_session ON public.argus_session_history(session_id);
 

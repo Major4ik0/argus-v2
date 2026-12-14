@@ -12,7 +12,7 @@
     checking = true
     try {
       const response = await fetch("/tavern/access-status", { cache: "no-store" })
-      if (response.status === 404) {
+      if ([401, 403, 404].includes(response.status)) {
         const identity = await fetch("/api/v1/admin/me/permissions?include_missed_errors=false", { cache: "no-store" })
         if (!identity.ok && identity.status !== 401) return
         const signedOut = identity.status === 401 || !(await identity.json()).authenticated

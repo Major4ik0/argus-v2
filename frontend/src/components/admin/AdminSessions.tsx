@@ -10,7 +10,7 @@ import { roleNames } from './accessControl'
 const endpoint = '/api/v1/admin/sessions'
 const modules: Record<string, string> = {
   schedule: 'Расписание', admin: 'Admin 2.0', 'admin/sessions': 'Сессии', 'admin/users': 'Пользователи',
-  'admin/roles': 'Роли и шаблоны', 'admin/access': 'Ограничения доступа и игр', 'admin/schedule': 'Управление расписанием',
+  'admin/network': 'Сеть', 'admin/roles': 'Роли и шаблоны', 'admin/access': 'Ограничения доступа и игр', 'admin/schedule': 'Управление расписанием',
   'admin/sync': 'Синхронизация', 'admin/screens': 'Табло', 'admin/cameras': 'Камеры',
   'admin/monitoring': 'Мониторинг', 'admin/database': 'База данных', 'admin/audit': 'Аудит',
   'admin/logs': 'Системные логи', 'admin/settings': 'Настройки', journal: 'Электронный журнал',
@@ -21,6 +21,7 @@ const states: Record<string, string> = {
 }
 const events: Record<string, string> = {
   login: 'Авторизация', logout: 'Выход', expired: 'Истечение', terminated: 'Завершена администратором',
+  network_blocked: 'Действует сетевая блокировка',
   account_disabled: 'Учётная запись отключена', account_deleted: 'Учётная запись удалена', revoked: 'Отозвана',
 }
 interface Session {
@@ -74,9 +75,10 @@ function status(row: Session) {
 export default function AdminSessions({ username, canManage, canOpenUsers, isRoot }: {
   username: string; canManage: boolean; canOpenUsers: boolean; isRoot: boolean
 }) {
-  const [filters, setFilters] = useState({
-    search: '', state: '', role: '', module: '', since: '', until: '', ip: '', sort: 'login', direction: 'desc',
-  })
+  const [filters, setFilters] = useState(() => ({
+    search: '', state: '', role: '', module: '', since: '', until: '', ip: new URLSearchParams(location.search).get('ip') || '', cidr: new URLSearchParams(location.search).get('cidr') || '',
+    sort: 'login', direction: 'desc',
+  }))
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(25)
   const [listing, setListing] = useState<Listing>()
@@ -211,6 +213,7 @@ export default function AdminSessions({ username, canManage, canOpenUsers, isRoo
         <option value="activity:desc">Последняя активность</option><option value="activity:asc">Ранняя активность</option>
       </select></label>
     </div>
+    {filters.cidr && <button className="admin-button" onClick={() => update('cidr', '')}>Подсеть {filters.cidr} · Сбросить</button>}
     {problem && <InlineNotice type="error">{problem}</InlineNotice>}
     <div className="admin-card overflow-x-auto">
       <table className="w-full min-w-[42rem] table-fixed text-left text-xs xl:text-sm">

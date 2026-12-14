@@ -35,7 +35,7 @@ from ...core.config import (
     settings, DB_CONFIG_PATH, _write_json_file, write_db_config_file, write_security_config_file,
 )
 from ...core import database as db_module
-from ...core.database import db_connection, get_db_connection
+from ...core.database import SchemaNotReady, db_connection, get_db_connection, validate_service_schema
 from ...core.sql_utils import MILITARY_RANK_TITLE_EXPR
 from ...services.health_service import build_health_status, get_server_disk_status
 from ...services.resource_monitor import resource_monitor
@@ -57,16 +57,19 @@ from ...services.audit_service import AuditService, log_audit_event
 from ...services.camera import camera_service as face_recognition_service
 from ...services.pg_event_bus import CHANNEL_SETTINGS_SYNC, broadcast_cluster_event
 from ...services.session_manager import client_platform, peer_ip
+from ...services.network_policy import address_of, policy, read_rules, refresh_lock
 from ...services.settings_service import settings_service, UnifiedConfigSchema
 from ...repositories.kiosk import KioskRepository
 from .logs import router as logs_router
 from .live_access import router as live_access_router
 from .access_control import router as access_control_router
 from .sessions import router as sessions_router
+from .network import router as network_router
 
 router = APIRouter()
 router.include_router(logs_router)
 router.include_router(sessions_router, prefix="/sessions")
+router.include_router(network_router, prefix="/network")
 router.include_router(live_access_router)
 router.include_router(access_control_router, prefix="/access-control")
 
@@ -93,6 +96,8 @@ class AdminPermissions(BaseModel):
     tab_security: bool = False
     tab_sessions: bool = False
     can_manage_sessions: bool = False
+    tab_network: bool = False
+    can_manage_network: bool = False
 
 
 def resolve_argus_token(token: Optional[str]) -> Optional[str]:
@@ -400,6 +405,10 @@ async def get_my_permissions(
             "missed_errors": [],
         }
     perms = dict(db_user["permissions"])
+    network_blocks = policy.blocked_scopes(address_of(request.scope.get("client")))
+    for module, permission in (("journal", "can_view_journal"), ("kafedra", "can_view_kafedra")):
+        if module in network_blocks:
+            perms[permission] = False
     user_role = db_user["role"]
     user_is_root = user_role == "root"
     user_is_admin = user_role in ("root", "admin") or any(
@@ -417,6 +426,7 @@ async def get_my_permissions(
         "role_name": db_user.get("role_name"),
         "is_admin": user_is_admin,
         "is_superadmin": user_is_root,
+        "network_blocks": sorted(network_blocks),
         "permissions": perms,
         "missed_errors_count": len(missed_errors),
         "missed_errors": missed_errors,
@@ -1237,6 +1247,8 @@ async def save_database_config(
                         ('public.argus_session_history','SELECT'), ('public.argus_session_history','INSERT'),
                         ('public.argus_session_history','DELETE'),
                         ('public.argus_audit_log','INSERT'), ('public.argus_roles','SELECT'),
+                        ('public.argus_game_restrictions','SELECT'), ('public.argus_game_restrictions','UPDATE'),
+                        ('public.argus_named_networks','SELECT'),
                         ('public.argus_permission_templates','SELECT'), ('public.argus_system_codes','UPDATE'),
                         ('public.argus_approval_attempts','INSERT'), ('public.kiosk_settings','SELECT'),
                         ('public.nnz_schedule','SELECT')
@@ -1244,6 +1256,8 @@ async def save_database_config(
                 """)
                 if not active or not schema_ready:
                     raise ValueError("Target schema or ROOT unavailable")
+                await validate_service_schema(conn)
+                candidate_rules = await read_rules(conn)
             await verify_config_actor(actor)
             previous = {
                 "host": settings.DB_HOST, "port": settings.DB_PORT, "db_name": settings.DB_NAME,
@@ -1251,7 +1265,7 @@ async def save_database_config(
             }
             _write_json_file(DB_CONFIG_PATH.with_suffix(".previous.json"), previous)
             write_db_config_file({**config, "_argus_approved": True})
-        except (OSError, asyncpg.PostgresError, TimeoutError, ValueError) as error:
+        except (OSError, asyncpg.PostgresError, TimeoutError, ValueError, SchemaNotReady) as error:
             if candidate is not None:
                 candidate.terminate()
             await record_config_result(actor, "database", False)
@@ -1261,10 +1275,12 @@ async def save_database_config(
                 candidate.terminate()
             raise
 
-        previous_pool = db_module.pool
-        settings.apply_custom_db_config(respect_env=True)
-        db_module.pool = candidate
-        request.app.state.db_pool = candidate
+        async with refresh_lock:
+            previous_pool = db_module.pool
+            settings.apply_custom_db_config(respect_env=True)
+            db_module.pool = candidate
+            request.app.state.db_pool = candidate
+            policy.install(candidate_rules)
         await record_config_result(actor, "database", True)
 
         listener = getattr(request.app.state, "event_bus_listener", None)

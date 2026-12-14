@@ -8,6 +8,16 @@ const list = '/api/v1/admin/sessions'
 const tokenA = 'live-target-a-fixture'
 const tokenB = 'live-target-b-fixture'
 
+async function waitForLoginRedirect(page, origin) {
+  const login = origin + '/?login=1'
+  if (page.url() === login) return
+  // Revocation can trigger overlapping redirects. Observe the committed URL.
+  await page.waitForEvent('framenavigated', {
+    predicate: frame => frame === page.mainFrame() && frame.url() === login,
+    timeout: 10000,
+  })
+}
+
 async function waitForPresence(context, origin, meets) {
   const end = performance.now() + 10_000
   while (performance.now() < end) {
@@ -56,7 +66,7 @@ test('избирательный отзыв журнала, личного со�
     const result = await owner.request.post(origin + list + '/' + selected.public_id + '/end', { data: {} })
     assert.equal(result.status(), 200, await result.text())
     assert.equal((await result.json()).ended, 1)
-    await Promise.all([journal, staff, game].map(page => page.waitForURL(origin + '/?login=1')))
+    await Promise.all([journal, staff, game].map(page => waitForLoginRedirect(page, origin)))
     assert.equal((await first.request.get(origin + '/tavern/hub/catalog')).status(), 404)
     assert.equal((await first.request.get(origin + '/kafedra/api/auth/me')).ok(), false)
     assert.equal((await first.request.get(origin + '/journal/access-status')).ok(), false)
@@ -76,7 +86,7 @@ test('избирательный отзыв журнала, личного со�
       data: { all_sessions: true },
     })
     assert.equal(endAll.status(), 200)
-    await reopened.waitForURL(origin + '/?login=1')
+    await waitForLoginRedirect(reopened, origin)
   }, {
     port: 4182,
     proxy: Object.fromEntries(['/api', '/journal', '/kafedra', '/tavern'].map(path => [path, { target: backend, ws: true }])),
