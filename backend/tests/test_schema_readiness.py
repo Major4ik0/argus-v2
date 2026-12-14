@@ -4,7 +4,7 @@ import json
 import os
 import unittest
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, mock_open, patch
 from uuid import uuid4
 
 import asyncpg
@@ -59,7 +59,7 @@ class SchemaReadinessTests(unittest.IsolatedAsyncioTestCase):
             INSERT INTO public.argus_sessions (token_hash, username, expires_at)
             VALUES ($1,'schema-root',now()+interval '1 day')
         """, token_digest(self.token))
-        self.enterContext(patch("backend.app.services.admin_service.os.path.exists", return_value=False))
+        self.enterContext(patch("backend.app.services.admin_service.os.path.isfile", return_value=False))
         self.enterContext(patch.object(database, "sync_teacher_photos_storage", AsyncMock()))
 
     async def upgrade(self):
@@ -125,6 +125,23 @@ class SchemaReadinessTests(unittest.IsolatedAsyncioTestCase):
         await self.conn.execute("CREATE TABLE public.studyyears (school_year int PRIMARY KEY, name text, number int)")
         await self.upgrade()
         await database.validate_service_schema(self.conn)
+
+    async def test_legacy_admin_import_is_recorded_only_after_commit(self):
+        await self.conn.execute("DROP TABLE public.studyyears")
+        with (patch("backend.app.services.admin_service.os.path.isfile", return_value=True),
+              patch("builtins.open", mock_open(read_data='[{"username":"fixture-import","role":"admin"}]'))):
+            with self.assertRaises(asyncpg.UndefinedTableError):
+                await self.upgrade()
+            self.assertIsNone(await self.conn.fetchval("SELECT to_regclass('public.argus_schema_migrations')"))
+            await self.conn.execute("CREATE TABLE public.studyyears (school_year int PRIMARY KEY, name text, number int)")
+            await self.upgrade()
+            self.assertEqual(await self.conn.fetchval(
+                "DELETE FROM public.argus_users WHERE username='fixture-import' RETURNING role",
+            ), "admin")
+            await self.upgrade()
+            self.assertFalse(await self.conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM public.argus_users WHERE username='fixture-import')",
+            ))
 
     async def test_restricted_owner_never_publishes_pool_or_reports_ready(self):
         role = "argus_restricted_" + uuid4().hex

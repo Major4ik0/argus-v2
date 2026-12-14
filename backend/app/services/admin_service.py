@@ -452,6 +452,10 @@ class AdminService:
         );
         CREATE INDEX IF NOT EXISTS idx_argus_system_codes_expires
             ON public.argus_system_codes (expires_at);
+        CREATE TABLE IF NOT EXISTS public.argus_schema_migrations (
+            name text PRIMARY KEY,
+            applied_at timestamptz NOT NULL DEFAULT now()
+        );
         """
         await self.conn.execute(ddl)
         from .live_access import install_access_triggers
@@ -459,9 +463,10 @@ class AdminService:
 
 
         # Однократная миграция legacy-таблицы argus_admins, если она была
-        has_legacy_table = await self.conn.fetchval(
-            "SELECT to_regclass('public.argus_admins') IS NOT NULL;"
-        )
+        has_legacy_table = await self.conn.fetchval("""
+            SELECT to_regclass('public.argus_admins') IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM public.argus_schema_migrations WHERE name='legacy_admin_table')
+        """)
         if has_legacy_table:
             legacy_rows = await self.conn.fetch(
                 "SELECT username, added_by, created_at FROM public.argus_admins;"
@@ -483,12 +488,15 @@ class AdminService:
                         lr.get("added_by") or "Миграция",
                         lr.get("created_at"),
                     )
+            await self.conn.execute("INSERT INTO public.argus_schema_migrations (name) VALUES ('legacy_admin_table')")
 
         # Однократный перенос legacy data/admins.json в PostgreSQL и отказ от JSON-хранилища пользователей
         legacy_json_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "admins.json"
         )
-        if os.path.exists(legacy_json_path):
+        if os.path.isfile(legacy_json_path) and not await self.conn.fetchval("""
+            SELECT EXISTS (SELECT 1 FROM public.argus_schema_migrations WHERE name='legacy_admin_json')
+        """):
             try:
                 with open(legacy_json_path, "r", encoding="utf-8") as f:
                     raw_admins = json.load(f)
@@ -515,6 +523,7 @@ class AdminService:
                             perms_json,
                             str(item.get("added_by") or "Миграция"),
                         )
+                    await self.conn.execute("INSERT INTO public.argus_schema_migrations (name) VALUES ('legacy_admin_json')")
             except (OSError, ValueError):
                 # The source file stays available for recovery if the SQL transaction rolls back.
                 pass
