@@ -10,7 +10,7 @@ interface AdminLogsTabProps {
   activeScreensCount: number
   config: UnifiedKioskConfig
   kioskStats: KioskStatsSummary | null
-  isLogWsConnected: boolean
+  logConnection: 'connecting' | 'live' | 'rest' | 'unavailable'
   logFilter: string
   setLogFilter: (val: string) => void
   autoscrollLogs: boolean
@@ -25,7 +25,7 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
   activeScreensCount,
   config,
   kioskStats,
-  isLogWsConnected,
+  logConnection,
   logFilter,
   setLogFilter,
   autoscrollLogs,
@@ -112,12 +112,17 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
             </span>
             <span
               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                isLogWsConnected
+                logConnection === 'live' || logConnection === 'rest'
                   ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
                   : 'bg-rose-950 text-rose-400 border border-rose-800'
               }`}
             >
-              {isLogWsConnected ? 'Подключено' : 'Переподключение...'}
+              {{
+                connecting: 'Подключение...',
+                live: 'Подключено',
+                rest: 'Резервное обновление',
+                unavailable: 'Логи недоступны',
+              }[logConnection]}
             </span>
           </div>
 

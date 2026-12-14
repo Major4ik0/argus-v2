@@ -1,8 +1,10 @@
 """Run Playwright against real access endpoints and a disposable PostgreSQL DB."""
 import asyncio
+import logging
 import os
 import sys
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import asyncpg
@@ -14,6 +16,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app.api.v1.admin import router
 from app.api.v1.kiosk import router as kiosk_router
+from app.api.v1.logs import setup_log_broadcaster
 from app.core import database
 from app.core.config import settings
 from app.services.admin_service import AdminService
@@ -31,9 +34,12 @@ async def main():
     clean_modules = None
     network = os.environ.get("ARGUS_TEST_NETWORK") == "1"
     modules = network or os.environ.get("ARGUS_TEST_MODULES") == "1"
+    logs = os.environ.get("ARGUS_TEST_LOGS") == "1"
     try:
         database.pool = await asyncpg.create_pool(dsn, database=name)
         async with database.pool.acquire() as conn:
+            if logs and await conn.fetchval("SHOW server_version_num") != "90623":
+                raise RuntimeError("The system log regression requires PostgreSQL 9.6.23")
             service = AdminService(conn)
             await service.init_tables_and_seed()
             await conn.execute("""
@@ -68,6 +74,8 @@ async def main():
 
         @asynccontextmanager
         async def lifespan(_):
+            if logs:
+                setup_log_broadcaster(asyncio.get_running_loop())
             if network:
                 async with session_maintenance(), network_maintenance():
                     yield
@@ -76,6 +84,11 @@ async def main():
                     yield
 
         app = FastAPI(version=(ROOT / "VERSION").read_text().strip(), lifespan=lifespan)
+        if logs:
+            @app.post("/api/fixture/logs/{phase}", status_code=204)
+            async def emit_log(phase: Literal["initial", "live", "rest", "restricted"]):
+                logging.getLogger("argus.logs-fixture").warning("system-log-fixture-%s", phase)
+
         if modules:
             sys.path.insert(0, str(ROOT / "kafedra" / "backend"))
             from app.game_hub import router as hub_router
@@ -124,6 +137,9 @@ async def main():
             from app.tavern import ENTRY_PHRASE
             env = {**os.environ, "ARGUS_TEST_GAME_PHRASE": ENTRY_PHRASE.decode()}
             test_file = "tests/admin/network-live.test.mjs" if network else "tests/admin/sessions-live.test.mjs"
+        elif logs:
+            env = os.environ
+            test_file = "tests/admin/logs-live.test.mjs"
         else:
             env = os.environ
             test_file = "tests/admin/live-access.test.mjs"

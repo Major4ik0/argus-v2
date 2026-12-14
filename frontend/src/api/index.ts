@@ -228,8 +228,8 @@ export const reloadKioskScreens = async (): Promise<{ success: boolean; message:
   return data
 }
 
-export const fetchAdminLogs = async (limit: number = 100): Promise<{ total: number; logs: Array<{ timestamp: string; level: string; logger?: string; message: string }> }> => {
-  const { data } = await api.get(`/admin/logs?limit=${limit}`)
+export const fetchAdminLogs = async (limit = 100, signal?: AbortSignal): Promise<{ total: number; logs: Array<{ timestamp: string; level: string; logger?: string; message: string }> }> => {
+  const { data } = await api.get('/admin/logs', { params: { limit }, signal, timeout: 5000 })
   return data
 }
 

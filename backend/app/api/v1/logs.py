@@ -7,10 +7,9 @@ import threading
 from datetime import datetime, timezone
 from collections import deque
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, Depends, Query, Response, WebSocket
 
 from ...core.time_format import iso_timestamp
-from ...core.database import db_connection
 from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, require_admin_tab
 from .live_access import run_protected_socket, same_origin
 
@@ -67,6 +66,9 @@ class LogWebSocketManager:
             dead = []
             msg = {"type": "NEW_LOG", "log": entry}
             for ws in conns:
+                with self._lock:
+                    if ws not in self.active_connections:
+                        continue
                 try:
                     await ws.send_json(msg)
                 except Exception:
@@ -179,10 +181,12 @@ async def logs_websocket_endpoint(
 
 @router.get("/logs", summary="Получить последние записи журнала логов")
 async def get_system_logs(
+    response: Response,
     limit: int = Query(100, ge=1, le=500),
     actor: AuthenticatedUser = Depends(require_admin_tab("tab_logs")),
 ):
     """Резервный REST эндпоинт для получения логов."""
+    response.headers["Cache-Control"] = "no-store"
     items = list(log_buffer)[-limit:]
     return {
         "total": len(items),
