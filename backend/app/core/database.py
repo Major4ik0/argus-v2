@@ -1,4 +1,6 @@
 import asyncio
+import logging
+from time import monotonic
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 import asyncpg
@@ -8,11 +10,21 @@ from .config import settings
 pool: Optional[asyncpg.Pool] = None
 
 
-async def init_kiosk_tables() -> None:
-    """Создание таблиц для умного табло и биометрии, если они не существуют."""
-    global pool
-    if not pool:
-        return
+logger = logging.getLogger(__name__)
+_init_lock = asyncio.Lock()
+_retry_at = 0.0
+_schema_failed = False
+DB_SCHEMA_ERRORS = (asyncpg.UndefinedColumnError, asyncpg.UndefinedTableError,
+                    asyncpg.UndefinedFunctionError, asyncpg.InsufficientPrivilegeError)
+DB_CONNECTION_ERRORS = (asyncpg.PostgresConnectionError, OSError, TimeoutError)
+
+
+class SchemaNotReady(RuntimeError):
+    pass
+
+
+async def init_kiosk_tables(conn) -> None:
+    """Create the kiosk service tables using the startup transaction."""
     sql = """
     CREATE TABLE IF NOT EXISTS public.teacher_biometrics (
         teacher_id INTEGER PRIMARY KEY REFERENCES public.people(mid) ON DELETE CASCADE,
@@ -79,13 +91,7 @@ async def init_kiosk_tables() -> None:
         ('camera_flip', 'false')
     ON CONFLICT (key) DO NOTHING;
     """
-    try:
-        async with pool.acquire() as conn:
-            await conn.execute(sql)
-            await sync_teacher_photos_storage(conn)
-    except Exception as e:
-        print(f"Ошибка инициализации таблиц киоска: {e}")
-
+    await conn.execute(sql)
 
 async def sync_teacher_photos_storage(conn: asyncpg.Connection) -> None:
     """
@@ -146,116 +152,169 @@ async def sync_teacher_photos_storage(conn: asyncpg.Connection) -> None:
         print(f"Предупреждение синхронизации фото преподавателей: {exc}")
 
 
-async def init_auth_tables() -> None:
-    """Безопасная инициализация служебных таблиц пользователей, сессий, аудита и календаря в PostgreSQL."""
-    global pool
-    if not pool:
-        return
-    try:
-        from ..services.admin_service import AdminService
-        from ..services.game_restrictions import ensure_game_restrictions
-        from ..services.notification_service import ensure_notification_tables
-        from ..services.schedule_meta_service import ensure_stage2_tables, sync_variant_calendar
-        async with pool.acquire() as conn:
-            service = AdminService(conn)
-            await service.init_tables_and_seed()
-            await ensure_game_restrictions(conn)
-            await ensure_notification_tables(conn)
-            await ensure_stage2_tables(conn)
-            await sync_variant_calendar(conn)
-    except Exception as e:
-        print(f"Ошибка инициализации служебных таблиц: {e}")
+async def validate_session_schema(conn):
+    """Probe the real columns, constraints and privileges used by live sessions."""
+    await conn.fetch("""
+        SELECT public_id, token_hash, username, expires_at, created_at, login_ip,
+               last_ip, last_contact_at, last_activity_at, client_os, client_browser
+        FROM public.argus_sessions LIMIT 0
+    """)
+    await conn.fetch("""
+        SELECT id, session_id, username, event, happened_at, actor
+        FROM public.argus_session_history LIMIT 0
+    """)
+    valid = await conn.fetchval("""
+        SELECT a.atttypid = 'pg_catalog.uuid'::regtype AND a.attnotnull AND a.atthasdef
+        AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_index i
+            WHERE i.indrelid=a.attrelid AND i.indisvalid AND i.indisunique
+              AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum AND i.indpred IS NULL
+        )
+        AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger t
+            WHERE t.tgrelid=a.attrelid AND t.tgname='argus_session_end'
+              AND t.tgenabled IN ('O', 'A')
+        )
+        AND (SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
+             ('public.argus_sessions', 'SELECT'), ('public.argus_sessions', 'INSERT'),
+             ('public.argus_sessions', 'UPDATE'), ('public.argus_sessions', 'DELETE'),
+             ('public.argus_session_history', 'SELECT'), ('public.argus_session_history', 'INSERT'),
+             ('public.argus_session_history', 'DELETE')
+        ) AS perms(name, privilege))
+        FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid='public.argus_sessions'::regclass
+          AND a.attname='public_id' AND NOT a.attisdropped
+    """)
+    if not valid:
+        raise SchemaNotReady("UUID, индекс, триггер или права служебной схемы сессий не готовы")
+
+
+async def validate_service_schema(conn):
+    await validate_session_schema(conn)
+    await conn.fetch("""
+        SELECT s.key, n.network_scope, h.prefix, calendar.variant_id
+        FROM public.kiosk_settings s
+        CROSS JOIN public.argus_game_restrictions n
+        CROSS JOIN public.argus_named_networks h
+        CROSS JOIN public.argus_variant_calendar calendar
+        LIMIT 0
+    """)
+
+
+async def initialize_schema(conn):
+    from ..services.admin_service import AdminService, sync_auth_cache
+    from ..services.game_restrictions import ensure_game_restrictions
+    from ..services.notification_service import ensure_notification_tables
+    from ..services.schedule_meta_service import sync_variant_calendar
+
+    async with conn.transaction():
+        await AdminService(conn).init_tables_and_seed(update_cache=False)
+        await init_kiosk_tables(conn)
+        await ensure_game_restrictions(conn)
+        await ensure_notification_tables(conn)
+        await sync_variant_calendar(conn)
+        await validate_service_schema(conn)
+    await sync_auth_cache(conn)
+    await sync_teacher_photos_storage(conn)
 
 
 async def init_db_pool() -> Optional[asyncpg.Pool]:
-    """Инициализация пула подключений к PostgreSQL с защитой от сбоев сети и недоступности БД."""
-    global pool
-    try:
-        pool = await asyncpg.create_pool(
-            host=settings.DB_HOST,
-            port=settings.DB_PORT,
-            user=settings.DB_USER,
-            password=settings.DB_PASSWORD,
-            database=settings.DB_NAME,
-            min_size=1,
-            max_size=10,
-            timeout=5.0,
-            command_timeout=10.0,
-            server_settings={"timezone": "UTC"},
-        )
-        await init_kiosk_tables()
-        await init_auth_tables()
-        print(f"[PostgreSQL] Пул подключений успешно инициализирован ({settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_NAME})")
+    """Publish a pool only after the service schema has committed."""
+    global pool, _retry_at, _schema_failed
+    async with _init_lock:
+        if pool is not None or monotonic() < _retry_at:
+            return pool
+        candidate = None
+        try:
+            candidate = await asyncpg.create_pool(
+                host=settings.DB_HOST, port=settings.DB_PORT, user=settings.DB_USER,
+                password=settings.DB_PASSWORD, database=settings.DB_NAME,
+                min_size=1, max_size=10, timeout=5.0, command_timeout=10.0,
+                server_settings={"timezone": "UTC"},
+            )
+            async with candidate.acquire() as conn:
+                await initialize_schema(conn)
+        except asyncio.CancelledError:
+            if candidate is not None:
+                candidate.terminate()
+            raise
+        except Exception as exc:
+            _schema_failed = candidate is not None
+            if candidate is not None:
+                candidate.terminate()
+            _retry_at = monotonic() + 10
+            logger.exception(
+                "PostgreSQL: не удалось %s (SQLSTATE %s)",
+                "подготовить служебную схему" if _schema_failed else "установить соединение",
+                getattr(exc, "sqlstate", "—"),
+            )
+            return None
+        pool = candidate
+        _schema_failed = False
+        _retry_at = 0
+        logger.info("PostgreSQL: подключение и служебная схема готовы")
         return pool
-    except (asyncio.TimeoutError, TimeoutError) as e:
-        pool = None
-        print(f"[PostgreSQL] Превышено время ожидания подключения к БД ({settings.DB_HOST}:{settings.DB_PORT}): {e}")
-        print("[PostgreSQL] Сервер запущен в автономном режиме. Параметры подключения к БД можно настроить в панели администратора.")
-        return None
-    except Exception as e:
-        pool = None
-        print(f"[PostgreSQL] Внимание: не удалось подключиться к базе данных ({settings.DB_HOST}:{settings.DB_PORT}): {e}")
-        print("[PostgreSQL] Сервер запущен в автономном режиме. Параметры подключения к БД можно настроить в панели администратора.")
-        return None
 
 
 async def close_db_pool() -> None:
-    """Закрытие пула при остановке сервера."""
     global pool
-    if pool:
-        try:
-            await pool.close()
-        except Exception as e:
-            print(f"[PostgreSQL] Предупреждение при закрытии пула: {e}")
-        finally:
-            pool = None
+    async with _init_lock:
+        previous, pool = pool, None
+        if previous is not None:
+            try:
+                await asyncio.wait_for(previous.close(), timeout=10)
+            except TimeoutError:
+                previous.terminate()
 
 
 async def restart_db_pool() -> asyncpg.Pool:
-    """Горячая перезагрузка пула подключений к PostgreSQL с новыми параметрами settings."""
-    global pool
-    if pool:
-        try:
-            await pool.close()
-        except Exception as e:
-            print(f"Предупреждение при закрытии предыдущего пула: {e}")
-        pool = None
+    global _retry_at
+    await close_db_pool()
+    _retry_at = 0
+    candidate = await init_db_pool()
+    if candidate is None:
+        raise database_unavailable()
+    return candidate
 
-    pool = await asyncpg.create_pool(
-        host=settings.DB_HOST,
-        port=settings.DB_PORT,
-        user=settings.DB_USER,
-        password=settings.DB_PASSWORD,
-        database=settings.DB_NAME,
-        min_size=1,
-        max_size=10,
-        timeout=5.0,
-        command_timeout=10.0,
-        server_settings={"timezone": "UTC"},
-    )
-    await init_kiosk_tables()
-    await init_auth_tables()
-    return pool
+
+def database_unavailable(schema_problem=None):
+    if schema_problem is None:
+        schema_problem = _schema_failed
+    return HTTPException(503, detail=(
+        "Служебная схема PostgreSQL не готова" if schema_problem else "PostgreSQL временно недоступна"
+    ))
 
 
 @asynccontextmanager
 async def db_connection() -> AsyncGenerator[asyncpg.Connection, None]:
-    global pool
-    if pool is None:
-        try:
-            await init_db_pool()
-        except Exception:
-            pass
-    if pool is None:
-        raise HTTPException(
-            status_code=503,
-            detail="База данных временно недоступна. Проверьте параметры подключения к PostgreSQL в панели администратора.",
-        )
+    current = pool if pool is not None else await init_db_pool()
+    if current is None:
+        raise database_unavailable()
+    try:
+        async with current.acquire() as connection:
+            yield connection
+    except DB_SCHEMA_ERRORS + (SchemaNotReady,) as exc:
+        logger.error("PostgreSQL: ошибка служебной схемы (SQLSTATE %s)", getattr(exc, "sqlstate", "—"))
+        raise database_unavailable(True) from exc
+    except DB_CONNECTION_ERRORS as exc:
+        raise database_unavailable(False) from exc
 
-    async with pool.acquire() as connection:
-        yield connection
 
 async def get_db_connection() -> AsyncGenerator[asyncpg.Connection, None]:
-    """FastAPI dependency for endpoints that hold a connection through the request."""
     async with db_connection() as connection:
         yield connection
+
+
+async def readiness():
+    """Recheck the active connection and schema without exposing database errors."""
+    try:
+        async with db_connection() as conn:
+            db_version = await conn.fetchval("SELECT version()")
+            await validate_service_schema(conn)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        failed_schema = exc.detail == database_unavailable(True).detail
+        return 503, {"status": "unavailable", "database": "connected" if failed_schema else "unavailable",
+                     "schema": "not_ready" if failed_schema else "unknown"}
+    return 200, {"status": "ok", "database": "connected", "schema": "ready", "postgres_version": db_version}

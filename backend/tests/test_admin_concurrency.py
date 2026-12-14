@@ -580,6 +580,7 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         await self.first.execute("""
             CREATE TABLE public.kiosk_settings (key text);
             CREATE TABLE public.nnz_schedule (sheid integer);
+            CREATE TABLE public.argus_variant_calendar (variant_id integer);
         """)
         await ensure_game_restrictions(self.first)
         await self.admin1.remember_session("switch-fixture-root", "root-a")

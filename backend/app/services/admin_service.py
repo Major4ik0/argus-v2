@@ -367,13 +367,15 @@ class AdminService:
     def __init__(self, conn: asyncpg.Connection):
         self.conn = conn
 
-    async def init_tables_and_seed(self) -> None:
-        """
-        Безопасная миграция таблиц public.argus_users, public.argus_sessions,
-        public.argus_audit_log и public.argus_system_codes.
-        Удаляет встроенного admin и любые локальные пароли (password_hash),
-        переносит legacy admins.json в PostgreSQL и гарантирует root для 24-zhuravlev.a.d.
-        """
+    async def init_tables_and_seed(self, *, update_cache=True) -> None:
+        """Upgrade and seed the authentication schema as one transaction."""
+        async with self.conn.transaction():
+            await self.conn.execute("SELECT pg_advisory_xact_lock(684223, 2)")
+            await self._upgrade_auth_tables()
+        if update_cache:
+            await sync_auth_cache(self.conn)
+
+    async def _upgrade_auth_tables(self):
         await ensure_audit_table(self.conn)
 
         ddl = """
@@ -452,6 +454,9 @@ class AdminService:
             ON public.argus_system_codes (expires_at);
         """
         await self.conn.execute(ddl)
+        from .live_access import install_access_triggers
+        await install_access_triggers(self.conn)
+
 
         # Однократная миграция legacy-таблицы argus_admins, если она была
         has_legacy_table = await self.conn.fetchval(
@@ -510,13 +515,9 @@ class AdminService:
                             perms_json,
                             str(item.get("added_by") or "Миграция"),
                         )
-                os.remove(legacy_json_path)
-            except Exception:
+            except (OSError, ValueError):
+                # The source file stays available for recovery if the SQL transaction rolls back.
                 pass
-
-        # Полное удаление встроенной учетной записи 'admin' и её сессий
-        await self.conn.execute("DELETE FROM public.argus_users WHERE LOWER(username) = 'admin';")
-        await self.conn.execute("DELETE FROM public.argus_sessions WHERE LOWER(username) = 'admin';")
 
         # Миграция старых ролей owner/editor/viewer -> root/laborant/user и заполнение custom_permissions
         await self.conn.execute(
@@ -554,10 +555,6 @@ class AdminService:
                 "Журавлев А.Д.",
                 root_perms_json,
             )
-
-        from .live_access import install_access_triggers
-        await install_access_triggers(self.conn)
-        await sync_auth_cache(self.conn)
 
     async def count_active_roots(self) -> int:
         val = await self.conn.fetchval(
@@ -872,6 +869,8 @@ class AdminService:
         return True
 
     async def remember_session(self, token: str, username: str, ttl_hours: int = 24 * 7, *, ip=None, client_os=None, client_browser=None) -> None:
+        from uuid import uuid4
+
         clean_user = username.strip().lower()
         if not token or not clean_user:
             return
@@ -898,8 +897,8 @@ class AdminService:
             inserted = await self.conn.fetchval(
                 """
                 INSERT INTO public.argus_sessions
-                    (token_hash, username, expires_at, login_ip, last_ip, last_activity_at, client_os, client_browser)
-                SELECT $1, lower(username), $3, $4, $4, now(), $5, $6 FROM public.argus_users
+                    (token_hash, username, expires_at, login_ip, last_ip, last_activity_at, client_os, client_browser, public_id)
+                SELECT $1, lower(username), $3, $4, $4, now(), $5, $6, $7 FROM public.argus_users
                 WHERE lower(username) = $2 AND is_active
                 FOR SHARE
                 ON CONFLICT (token_hash) DO UPDATE
@@ -909,7 +908,7 @@ class AdminService:
                 """,
                 digest,
                 clean_user,
-                expires_at, ip, client_os, client_browser,
+                expires_at, ip, client_os, client_browser, uuid4(),
             )
             if not inserted:
                 raise PermissionError("Учётная запись отключена или удалена")

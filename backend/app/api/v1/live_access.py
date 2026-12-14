@@ -1,8 +1,10 @@
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
 from ...core.database import db_connection
 from ...core.security import ARGUS_SESSION_COOKIE
@@ -12,19 +14,30 @@ from ...services.network_policy import address_of, policy
 from ...services.session_manager import CONTACT_TIMEOUT, Tab, peer_ip, record_contact, tabs
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 async def active_account(token):
+    if not token:
+        return None
     async with db_connection() as conn:
         service = AdminService(conn)
         row = await conn.fetchrow("""
             SELECT username, public_id, expires_at FROM public.argus_sessions
             WHERE token_hash = $1 AND expires_at > now()
-        """, token_digest(token)) if token else None
+        """, token_digest(token))
         account = await service.get_user_by_username(row["username"]) if row else None
         if not account or not account["is_active"]:
             return None
         return {**account, "session_id": row["public_id"], "session_expires_at": row["expires_at"]}
+
+
+async def unavailable_socket(websocket):
+    response = JSONResponse({"detail": "Авторизация WebSocket временно недоступна"}, 503)
+    if "websocket.http.response" in websocket.scope.get("extensions", {}):
+        await websocket.send_denial_response(response)
+    else:
+        await websocket.close(code=1013)
 
 
 @router.websocket("/ws/access")
@@ -35,8 +48,9 @@ async def access_socket(websocket: WebSocket):
     token = websocket.cookies.get(ARGUS_SESSION_COOKIE)
     try:
         account = await active_account(token)
-    except Exception:
-        await websocket.close(code=1013)
+    except Exception as exc:
+        logger.debug("WebSocket auth backend unavailable: %s", type(exc).__name__)
+        await unavailable_socket(websocket)
         return
     if not account:
         await websocket.close(code=1008)
@@ -109,25 +123,33 @@ async def access_socket(websocket: WebSocket):
 
 def same_origin(websocket):
     scheme = "https" if websocket.url.scheme == "wss" else "http"
-    return websocket.headers.get("origin") == f"{scheme}://{websocket.url.netloc}"
+    matches = websocket.headers.get("origin") == f"{scheme}://{websocket.url.netloc}"
+    if not matches:
+        logger.debug("WebSocket denied: Origin does not match the ASGI scheme and host")
+    return matches
 
 
 async def run_protected_socket(websocket, token, permission, handle):
     try:
         account = await active_account(token)
-    except Exception:
-        await websocket.close(code=1013)
+    except Exception as exc:
+        logger.debug("WebSocket auth backend unavailable: %s", type(exc).__name__)
+        await unavailable_socket(websocket)
         return
     if not account or not account["permissions"].get(permission):
+        logger.debug("WebSocket denied: invalid session or missing %s permission", permission)
         await websocket.close(code=1008)
         return
 
     async def verify(signal):
         while True:
             signal.clear()
-            current = await active_account(token)
+            try:
+                current = await active_account(token)
+            except Exception:
+                return 1013
             if not current or current["username"] != account["username"] or not current["permissions"].get(permission):
-                return
+                return 1008
             try:
                 await asyncio.wait_for(signal.wait(), timeout=5)
             except TimeoutError:
@@ -141,7 +163,7 @@ async def run_protected_socket(websocket, token, permission, handle):
             if authorizer in done and not channel.done():
                 channel.cancel()
                 await asyncio.gather(channel, return_exceptions=True)
-                await websocket.close(code=1008)
+                await websocket.close(code=authorizer.result())
             elif channel in done:
                 await channel
         except (WebSocketDisconnect, RuntimeError):

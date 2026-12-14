@@ -99,7 +99,7 @@ deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
     try:
         health = json.loads(request("/api/v1/health"))
-        if health.get("database") == "connected":
+        if health.get("database") == "connected" and health.get("schema") == "ready":
             ready = time.time()
             break
     except OSError:
@@ -109,6 +109,7 @@ else:
     raise RuntimeError("ARGUS did not reach readiness")
 
 assert health["database"] == "connected", health
+assert health["schema"] == "ready", health
 clock = json.loads(request("/api/v1/time"))
 utc, local = map(datetime.fromisoformat, (clock["utc"], clock["local"]))
 assert clock["timezone"] == "Europe/Moscow" and utc == local

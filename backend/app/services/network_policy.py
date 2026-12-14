@@ -12,6 +12,7 @@ from ipaddress import IPv6Network, ip_network
 from fastapi.responses import JSONResponse
 
 from ..core import database
+from ..core.config import settings
 from .game_restrictions import parse_address
 
 LOCK = "SELECT pg_advisory_xact_lock(684223, 6)"
@@ -263,9 +264,15 @@ class NetworkMiddleware:
             return 403 if module in scopes else None
 
         status = decision()
+        if status == 503 and kind == "http" and path == settings.API_V1_STR + "/health":
+            await self.app(scope, receive, send)
+            return
         if status:
             if kind == "websocket":
-                await send({"type": "websocket.close", "code": 1008 if status != 503 else 1013})
+                if status == 503 and "websocket.http.response" in scope.get("extensions", {}):
+                    await JSONResponse({"detail": "Сетевые правила недоступны"}, 503)(scope, receive, send)
+                else:
+                    await send({"type": "websocket.close", "code": 1008 if status != 503 else 1013})
             else:
                 await JSONResponse(
                     {"detail": "Доступ ограничен сетевым правилом" if status != 503 else "Сетевые правила недоступны"},

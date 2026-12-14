@@ -61,6 +61,11 @@ jobs:
           pip install -r backend/requirements.txt -r kafedra/backend/requirements.txt
           npm ci --prefix kafedra/frontend
           KAFEDRA_BASE=/kafedra/ npm run build --prefix kafedra/frontend
+      - name: Backend regression tests on PostgreSQL
+        working-directory: .
+        env:
+          ARGUS_TEST_DATABASE_URL: postgresql://postgres:argus_fixture@127.0.0.1:5432/postgres
+        run: python -m unittest discover -s backend/tests -p 'test_*.py'
       - name: Real Live Access, session and protected module browser checks
         working-directory: .
         env:

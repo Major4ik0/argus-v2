@@ -35,7 +35,7 @@ from ...core.config import (
     settings, DB_CONFIG_PATH, _write_json_file, write_db_config_file, write_security_config_file,
 )
 from ...core import database as db_module
-from ...core.database import db_connection, get_db_connection
+from ...core.database import SchemaNotReady, db_connection, get_db_connection, validate_service_schema
 from ...core.sql_utils import MILITARY_RANK_TITLE_EXPR
 from ...services.health_service import build_health_status, get_server_disk_status
 from ...services.resource_monitor import resource_monitor
@@ -1256,6 +1256,7 @@ async def save_database_config(
                 """)
                 if not active or not schema_ready:
                     raise ValueError("Target schema or ROOT unavailable")
+                await validate_service_schema(conn)
                 candidate_rules = await read_rules(conn)
             await verify_config_actor(actor)
             previous = {
@@ -1264,7 +1265,7 @@ async def save_database_config(
             }
             _write_json_file(DB_CONFIG_PATH.with_suffix(".previous.json"), previous)
             write_db_config_file({**config, "_argus_approved": True})
-        except (OSError, asyncpg.PostgresError, TimeoutError, ValueError) as error:
+        except (OSError, asyncpg.PostgresError, TimeoutError, ValueError, SchemaNotReady) as error:
             if candidate is not None:
                 candidate.terminate()
             await record_config_result(actor, "database", False)

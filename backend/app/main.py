@@ -401,14 +401,10 @@ async def root():
 
 
 @app.get(f"{settings.API_V1_STR}/health", tags=["Системные"])
-async def health_check(conn: asyncpg.Connection = Depends(get_db_connection)):
-    """Проверка доступности API и подключения к базе данных."""
-    db_version = await conn.fetchval("SELECT version();")
-    return {
-        "status": "ok",
-        "database": "connected",
-        "postgres_version": db_version,
-    }
+async def health_check():
+    """Готовность подключения и служебной схемы."""
+    status, payload = await db_module.readiness()
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/admin/health-status", tags=["admin"], summary="Мониторинг состояния служб АРГУС")
