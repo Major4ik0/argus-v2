@@ -7,6 +7,7 @@
 | [`v2.2.6.7`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.7) | 488 133 037 | 488 132 645 | — | — | — | — | — | — | — | — | — |
 | [`v2.2.6.8`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.8) | 488 158 208 | 488 146 021 | — | +13 376 (+0,0027%) | — | — | — | — | — | — | — |
 | [`v2.2.6.9`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.9) | 483378587 | 483378195 | 1093737815 | -4767826 (-0.9767%) | — | 2349 | 159995904 | 159870976 | 0.56 / 0.73 | 3.96 / 5.37 | argus-smoke-v1 |
+| [`v2.2.6.9.1`](https://github.com/Major4ik0/argus-v2/releases/tag/v2.2.6.9.1) | 483402179 | 483401777 | 1093756886 | +23582 (+0.0049%) | +19071 (+0.0017%) | 2794 | 159909205 | 159790421 | 0.72 / 1.10 | 5.35 / 6.69 | argus-smoke-v1 |
 <!-- release-metrics-end -->
 
 ## Методика argus-smoke-v1
