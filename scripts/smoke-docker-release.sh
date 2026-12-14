@@ -131,7 +131,7 @@ fi
 sql <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
-       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true}'),
+       ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true,"tab_camera":true}'),
        ('smoke-subject', 'user', '{}'),
        ('smoke-live', 'admin', '{}');
 INSERT INTO public.argus_sessions (token_hash, username, expires_at)
@@ -151,6 +151,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 from websockets import connect
+from websockets.exceptions import InvalidStatus
 
 opener = build_opener(ProxyHandler({}))
 def call(path, token, body=None, method=None):
@@ -214,16 +215,36 @@ assert call("users/smoke-subject", "smoke-root-token", {"role": "root", "root_co
 assert call("users/smoke-subject", "smoke-root-token", {"role": "user", "root_code": approval}, "PUT")[0] == 403
 
 async def check_revocation():
-    async with connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs:
+    camera_url = "ws://127.0.0.1:8000/api/v1/kiosk/admin/ws"
+    origin = "http://127.0.0.1:8000"
+    headers = {"Cookie": "argus_session=smoke-admin-token"}
+    async with (
+        connect("ws://127.0.0.1:8000/api/v1/admin/ws/logs?token=smoke-admin-token") as logs,
+        connect(camera_url, origin=origin, additional_headers=headers) as camera,
+    ):
+        assert json.loads(await asyncio.wait_for(camera.recv(), 3))["event"] == "CONNECTED"
+        await camera.send("ping")
+        async with asyncio.timeout(3):
+            while await camera.recv() != "pong":
+                pass
         status, _ = await asyncio.to_thread(
             call, "users/smoke-admin/permissions", "smoke-root-token",
-            {"permission_patch": {"tab_logs": False, "tab_audit": False, "tab_security": False, "tab_monitoring": False}}, "PUT",
+            {"permission_patch": {
+                "tab_logs": False, "tab_audit": False, "tab_security": False,
+                "tab_monitoring": False, "tab_camera": False,
+            }}, "PUT",
         )
         assert status == 200
         for endpoint in ("logs", "audit", "users", "users/page", "users/detail?username=smoke-admin", "resource-status", "health-status"):
             assert (await asyncio.to_thread(call, endpoint, "smoke-admin-token"))[0] == 403, endpoint
-        await asyncio.wait_for(logs.wait_closed(), timeout=12)
-        assert logs.close_code == 1008
+        for socket in (logs, camera):
+            await asyncio.wait_for(socket.wait_closed(), timeout=12)
+            assert socket.close_code == 1008
+    try:
+        async with connect(camera_url, origin=origin, additional_headers=headers):
+            raise AssertionError("Camera WebSocket accepted a session without camera permission")
+    except InvalidStatus as exc:
+        assert exc.response.status_code == 403
 
 async def check_live():
     origin = "http://127.0.0.1:8000"
