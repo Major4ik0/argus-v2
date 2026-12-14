@@ -139,7 +139,7 @@ class AdminConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             END;
             $$;
             CREATE CONSTRAINT TRIGGER reject_test_update AFTER UPDATE ON public.argus_users
-                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_test_update();
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE PROCEDURE reject_test_update();
         """)
         with self.assertRaisesRegex(asyncpg.RaiseError, "fixture commit failure"):
             await self.admin1.update_user_permissions(

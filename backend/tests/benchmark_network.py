@@ -132,7 +132,7 @@ async def main():
                         server.terminate()
                         server.wait(timeout=10)
         finally:
-            await owner.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+            await owner.execute(f'DROP DATABASE "{name}"')
 
 
 if __name__ == "__main__":

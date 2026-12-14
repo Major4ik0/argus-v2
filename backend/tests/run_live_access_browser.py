@@ -147,10 +147,10 @@ async def main():
             await owner.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false')
             for attempt in range(10):
                 await owner.fetch(
-                    "SELECT pg_terminate_backend(pid, 1000) FROM pg_stat_activity WHERE datname=$1", name,
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1", name,
                 )
                 try:
-                    await owner.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+                    await owner.execute(f'DROP DATABASE "{name}"')
                     break
                 except asyncpg.ObjectInUseError:
                     if attempt == 9:

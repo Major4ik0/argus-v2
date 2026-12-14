@@ -42,7 +42,7 @@ class ScheduleRepository:
         sql = """
             SELECT school_year 
             FROM public.studyyears 
-            WHERE name = $1 OR number = $2 OR school_year = $3
+            WHERE name = $1 OR number::text = $2 OR school_year = $3
             ORDER BY school_year DESC 
             LIMIT 1;
         """

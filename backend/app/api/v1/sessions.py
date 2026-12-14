@@ -36,7 +36,7 @@ WITH online AS (
 ), ended AS (
     SELECT h.session_id, h.username, u.full_name, u.role,
            NULL::text, NULL::text, login.happened_at, NULL::timestamptz, NULL::timestamptz,
-           NULL::text, NULL::text, 0, 'ended', false, false, h.event, h.happened_at
+           NULL::text, NULL::text, 0, 'ended'::text, false, false, h.event, h.happened_at
     FROM public.argus_session_history h
     LEFT JOIN public.argus_users u ON lower(u.username) = lower(h.username)
     LEFT JOIN public.argus_session_history login ON login.session_id = h.session_id AND login.event = 'login'

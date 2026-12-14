@@ -2,6 +2,7 @@ import asyncio
 import logging
 from time import monotonic
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import AsyncGenerator, Optional
 import asyncpg
 from fastapi import HTTPException
@@ -15,7 +16,7 @@ _init_lock = asyncio.Lock()
 _retry_at = 0.0
 _schema_failed = False
 DB_SCHEMA_ERRORS = (asyncpg.UndefinedColumnError, asyncpg.UndefinedTableError,
-                    asyncpg.UndefinedFunctionError, asyncpg.InsufficientPrivilegeError)
+                    asyncpg.UndefinedFunctionError, asyncpg.InsufficientPrivilegeError, asyncpg.PostgresSyntaxError)
 DB_CONNECTION_ERRORS = (asyncpg.PostgresConnectionError, OSError, TimeoutError)
 
 
@@ -168,7 +169,9 @@ async def validate_session_schema(conn):
         AND EXISTS (
             SELECT 1 FROM pg_catalog.pg_index i
             WHERE i.indrelid=a.attrelid AND i.indisvalid AND i.indisunique
-              AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum AND i.indpred IS NULL
+              -- PostgreSQL 9.6 has no included columns and no indnkeyatts field.
+              AND coalesce((to_jsonb(i)->>'indnkeyatts')::int, i.indnatts)=1
+              AND i.indkey[0]=a.attnum AND i.indpred IS NULL
         )
         AND EXISTS (
             SELECT 1 FROM pg_catalog.pg_trigger t
@@ -207,13 +210,21 @@ async def initialize_schema(conn):
     from ..services.notification_service import ensure_notification_tables
     from ..services.schedule_meta_service import sync_variant_calendar
 
+    steps = (
+        ("Access Control и сессии", partial(AdminService(conn).init_tables_and_seed, update_cache=False)),
+        ("киоск и видеонастройки", partial(init_kiosk_tables, conn)),
+        ("сетевые ограничения", partial(ensure_game_restrictions, conn)),
+        ("уведомления", partial(ensure_notification_tables, conn)),
+        ("календарь расписания", partial(sync_variant_calendar, conn)),
+        ("проверка служебной схемы", partial(validate_service_schema, conn)),
+    )
     async with conn.transaction():
-        await AdminService(conn).init_tables_and_seed(update_cache=False)
-        await init_kiosk_tables(conn)
-        await ensure_game_restrictions(conn)
-        await ensure_notification_tables(conn)
-        await sync_variant_calendar(conn)
-        await validate_service_schema(conn)
+        for name, migrate in steps:
+            try:
+                await migrate()
+            except Exception as exc:
+                exc.add_note(f"Этап миграции: {name}. PostgreSQL {conn.get_settings().server_version}")
+                raise
     await sync_auth_cache(conn)
     await sync_teacher_photos_storage(conn)
 
@@ -239,7 +250,7 @@ async def init_db_pool() -> Optional[asyncpg.Pool]:
                 candidate.terminate()
             raise
         except Exception as exc:
-            _schema_failed = candidate is not None
+            _schema_failed = candidate is not None and not isinstance(exc, DB_CONNECTION_ERRORS)
             if candidate is not None:
                 candidate.terminate()
             _retry_at = monotonic() + 10

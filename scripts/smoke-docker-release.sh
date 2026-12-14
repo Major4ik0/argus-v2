@@ -67,7 +67,7 @@ docker run --pull never -d --name "$sender" --network "$network" --entrypoint /b
   done
 ' >/dev/null
 
-start_app() {
+launch_app() {
   docker run --pull never -d --name "$app" --network "$network" \
     --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
     --cpus 1.5 --memory 3g \
@@ -81,6 +81,9 @@ start_app() {
     --mount "type=bind,src=$scratch/data,dst=/app/backend/data" \
     --mount "type=bind,src=$scratch/uploads,dst=/app/backend/uploads" \
     --mount "type=bind,src=$scratch/models,dst=/app/models,readonly" "$image" >/dev/null
+}
+
+wait_for_app() {
   local started_at
   started_at=$(docker inspect --format '{{.State.StartedAt}}' "$app")
   docker exec -i "$app" python - "$started_at" <<'PY'
@@ -124,11 +127,51 @@ print(round((ready - datetime.fromisoformat(sys.argv[1]).timestamp()) * 1000))
 PY
 }
 
-startup_ms=$(start_app)
+start_app() {
+  launch_app
+  wait_for_app
+}
+
+if [[ ${ARGUS_SMOKE_CHECK_RECOVERY:-0} == 1 ]]; then
+  sql -c 'ALTER TABLE public.studyyears RENAME TO studyyears_waiting'
+  launch_app
+  docker exec -i "$app" python - <<'PY'
+import json
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import urlopen
+
+def assert_unavailable(path):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with urlopen("http://127.0.0.1:8000" + path, timeout=2) as response:
+                raise AssertionError(f"Unexpected readiness for {path}: {response.status}")
+        except HTTPError as exc:
+            assert exc.code == 503, exc.code
+            return json.load(exc)
+        except URLError:
+            time.sleep(.2)
+    raise AssertionError(f"Readiness endpoint unreachable: {path}")
+
+assert assert_unavailable("/api/v1/health")["schema"] == "not_ready"
+assert assert_unavailable("/")["detail"] == "Сетевые правила недоступны"
+PY
+  test -z "$(sql -Atc "SELECT to_regclass('public.argus_session_history')")"
+  docker logs "$app" 2>&1 | grep -F 'Запуск камеры отложен' >/dev/null
+  sql -c 'ALTER TABLE public.studyyears_waiting RENAME TO studyyears'
+  startup_ms=$(wait_for_app)
+else
+  startup_ms=$(start_app)
+fi
 if [[ -n ${ARGUS_SMOKE_METRICS_FILE:-} ]]; then
   python3 "$script_dir/measure-docker-smoke.py" "$app" "$image" "$network" "$startup_ms" "$ARGUS_SMOKE_METRICS_FILE" "$pg_image" "$rtsp_image"
 fi
-sql <<'SQL'
+digest() {
+  printf '%s' "$1" | sha256sum | cut -d ' ' -f 1
+}
+sql -v root_hash="$(digest smoke-root-token)" -v admin_hash="$(digest smoke-admin-token)" \
+  -v live_a_hash="$(digest smoke-live-a)" -v live_b_hash="$(digest smoke-live-b)" <<'SQL'
 INSERT INTO public.argus_users (username, role, custom_permissions)
 VALUES ('smoke-root', 'root', '{}'),
        ('smoke-admin', 'admin', '{"tab_logs":true,"tab_audit":true,"tab_security":true,"tab_monitoring":true,"tab_camera":true}'),
@@ -136,10 +179,10 @@ VALUES ('smoke-root', 'root', '{}'),
        ('smoke-live', 'admin', '{}');
 INSERT INTO public.argus_sessions (token_hash, username, expires_at)
 VALUES
- (encode(sha256(convert_to('smoke-root-token','UTF8')), 'hex'), 'smoke-root', now() + interval '10 minutes'),
- (encode(sha256(convert_to('smoke-admin-token','UTF8')), 'hex'), 'smoke-admin', now() + interval '10 minutes'),
- (encode(sha256(convert_to('smoke-live-a','UTF8')), 'hex'), 'smoke-live', now() + interval '10 minutes'),
- (encode(sha256(convert_to('smoke-live-b','UTF8')), 'hex'), 'smoke-live', now() + interval '10 minutes');
+ (:'root_hash', 'smoke-root', now() + interval '10 minutes'),
+ (:'admin_hash', 'smoke-admin', now() + interval '10 minutes'),
+ (:'live_a_hash', 'smoke-live', now() + interval '10 minutes'),
+ (:'live_b_hash', 'smoke-live', now() + interval '10 minutes');
 SQL
 docker exec -i "$app" python - <<'PY'
 import asyncio
