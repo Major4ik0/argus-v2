@@ -9,6 +9,8 @@ on:
       - Dockerfile
       - .dockerignore
       - VERSION
+      - install.sh
+      - cs/**
       - scripts/smoke-docker-release.sh
       - scripts/measure-docker-smoke.py
       - scripts/release-metrics.py
@@ -93,6 +95,30 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Package and check the offline installer
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          docker tag postgres:16-alpine argus-pg-backup:16
+          docker save argus-pg-backup:16 | gzip > argus-pg-backup.tar.gz
+          sha256sum "argus_$RELEASE_TAG.tar.gz" argus-pg-backup.tar.gz install.sh > SHA256SUMS
+          printf '%s\n' DB_HOST=localhost DB_NAME=smoke DB_USER=smoke DB_PASSWORD=fixture > argus.env
+          sudo bash install.sh --check --name argus-installer-check
+          rm argus.env
+
+      - name: Upload the offline installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-installer-${{ steps.version.outputs.tag }}
+          path: |
+            install.sh
+            argus-pg-backup.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Measure image and compare with previous release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,18 +157,27 @@ jobs:
         with:
           name: argus-docker-${{ needs.build-and-smoke.outputs.release_tag }}
 
+      - name: Download the offline installer
+        uses: actions/download-artifact@v4
+        with:
+          name: argus-installer-${{ needs.build-and-smoke.outputs.release_tag }}
+
       - name: Download release measurements
         uses: actions/download-artifact@v4
         with:
           name: argus-release-metrics-${{ needs.build-and-smoke.outputs.release_tag }}
 
       - name: Verify the archive checksum
-        run: sha256sum -c argus_*.tar.gz.sha256
+        run: sha256sum --strict -c argus_*.tar.gz.sha256 SHA256SUMS
 
       - name: Write release description
         run: |
           cat > release-body.md <<'EOF'
           Проверенный образ АРГУСа для закрытого сервера.
+          Для установки без интернета скачайте в одну папку `install.sh`, `SHA256SUMS`, `argus_${{ needs.build-and-smoke.outputs.release_tag }}.tar.gz` и `argus-pg-backup.tar.gz`.
+          Запустите `sudo bash install.sh` на Linux x86-64 с Docker и действующей БД АРГУСа. [Инструкция](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/installer.md).
+          Игровые ресурсы CS поставляются отдельно. Уже подключённые ресурсы сохраняются.
+
           Перенос в GitLab академии, обновление через docker run и откат описаны в [инструкции](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/docker-run.md).
 
           EOF
@@ -159,6 +194,9 @@ jobs:
             argus_*.tar.gz
             argus_*.tar.gz.sha256
             release-metrics.json
+            install.sh
+            SHA256SUMS
+            argus-pg-backup.tar.gz
           fail_on_unmatched_files: true
 
       - name: Update the metrics table and README with the published release
