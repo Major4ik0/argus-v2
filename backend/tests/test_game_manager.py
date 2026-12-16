@@ -95,3 +95,12 @@ class GameManagerTests(unittest.TestCase):
         a.start, a.end = "22:00", "06:00"
         gm.event("tavern", "Сбой")
         assert len(gm.history) == 1
+
+    def test_cpu_only_recovery(self):
+        guard = Protection()
+        for t in (1, 32):
+            guard.check(dict(cpu=90, ram=None), t)
+        self.assertIn('cs', gm.limited)
+        for t in (33, 99):
+            guard.check(dict(cpu=60, ram=None), t)
+        self.assertFalse(gm.limited)

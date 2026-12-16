@@ -103,6 +103,7 @@ async def _supervise(state, node, game, env, stop):
                 await _pause(stop, delay)
                 continue
             starts.append(now)
+            env["TAVERN_RESTORE_TTL"] = str(gm.settings.tavern.empty if gm.settings.tavern.cleanup else 0)
             process = None
             try:
                 process = await asyncio.create_subprocess_exec(

@@ -1,6 +1,7 @@
 """Single-worker game control. Only supervisors hold internal credentials."""
 
 import asyncio
+import atexit
 import json
 import logging
 import os
@@ -68,6 +69,8 @@ class Policy(Model):
     seats: int = Field(default=8, ge=1, le=8)
     players: int = Field(default=800, ge=1, le=800)
     idle: int = Field(default=21600, ge=60, le=86400)
+    cleanup: bool = True
+    empty: int = Field(default=21600, ge=60, le=86400)
     scheduled: bool = False
     force: bool = False
     windows: list[Window] = Field(default_factory=list, max_length=100)
@@ -82,6 +85,7 @@ class CS(Policy):
     players: int = Field(default=240, ge=1, le=240)
     bots: int = Field(default=0, ge=0, le=2)
     private: bool = True
+    empty: int = Field(default=180, ge=60, le=86400)
     idle: int = Field(default=900, ge=60, le=86400)
 
 
@@ -161,6 +165,9 @@ class Settings(Model):
     alerts: Alerts = Alerts()
 
 
+read_errors = []
+
+
 def load():
     for name in ("settings.json", "backup.json"):
         try:
@@ -168,7 +175,7 @@ def load():
         except FileNotFoundError:
             continue
         except (ValueError, OSError) as exc:
-            logging.warning("game-manager read %s %s", name, type(exc).__name__)
+            read_errors.append((name, type(exc).__name__))
     return Settings()
 
 
@@ -198,6 +205,13 @@ paused = {g for g in games if not getattr(settings, g).auto}
 restart = set()
 limited = set()
 draining = set()
+
+
+@atexit.register
+def close_audit():
+    for handler in audit.handlers[:]:
+        audit.removeHandler(handler)
+        handler.close()
 
 
 def event(g, title, **fields):
@@ -230,8 +244,15 @@ def event(g, title, **fields):
     key = g, title
     if title != "Тест" and time.monotonic() - last.get(key, float("-inf")) < a.repeat:
         return
+    if fields.get("count", 1) > 1:
+        row["count"] = fields["count"]
     last[key] = time.monotonic()
     history.appendleft(row)
+
+
+for filename, reason in read_errors:
+    event("tavern", "Ошибка чтения настроек", file=filename, reason=reason)
+read_errors.clear()
 
 
 def stopped(g):
@@ -277,25 +298,16 @@ async def _sync(g, command):
     s = state[g]
     old = s["rooms"] or []
     rows = data["rooms"]
-    for label, before, after in [
-        ("Создание комнаты", len(old), len(rows)),
-        ("Начало матча", sum(r["active"] for r in old), sum(r["active"] for r in rows)),
-        ("Подключение", s["connections"] or 0, data["connections"]),
-    ]:
-        if before != after:
-            event(
-                g,
-                label
-                if after > before
-                else {
-                    "Создание комнаты": "Закрытие комнаты",
-                    "Начало матча": "Завершение матча",
-                    "Подключение": "Отключение игрока",
-                }[label],
-            )
+    for title, count in data.pop("events", {}).items():
+        if title in categories and count:
+            event(g, title, count=count)
     if data.pop("writeError", False):
         event(g, "Ошибка записи")
-    if len(rows) >= p.rooms and len(old) < p.rooms:
+
+    def occupied(rooms):
+        return sum(not r["active"] for r in rooms) if g == "cs" else len(rooms)
+
+    if occupied(rows) >= p.rooms > occupied(old):
         event(g, "Лимит комнат")
     if (
         sum(len(r["members"]) for r in rows)

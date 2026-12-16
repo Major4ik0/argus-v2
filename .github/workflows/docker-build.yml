@@ -139,6 +139,7 @@ jobs:
             --tag "$RELEASE_TAG" --image "argus-v2:$RELEASE_TAG" \
             --archive "argus_$RELEASE_TAG.tar.gz" --smoke "$RUNNER_TEMP/argus-smoke-metrics.json" \
             --artifact "$IMAGE_ARTIFACT"
+          cat release-metrics-summary.md
 
       - name: Upload release measurements
         uses: actions/upload-artifact@v4

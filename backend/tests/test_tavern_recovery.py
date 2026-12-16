@@ -307,3 +307,20 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await t.gm.sync('tavern'))
         await asyncio.wait_for(self.children[0].wait(),4)
         self.assertFalse(list((self.data/'rooms').glob('*.json')))
+
+    async def test_admin_kick_does_not_assign_bot_results_to_player(self):
+        import json
+        first = await self.post("create", name="Review")
+        second = await self.post("join", name="Review", code=first["code"])
+        for participant in (first, second):
+            await self.post("action", code=first["code"], token=participant["token"], action="hero",
+                            args={"hero": participant["state"]["me"]["heroOffers"][0]})
+        await self.post("action", code=first["code"], token=first["token"], action="start")
+        await t.gm.sync("tavern", {"action": "kick", "code": first["code"],
+                                   "player": second["state"]["me"]["id"]})
+        saved = json.loads((self.data / "rooms" / (first["code"] + ".json")).read_text())
+        self.assertIn("ratingId", saved["players"][0])
+        self.assertNotIn("ratingId", saved["players"][1])
+        self.assertTrue(saved["players"][1]["bot"])
+        self.assertNotEqual(second["token"], saved["players"][1]["token"])
+        self.assertEqual(t.gm.state["tavern"]["rooms"][0]["members"], ["Review"])

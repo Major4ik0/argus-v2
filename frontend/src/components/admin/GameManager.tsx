@@ -11,6 +11,7 @@ type Row = {
   owner: string
   code: string
   members: string[]
+  memberIds?: string[]
   active: boolean
   bots: number
   locked?: boolean
@@ -34,6 +35,8 @@ const labels: Record<string, string> = {
   bots: 'Боты',
   private: 'Закрытые комнаты',
   idle: 'Неактивность, с',
+  cleanup: 'Удалять неактивные комнаты',
+  empty: 'Без подключений, с',
   scheduled: 'Расписание',
   force: 'Принудительная остановка по расписанию',
   enabled: 'Включено',
@@ -302,9 +305,10 @@ export default function GameManager() {
               const values: Fields = {
                 'Игроки онлайн': s.pid ? (s.online ?? s.connections) : missing,
                 'Участники комнат': players,
-                'Комнаты ожидания': rs
-                  ? rs.filter((r) => !r.active && r.phase !== 'finished')
-                      .length +
+                [g === 'cs' ? 'Комнаты ожидания' : 'Комнаты']: rs
+                  ? (g === 'cs'
+                      ? rs.filter((r) => !r.active).length
+                      : rs.length) +
                     ' / ' +
                     p.rooms
                   : missing,
@@ -548,12 +552,18 @@ export default function GameManager() {
                     ? Math.floor(data.now - r.started / 1000) + ' с'
                     : missing}
                 </p>
-                {r.members.map((user) => (
+                {r.members.map((user, i) => (
                   <button
-                    key={user}
+                    key={r.memberIds?.[i] || user}
                     className="admin-button"
                     onClick={() =>
-                      request(r.g, 'kick', 'Отключить ' + user, r.code, user)
+                      request(
+                        r.g,
+                        'kick',
+                        'Отключить ' + user,
+                        r.code,
+                        r.memberIds?.[i] || user,
+                      )
                     }
                   >
                     Отключить {user}
@@ -663,9 +673,13 @@ export default function GameManager() {
             </button>
           ))}
           {data.history.map(
-            (e: { game: Game; time: string; title: string }, i: number) => (
+            (
+              e: { game: Game; time: string; title: string; count?: number },
+              i: number,
+            ) => (
               <p key={i}>
                 {date(Date.parse(e.time))} · {names[e.game]} · {e.title}
+                {e.count ? ' × ' + e.count : ''}
               </p>
             ),
           )}

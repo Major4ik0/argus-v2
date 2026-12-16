@@ -6,12 +6,15 @@ const key=randomBytes(32)
 const digest=(code:string,password:string)=>createHmac("sha256",key).update(code+password).digest()
 const login=(v:unknown)=>typeof v==="string"?v.trim().toLowerCase():""
 export class Lobby {
- policy={rooms:30,seats:8,players:240,bots:2,private:true,create:true,join:true,block:false,idle:900}
+ events:Record<string,number>={}
+ notice(name:string,count=1){this.events[name]=(this.events[name]||0)+count}
+ remove(code:string){if(this.rooms.delete(code))this.notice("Закрытие комнаты")}
+ policy={cleanup:true,empty:180,rooms:30,seats:8,players:240,bots:2,private:true,create:true,join:true,block:false,idle:900}
  rooms=new Map<string,Room>()
  attempts=new Map<string,{until:number,count:number}>()
  constructor(private start:(code:string,bots:number,rules:Rules)=>boolean){}
  sweep(){
-  for(const r of this.rooms.values())if(!r.active&&Date.now()-r.touched>this.policy.idle*1000)this.rooms.delete(r.code)
+  for(const r of this.rooms.values())if(this.policy.cleanup&&!r.active&&Date.now()-r.touched>this.policy.idle*1000)this.remove(r.code)
   for(const [id,a] of this.attempts)if(a.until<Date.now())this.attempts.delete(id)
  }
  refreshSeats(code:string,online:string[],now=Date.now()){
@@ -54,6 +57,7 @@ export class Lobby {
    if(!rules||!Number.isInteger(b.bots)||b.bots<0||b.bots>2)return "Проверьте параметры матча"
    let code:string
    do code=String(randomInt(100000,1000000));while(this.rooms.has(code))
+   this.notice("Создание комнаты")
    this.rooms.set(code,{created:Date.now(),code,name,owner:me,members:new Set([me]),invites:new Set(),reserved:new Map(),blocked:new Set(),password:password?digest(code,password):undefined,rules,bots:b.bots,active:false,touched:Date.now()})
    return
   }
@@ -79,10 +83,11 @@ export class Lobby {
   if(b.action==="leave"&&me!==r.owner&&!r.active){r.members.delete(me);return}
   if(r.owner!==me||r.active)return "Нет прав на это действие"
   switch(b.action){
-   case "close":this.rooms.delete(r.code);return
+   case "close":this.remove(r.code);return
    case "start":
     if(p.block||r.bots>p.bots||r.members.size+r.bots>p.seats)return "Запуск временно недоступен"
     if(!this.start(r.code,r.bots,r.rules))return "Уже идёт матч. Дождитесь его завершения."
+    this.notice("Начало матча")
     r.active=true;r.invites.clear();this.refreshSeats(r.code,[...r.members]);return
    case "invite":
     if(!target||target.length>128||/\s/.test(target)||r.members.has(target)||r.invites.size>=16)return "Проверьте логин или список приглашений"

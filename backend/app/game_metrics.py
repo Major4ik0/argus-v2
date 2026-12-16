@@ -86,6 +86,7 @@ class Protection:
     high = None
     stable = None
     alerts = set()
+    required = frozenset()
 
     def check(self, m, now):
         p = gm.settings.guard
@@ -97,7 +98,9 @@ class Protection:
             if v is None:
                 continue
             recover, warn, limit, *critical = getattr(p, key)
-            high |= v >= limit
+            if v >= limit:
+                high = True
+                self.required = self.required | {key}
             low &= v <= recover
             if v >= warn:
                 alerts.add(key.upper())
@@ -111,7 +114,9 @@ class Protection:
         self.high = (self.high or now) if high and p.enabled else None
         self.stable = (
             (self.stable or now)
-            if low and m.get("cpu") is not None and m.get("ram") is not None
+            if low
+            and self.required
+            and all(m.get(k) is not None for k in self.required)
             else None
         )
         before = gm.limited.copy()
@@ -121,6 +126,8 @@ class Protection:
             or (self.stable and now - self.stable >= p.stable)
         ):
             gm.limited.clear()
+            self.required = frozenset()
+            self.stable = None
         elif self.high and now - self.high >= p.duration:
             gm.limited.add(p.first)
             if now - self.high >= 2 * p.duration or p.first not in gm.clients:
@@ -152,3 +159,4 @@ async def lifespan():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        gm.close_audit()

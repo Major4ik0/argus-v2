@@ -35,7 +35,7 @@ const lobby=new Lobby((code,bots,rules)=>{
 })
 function retire(m:Match,result?:string){
  if(rooms.get(m.code)!==m)return
- rooms.delete(m.code);lobby.rooms.delete(m.code)
+ rooms.delete(m.code);lobby.remove(m.code);lobby.notice("Завершение матча");lobby.notice("Отключение игрока",clients(m))
  for(const p of m.peers.values())p.close(result?4411:4410,result||"Матч закрыт")
  if(m.child.exitCode===null)m.child.kill()
 }
@@ -57,7 +57,7 @@ setInterval(()=>{
  for(const m of rooms.values()){
   lobby.refreshSeats(m.code,[...m.peers.values()].flatMap(p=>p.data.account?[p.data.account]:[]),now)
   if(now-m.heartbeat>30000 || (!m.ready&&now-m.started>45000) ||
-     (m.emptySince&&now-m.emptySince>180000))retire(m)
+     (m.emptySince&&now-m.emptySince>lobby.policy.empty*1000))retire(m)
  }
 },3000)
 const server=Bun.serve<Session,{}>({
@@ -78,7 +78,7 @@ const server=Bun.serve<Session,{}>({
    if(u.pathname==="/_manager"){
     const {policy,command:c}=await req.json() as {policy:typeof lobby.policy,command:{action:string,code:string,player:string}|null}
     lobby.policy=policy
-    if(c?.action==="purge"){for(const m of rooms.values())retire(m);lobby.rooms.clear()}
+    if(c?.action==="purge"){for(const m of rooms.values())retire(m);for(const code of lobby.rooms.keys())lobby.remove(code)}
     else if(c?.action==="finish")for(const m of rooms.values())retire(m)
     else if(c){
      const r=lobby.rooms.get(c.code),m=rooms.get(c.code)
@@ -87,15 +87,17 @@ const server=Bun.serve<Session,{}>({
       if(!r.members.delete(c.player))return deny()
       r.reserved.delete(c.player);r.blocked.add(c.player)
       if(r.owner===c.player)r.owner=[...r.members][0]||""
+      if(m)for(const [slot,account] of m.owners)if(account.toLowerCase()===c.player)m.owners.delete(slot)
       if(m)for(const peer of m.peers.values())if(peer.data.account?.toLowerCase()===c.player)peer.close(4403)
      }
      if(c.action==="close"||!r.members.size){
       if(m)retire(m)
-      else lobby.rooms.delete(c.code)
+      else lobby.remove(c.code)
      }
     }
     const failure=writeError;writeError=false
-    return Response.json({writeError:failure,connections:[...rooms.values()].reduce((n,m)=>n+clients(m),0),
+    const events=lobby.events;lobby.events={}
+    return Response.json({events,writeError:failure,connections:[...rooms.values()].reduce((n,m)=>n+clients(m),0),
      rooms:[...lobby.rooms.values()].map(r=>({name:r.name,code:r.code,owner:r.owner,members:[...r.members],
       active:r.active,bots:r.bots,locked:!!r.password,created:r.created,touched:r.touched,started:rooms.get(r.code)?.started}))})
    }
@@ -150,7 +152,7 @@ const server=Bun.serve<Session,{}>({
     data.slot=previous.slot
     data.nick=previous.nick
     m.emptySince=0
-    m.peers.set(data.slot,ws)
+    m.peers.set(data.slot,ws);lobby.notice("Подключение")
     admit(ws)
     return
    }
@@ -162,7 +164,7 @@ const server=Bun.serve<Session,{}>({
    if(data.account)m.owners.set(data.slot,data.account)
    m.next=m.next===254?2:m.next+1
    m.emptySince=0
-   m.peers.set(data.slot,ws)
+   m.peers.set(data.slot,ws);lobby.notice("Подключение")
    if(m.ready)admit(ws)
   },
   message(ws,raw){
@@ -214,6 +216,7 @@ const server=Bun.serve<Session,{}>({
    const {slot,code}=ws.data,m=rooms.get(code)
    if(m?.peers.get(slot)!==ws)return
    if(slot!==1&&m.ready&&ws.data.ticket&&reason!==4001)m.saved.set(ws.data.ticket,{account:ws.data.account,slot,nick:ws.data.nick,until:Date.now()+15000})
+   if(slot!==1)lobby.notice("Отключение игрока")
    m.peers.delete(slot)
    if(slot===1)retire(m)
    else if(!clients(m))m.emptySince=Date.now()

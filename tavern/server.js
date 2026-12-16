@@ -22,7 +22,16 @@ const port = Number(process.env.PORT || 3210);
 const proxyKey = process.env.TAVERN_ARGUS_PROXY_KEY;
 const roomDir=proxyKey && process.env.TAVERN_ROOM_DIR;
 const savedActivity=new WeakMap();
-let writeError=false;
+let writeError=false,events={};
+const finished=new WeakSet();
+function notice(name){events[name]=(events[name]||0)+1;}
+function removeRoom(room){
+  checkpoint(room,true);
+  rooms.delete(room.code);
+  notice('Закрытие комнаты');
+  if(active(room))notice('Завершение матча');
+  for(const client of clients)if(client.room===room)client.res.end();
+}
 let policy={rooms:100,seats:8,players:800,matches:100,create:true,join:true};
 const active=r=>!['finished','lobby'].includes(r.phase);
 const people=()=>[...rooms.values()].flatMap(r=>r.players).filter(p=>!p.bot).length;
@@ -31,25 +40,30 @@ function manage({policy:next,command:c}){
   for(const r of rooms.values()){
     if(!c || c.action!=='purge' && !(c.action==='finish'?active(r):c.code===r.code))continue;
     if(c.action==='kick'){
-      const player=r.players.find(p=>p.name===c.player&&!p.bot);
+      const player=r.players.find(p=>p.id===c.player&&!p.bot);
       if(!player)throw Error('Нет участника');
       for(const client of clients)if(client.player===player)client.res.end();
       player.token=crypto.randomBytes(32).toString('hex');
-      if(active(r)){player.bot=true;broadcast(r);continue;}
+      if(active(r)){
+        delete player.ratingId;
+        delete player.ratingName;
+        player.bot=true;
+        if(r.phase==='recruit'&&player.health>0)engine.botTurn(r,player);
+        broadcast(r);continue;
+      }
       r.players=r.players.filter(p=>p!==player);
       if(r.players.length){
         if(player.id===r.host)r.host=r.players[0].id;
         broadcast(r);continue;
       }
     }
-    checkpoint(r,true);
-    rooms.delete(r.code);
-    for(const client of clients)if(client.room===r)client.res.end();
+    removeRoom(r);
   }
   const failure=writeError;writeError=false;
-  return {writeError:failure,online:new Set([...clients].map(c=>c.player)).size,connections:clients.size,rooms:[...rooms.values()].map(r=>({
+  const batch=events;events={};
+  return {events:batch,writeError:failure,online:new Set([...clients].map(c=>c.player)).size,connections:clients.size,rooms:[...rooms.values()].map(r=>({
     code:r.code,name:r.code,owner:r.players.find(p=>p.id===r.host)?.name,
-    members:r.players.filter(p=>!p.bot).map(p=>p.name),bots:r.players.filter(p=>p.bot).length,
+    memberIds:r.players.filter(p=>!p.bot).map(p=>p.id),members:r.players.filter(p=>!p.bot).map(p=>p.name),bots:r.players.filter(p=>p.bot).length,
     active:active(r),phase:r.phase,created:r.created,started:r.started,touched:r.lastActive
   }))};
 }
@@ -116,7 +130,8 @@ function restoreRooms(){
     }
     savedActivity.set(room,room.lastActive);
     if(room.phase==='finished')record(room);
-    if(Date.now()-room.lastActive>maxIdle)checkpoint(room,true);
+    const ttl=Number(process.env.TAVERN_RESTORE_TTL??21600);
+    if(ttl>0&&Date.now()-room.lastActive>ttl*1000)checkpoint(room,true);
     else rooms.set(room.code,room);
   }
   console.info('Tavern restored rooms='+rooms.size);
@@ -127,8 +142,8 @@ function record(room){
 function register(c){
   const res=c.res;
   if(res.destroyed||res.writableEnded)return;
-  clients.add(c);
-  res.once('close',()=>clients.delete(c));
+  clients.add(c);notice('Подключение');
+  res.once('close',()=>{clients.delete(c);notice('Отключение игрока');});
 }
 function writeEvent(res,message){
   if(res.destroyed||res.writableEnded)return;
@@ -147,6 +162,7 @@ function credentials(data) {
   return {room,player};
 }
 function broadcast(room) {
+  if(room.phase==='finished'&&!finished.has(room)){finished.add(room);notice('Завершение матча');}
   room.revision++;
   checkpoint(room);
   if(room.phase==='finished')record(room);
@@ -229,7 +245,7 @@ const server=http.createServer(async(req,res)=>{
         if(!policy.create||!policy.join||people()>=policy.players||rooms.size>=policy.rooms)throw new Error('Слишком много комнат. Создание временно недоступно.');
         const name=validName(data.name);const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;
         let code;do{code=crypto.randomBytes(3).toString('hex').slice(0,5).toUpperCase();}while(rooms.has(code));
-        const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);room.created=Date.now();checkpoint(room);rooms.set(code,room);
+        const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);room.created=Date.now();checkpoint(room);rooms.set(code,room);notice("Создание комнаты");
         respond(res,200,{code,token:player.token,state:engine.view(room,player)});return;
       }
       if(url.pathname==='/api/join') {
@@ -243,13 +259,13 @@ const server=http.createServer(async(req,res)=>{
         if(!data.action||typeof data.action!=='string')throw new Error('Не указано действие.');
         if(data.action==='start'&&(policy.block||[...rooms.values()].filter(active).length>=policy.matches))throw Error('Запуск временно недоступен');
         engine.action(room,player,data.action,data.args||{});
-        if(data.action==='start')room.started=Date.now();
+        if(data.action==='start'){room.started=Date.now();notice('Начало матча');}
         engine.tick(room);broadcast(room);respond(res,200,{ok:true});return;
       }
       if(url.pathname==='/api/leave') {
         if(room.phase==='lobby') {
           room.players=room.players.filter(p=>p.id!==player.id);if(room.host===player.id)room.host=room.players[0]?.id||null;
-          if(!room.players.length){checkpoint(room,true);rooms.delete(room.code);}
+          if(!room.players.length)removeRoom(room);
         } else {player.bot=true;player.name=player.name.replace(/ · бот$/,'')+' · бот';if(room.phase==='recruit'&&player.health>0)engine.botTurn(room,player);}
         for(const c of [...clients])if(c.player.id===player.id){c.res.end();clients.delete(c);}
         if(rooms.has(room.code)){engine.tick(room);broadcast(room);}respond(res,200,{ok:true});return;
@@ -294,10 +310,10 @@ setInterval(()=>{
   if(stopping)return;
   for(const c of clients)writeEvent(c.res,': ping\n\n');
   for(const room of rooms.values()){
-    if(Date.now()-room.lastActive<=(policy.idle*1000||maxIdle))continue;
-    checkpoint(room,true);
-    for(const c of clients)if(c.room===room){c.res.end();clients.delete(c);}
-    rooms.delete(room.code);
+    if(policy.cleanup===false)continue;
+    const online=[...clients].some(c=>c.room===room);
+    if(Date.now()-room.lastActive<=((online?policy.idle:policy.empty)*1000||maxIdle))continue;
+    removeRoom(room);
   }
 },15000).unref();
 server.on('error',error=>{console.error(error.code==='EADDRINUSE'?'Порт '+port+' уже занят. Закройте другое окно игры или задайте PORT.':error.message);process.exitCode=1;});
