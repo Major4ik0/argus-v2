@@ -273,3 +273,20 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             finally:
                 server.should_exit = True
                 await serving
+
+    async def test_validation_does_not_initialize_card_state(self):
+        import json
+        result = await self.post("create", name="Review")
+        auth = {key: result[key] for key in ("code", "token")}
+        saved = self.data / "rooms" / (auth["code"] + ".json")
+        self.children[0].kill()
+        await self.children[0].wait()
+        room = json.loads(saved.read_bytes())
+        player = room["players"][0]
+        # Pricing this upgrade lazily creates heroCardState after view clones the board.
+        player["board"] = [{"battlecruiser": True, "keywords": [], "uid": 1}]
+        player["shopSpells"] = [{"battlecruiserUpgrade": True, "cost": 1}]
+        saved.write_text(json.dumps(room))
+        await self.wait_ready(2)
+        first = (await self.post("state", **auth))["state"]["me"]
+        self.assertNotIn("heroCardState", first["board"][0])

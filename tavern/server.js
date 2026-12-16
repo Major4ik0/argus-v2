@@ -68,9 +68,13 @@ function restoreRooms(){
          !Array.isArray(room.players)||!room.players.length||room.players.length>8||
          !room.players.every(p=>typeof p?.token==='string'&&p.token.length>0))
         throw new Error('Invalid room checkpoint');
+      // Building a view can initialize card state. Validate only a disposable copy.
+      const probe=structuredClone(room);
+      probe.rng=Math.random;
+      engine.rehydrate(probe);
+      for(const player of probe.players)engine.view(probe,player);
       room.rng=Math.random;
       engine.rehydrate(room);
-      for(const player of room.players)engine.view(room,player);
     }catch(error){
       const id=crypto.randomUUID();
       const quarantine=path.join(roomDir,'quarantine');
