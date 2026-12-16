@@ -1,4 +1,4 @@
-"""Run on Linux with Node >=18 and PYTHONPATH=backend."""
+"""Run on Linux with Node >=18 from repository root."""
 import asyncio
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from app import tavern as t
+from backend.app import tavern as t
 
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
@@ -145,3 +145,131 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.wait_ready(2)
         await self.post("state", **auth)
         self.assertFalse(saved.with_suffix(".json.tmp").exists())
+
+    async def test_multiple_matches_and_quarantine(self):
+        import json
+        matches = []
+        for i in range(6):
+            result = await self.post("create", name=f"Player{i}", seconds=120)
+            auth = {k: result[k] for k in ("code", "token")}
+            hero = result["state"]["me"]["heroOffers"][0]
+            await self.post("action", **auth, action="hero", args={"hero": hero})
+            await self.post("action", **auth, action="start")
+            matches.append((auth, (await self.post("state", **auth))["state"]))
+        rooms = self.data / "rooms"
+        damaged = rooms / (matches.pop()[0]["code"] + ".json")
+        original = damaged.read_bytes()
+        for generation, content in enumerate((original[:100], json.dumps({
+                **json.loads(original), "players": [{}]}).encode()), 2):
+            self.children[-1].kill()
+            await self.children[-1].wait()
+            damaged.write_bytes(content)
+            await self.wait_ready(generation)
+            self.assertFalse(damaged.exists())
+            copies = list((rooms / "quarantine").glob("*.json"))
+            self.assertEqual(len(copies), generation-1)
+            self.assertIn(content, [p.read_bytes() for p in copies])
+            for auth, before in matches:
+                after = (await self.post("state", **auth))["state"]
+                for key in ("code", "round", "phase", "deadline", "me"):
+                    self.assertEqual(before[key], after[key])
+            self.assertEqual((await self.http.get("/_health")).headers["x-rooms"], "5")
+
+    async def assert_storage_failure(self, full):
+        result = await self.post("create", name="Review")
+        auth = {k: result[k] for k in ("code", "token")}
+        saved = self.data / "rooms" / (auth["code"] + ".json")
+        before = saved.read_bytes()
+        if full:
+            # Linux returns real ENOSPC on write without filling the host filesystem.
+            saved.with_suffix(".json.tmp").symlink_to("/dev/full")
+        else:
+            saved.parent.chmod(0o500)
+        child = self.children[0]
+        try:
+            with self.assertRaises(httpx.TransportError):
+                await self.post("action", **auth, action="hero",
+                                args={"hero": result["state"]["me"]["heroOffers"][0]})
+            self.assertEqual(await asyncio.wait_for(child.wait(), 5), 1)
+        finally:
+            saved.parent.chmod(0o700)
+        self.assertEqual(saved.read_bytes(), before)
+        await self.wait_ready(2)
+        restored = (await self.post("state", **auth))["state"]
+        self.assertIsNone(restored["me"]["hero"])
+        await self.post("action", **auth, action="hero",
+                        args={"hero": result["state"]["me"]["heroOffers"][0]})
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "Linux ENOSPC fixture")
+    async def test_disk_full(self):
+        await self.assert_storage_failure(True)
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    async def test_read_only(self):
+        await self.assert_storage_failure(False)
+
+    @unittest.skipUnless(os.getenv("ARGUS_TEST_TAVERN_BROWSER"), "requires Playwright Chromium")
+    async def test_browser_reconnect(self):
+        import secrets
+        import uvicorn
+        from fastapi import FastAPI
+        from playwright.async_api import async_playwright
+
+        app = FastAPI()
+        app.state = self.app.state
+        app.include_router(t.router)
+
+        @app.get("/")
+        async def home():
+            return t.Response("<!doctype html><title>Fixture</title>", media_type="text/html")
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            config = uvicorn.Config(app, lifespan="off", access_log=False, log_level="error",
+                                    timeout_graceful_shutdown=3)
+            server = uvicorn.Server(config)
+            serving = asyncio.create_task(server.serve(sockets=[sock]))
+            try:
+                async with asyncio.timeout(10):
+                    while not server.started:
+                        if serving.done():
+                            await serving
+                        await asyncio.sleep(.05)
+                with patch.object(t, "game_session", return_value=("user", None)), \
+                        patch.object(t, "active_account", return_value={"username": "review", "session_id": "1"}):
+                    async with async_playwright() as pw:
+                        browser = await pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
+                        try:
+                            page = await browser.new_page()
+                            await page.goto(url)
+                            self.assertEqual(await page.evaluate(
+                                "async () => (await fetch('/tavern/api/info')).status"), 404)
+                            token = secrets.token_hex(16)
+                            await page.context.add_cookies([{
+                                "name": t.ARGUS_SESSION_COOKIE, "value": token, "url": url, "httpOnly": True}])
+                            await page.evaluate("""async phrase => {
+                              const post = async (path, body) => {
+                                const r = await fetch('/tavern/'+path, {method:'POST',
+                                  headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+                                if (!r.ok) throw Error('HTTP '+r.status);
+                                return r.status === 204 ? null : r.json();
+                              };
+                              await post('activate', {phrase});
+                              const {code,token} = await post('api/create', {name:'Browser'});
+                              window.errors = 0;
+                              window.events = [];
+                              const stream = new EventSource('/tavern/api/events?'+new URLSearchParams({code,token}));
+                              stream.onerror = () => window.errors++;
+                              stream.onmessage = e => window.events.push(JSON.parse(e.data).me.id);
+                            }""", t.ENTRY_PHRASE.decode())
+                            await page.wait_for_function("window.events.length === 1")
+                            self.children[0].kill()
+                            await self.wait_ready(2)
+                            await page.wait_for_function("window.errors > 0 && window.events.length >= 2")
+                            self.assertEqual(len(set(await page.evaluate("window.events"))), 1)
+                        finally:
+                            await browser.close()
+            finally:
+                server.should_exit = True
+                await serving

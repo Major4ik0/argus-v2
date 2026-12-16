@@ -24,12 +24,14 @@ const roomDir=proxyKey && process.env.TAVERN_ROOM_DIR;
 const savedActivity=new WeakMap();
 const maxIdle=6*60*60*1000;
 let initialized=false;
+let commits=0,commitMs=0,maxCommitMs=0;
 
 // Serialize mutations and publication on the same event-loop turn.
 // A failed commit must never be followed by a successful reply from dirty memory.
 function checkpoint(room, remove=false) {
   if(!roomDir)return;
   const file=path.join(roomDir,room.code+'.json');
+  const start=performance.now();
   try {
     if(remove)fs.rmSync(file,{force:true});
     else {
@@ -37,6 +39,10 @@ function checkpoint(room, remove=false) {
       fs.renameSync(file+'.tmp',file);
       savedActivity.set(room,room.lastActive);
     }
+    const elapsed=performance.now()-start;
+    commits++;
+    commitMs+=elapsed;
+    maxCommitMs=Math.max(maxCommitMs,elapsed);
   } catch(error) {
     console.error('Tavern checkpoint failed',error.code||error.name);
     process.exit(1);
@@ -51,11 +57,28 @@ function restoreRooms(){
       continue;
     }
     if(!/^[A-F0-9]{5}\.json$/.test(name))continue;
-    const room=JSON.parse(fs.readFileSync(path.join(roomDir,name),'utf8'));
-    if(room.code!==name.slice(0,5)||!Array.isArray(room.players)||!Number.isFinite(room.lastActive))
-      throw new Error('Invalid room checkpoint');
-    room.rng=Math.random;
-    engine.rehydrate(room);
+    const file=path.join(roomDir,name);
+    let room;
+    // Keep I/O failures separate from invalid data. Never overwrite an unreadable room.
+    const raw=fs.readFileSync(file,'utf8');
+    try{
+      room=JSON.parse(raw);
+      if(room?.code!==name.slice(0,5)||!Number.isFinite(room.lastActive)||
+         !['lobby','recruit','combat','finished'].includes(room.phase)||
+         !Array.isArray(room.players)||!room.players.length||room.players.length>8||
+         !room.players.every(p=>typeof p?.token==='string'&&p.token.length>0))
+        throw new Error('Invalid room checkpoint');
+      room.rng=Math.random;
+      engine.rehydrate(room);
+      for(const player of room.players)engine.view(room,player);
+    }catch(error){
+      const id=crypto.randomUUID();
+      const quarantine=path.join(roomDir,'quarantine');
+      fs.mkdirSync(quarantine,{recursive:true,mode:0o700});
+      fs.renameSync(file,path.join(quarantine,id+'.json'));
+      console.error('Tavern checkpoint quarantined',id,error.name);
+      continue;
+    }
     savedActivity.set(room,room.lastActive);
     if(room.phase==='finished')record(room);
     if(Date.now()-room.lastActive>maxIdle)checkpoint(room,true);
@@ -123,7 +146,9 @@ const server=http.createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(stopping||(!initialized&&proxyKey)){respond(res,503,{error:'Unavailable'});return;}
     if(proxyKey&&url.pathname==='/_health'){
-      res.writeHead(204,{'X-Rooms':rooms.size,'X-Clients':clients.size});
+      res.writeHead(204,{'X-Rooms':rooms.size,'X-Clients':clients.size,
+        'X-Heap':process.memoryUsage().heapUsed,'X-Commits':commits,
+        'X-Commit-Ms':commitMs.toFixed(3),'X-Max-Commit-Ms':maxCommitMs.toFixed(3)});
       res.end();return;
     }
     // Browser requests must come from the same origin. Native LAN clients may omit Origin.
