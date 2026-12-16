@@ -10,6 +10,7 @@ import shutil
 import time
 from urllib.parse import quote
 
+import anyio
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -36,6 +37,84 @@ STATUS_HEADERS = {
 logger = logging.getLogger(__name__)
 
 
+PROBE_INTERVAL = 5
+PROBE_TIMEOUT = 2
+START_WINDOW = 60
+MAX_STARTS = 5
+
+
+async def _stop_node(process):
+    if process.returncode is None:
+        try:
+            process.terminate()
+            await asyncio.wait_for(process.wait(), 3)
+        except asyncio.TimeoutError:
+            logger.warning("Tavern pid=%s SIGTERM timeout", process.pid)
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        except ProcessLookupError:
+            pass
+    await process.wait()
+
+
+async def _pause(stop, seconds):
+    try:
+        await asyncio.wait_for(stop.wait(), seconds)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _supervise(state, node, game, env, stop):
+    starts = []
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{GAME_PORT}", trust_env=False,
+                                 headers={"X-Tavern-Proxy-Key": env["TAVERN_ARGUS_PROXY_KEY"]}) as probe:
+        while not stop.is_set():
+            now = time.monotonic()
+            starts = [t for t in starts if now - t < START_WINDOW]
+            if len(starts) >= MAX_STARTS:
+                delay = START_WINDOW - (now - starts[0])
+                logger.warning("Tavern restart limit, waiting %.2fs", delay)
+                await _pause(stop, delay)
+                continue
+            starts.append(now)
+            process = None
+            try:
+                process = await asyncio.create_subprocess_exec(node, "server.js", cwd=game, env=env)
+                logger.info("Tavern started pid=%s starts=%s", process.pid, len(starts))
+                failures = 0
+                startup_deadline = time.monotonic() + 30
+                await _pause(stop, 0.3)
+                while not stop.is_set() and process.returncode is None:
+                    try:
+                        response = await asyncio.wait_for(probe.get("/_health"), PROBE_TIMEOUT)
+                        response.raise_for_status()
+                        if response.status_code != 204:
+                            raise ValueError("unexpected health response")
+                    except (httpx.HTTPError, asyncio.TimeoutError, ValueError) as error:
+                        failures += 1
+                        logger.warning("Tavern pid=%s probe=%s error=%s", process.pid,
+                                       failures, type(error).__name__)
+                        if failures >= 3 and (state.tavern_ready or time.monotonic() >= startup_deadline):
+                            break
+                    else:
+                        if not state.tavern_ready:
+                            logger.info("Tavern ready pid=%s", process.pid)
+                        state.tavern_ready = True
+                        failures = 0
+                    await _pause(stop, PROBE_INTERVAL if state.tavern_ready else 1)
+            except OSError:
+                logger.exception("Tavern launch failed")
+            finally:
+                state.tavern_ready = False
+                if process is not None:
+                    await _stop_node(process)
+                    logger.log(logging.INFO if stop.is_set() else logging.WARNING,
+                               "Tavern stopped pid=%s returncode=%s", process.pid, process.returncode)
+            await _pause(stop, 1)
+
+
 @asynccontextmanager
 async def tavern_lifespan(app):
     node = shutil.which("node")
@@ -49,42 +128,43 @@ async def tavern_lifespan(app):
     default_data = Path(__file__).resolve().parents[1] / "data" / "tavern"
     data = Path(os.environ.get("ARGUS_TAVERN_DATA_DIR", default_data)).resolve()
     proxy_key = secrets.token_hex(32)
-    try:
-        process = await asyncio.create_subprocess_exec(
-            node, "server.js", cwd=game,
-            env={
-                **os.environ,
-                "PORT": str(GAME_PORT),
-                "TAVERN_PROFILE_DIR": str(data / "profile"),
-                "TAVERN_DATA_DIR": str(data / "leaderboard"),
-                "TAVERN_OPEN_BROWSER": "0",
-                "TAVERN_ARGUS_PROXY_KEY": proxy_key,
-            },
-        )
-    except OSError:
-        logger.exception("Не удалось запустить сервер таверны")
-        yield
-        return
-    try:
-        async with httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{GAME_PORT}",
-            headers={"X-Tavern-Proxy-Key": proxy_key},
-            timeout=httpx.Timeout(25),
-            trust_env=False,
-        ) as client:
-            app.state.tavern = client
+    env = {
+        **os.environ,
+        "PORT": str(GAME_PORT),
+        "TAVERN_PROFILE_DIR": str(data / "profile"),
+        "TAVERN_DATA_DIR": str(data / "leaderboard"),
+        "TAVERN_ROOM_DIR": str(data / "rooms"),
+        "TAVERN_OPEN_BROWSER": "0",
+        "TAVERN_ARGUS_PROXY_KEY": proxy_key,
+    }
+    options = dict(base_url=f"http://127.0.0.1:{GAME_PORT}",
+                   headers={"X-Tavern-Proxy-Key": proxy_key},
+                   timeout=httpx.Timeout(25, pool=2), trust_env=False)
+    async with httpx.AsyncClient(**options) as client, httpx.AsyncClient(**options) as events:
+        app.state.tavern = client
+        app.state.tavern_events = events
+        app.state.tavern_ready = False
+        stop = asyncio.Event()
+        task = asyncio.create_task(_supervise(app.state, node, game, env, stop))
+        try:
             yield
-    finally:
-        app.state.tavern = None
-        if process.returncode is None:
-            try:
-                process.terminate()
-                await asyncio.wait_for(process.wait(), timeout=3)
-            except ProcessLookupError:
-                pass
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
+        finally:
+            app.state.tavern = app.state.tavern_events = None
+            stop.set()
+            await task
+
+
+class _ProxyStream(StreamingResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Disconnect can cancel send before the generator starts or while suspended at yield.
+            with anyio.CancelScope(shield=True):
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    await self.upstream.aclose()
 
 
 class Activation(BaseModel):
@@ -218,7 +298,7 @@ async def game(request: Request, resource: str):
         return RedirectResponse("/tavern/hub/", headers={"Cache-Control": "no-store"})
     if any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
         raise HTTPException(404)
-    if resource.startswith("api/folder/"):
+    if resource == "_health" or resource.startswith("api/folder/"):
         raise HTTPException(404)
     body = None
     headers = {}
@@ -231,9 +311,19 @@ async def game(request: Request, resource: str):
                 raise HTTPException(413)
         headers["Content-Type"] = "application/json"
 
-    client = getattr(request.app.state, "tavern", None)
-    if client is None:
+    events = resource == "api/events" and request.method == "GET"
+
+    def unavailable():
+        # EventSource stops reconnecting after a non-200 response.
+        if events:
+            return Response("retry: 3000\n\n", media_type="text/event-stream",
+                            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         raise HTTPException(503)
+
+    pool = "tavern_events" if events else "tavern"
+    client = getattr(request.app.state, pool, None)
+    if client is None or not request.app.state.tavern_ready:
+        return unavailable()
     upstream_path = "/" + quote(resource, safe="/")
     if resource == "api/events" and request.url.query:
         upstream_path += "?" + request.url.query
@@ -241,8 +331,11 @@ async def game(request: Request, resource: str):
                                     content=bytes(body) if body is not None else None)
     try:
         result = await client.send(upstream, stream=True)
-    except httpx.RequestError as error:
-        raise HTTPException(503) from error
+    except httpx.RequestError:
+        return unavailable()
+    if events and result.status_code == 503:
+        await result.aclose()
+        return unavailable()
 
     outgoing = {"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"}
     for name in ("content-type", "x-accel-buffering"):
@@ -286,8 +379,13 @@ async def game(request: Request, resource: str):
                     tasks = [task for task in (chunk, authorizer) if task is not None]
                     for task in tasks:
                         task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-        finally:
-            await result.aclose()
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.gather(*tasks, return_exceptions=True)
+        except httpx.RequestError as error:
+            logger.warning("Tavern stream interrupted error=%s", type(error).__name__)
+            if resource != "api/events":
+                raise
 
-    return StreamingResponse(stream(), status_code=result.status_code, headers=outgoing)
+    response = _ProxyStream(stream(), status_code=result.status_code, headers=outgoing)
+    response.upstream = result
+    return response
