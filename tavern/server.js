@@ -20,6 +20,63 @@ const clients = new Set();
 const publicDir = path.join(__dirname, 'public');
 const port = Number(process.env.PORT || 3210);
 const proxyKey = process.env.TAVERN_ARGUS_PROXY_KEY;
+const roomDir=proxyKey && process.env.TAVERN_ROOM_DIR;
+const savedActivity=new WeakMap();
+const maxIdle=6*60*60*1000;
+let initialized=false;
+
+// Serialize mutations and publication on the same event-loop turn.
+// A failed commit must never be followed by a successful reply from dirty memory.
+function checkpoint(room, remove=false) {
+  if(!roomDir)return;
+  const file=path.join(roomDir,room.code+'.json');
+  try {
+    if(remove)fs.rmSync(file,{force:true});
+    else {
+      fs.writeFileSync(file+'.tmp',JSON.stringify(room),{mode:0o600});
+      fs.renameSync(file+'.tmp',file);
+      savedActivity.set(room,room.lastActive);
+    }
+  } catch(error) {
+    console.error('Tavern checkpoint failed',error.code||error.name);
+    process.exit(1);
+  }
+}
+function restoreRooms(){
+  if(!roomDir)return;
+  fs.mkdirSync(roomDir,{recursive:true,mode:0o700});
+  for(const name of fs.readdirSync(roomDir)){
+    if(/^[A-F0-9]{5}\.json\.tmp$/.test(name)){
+      fs.unlinkSync(path.join(roomDir,name));
+      continue;
+    }
+    if(!/^[A-F0-9]{5}\.json$/.test(name))continue;
+    const room=JSON.parse(fs.readFileSync(path.join(roomDir,name),'utf8'));
+    if(room.code!==name.slice(0,5)||!Array.isArray(room.players)||!Number.isFinite(room.lastActive))
+      throw new Error('Invalid room checkpoint');
+    room.rng=Math.random;
+    engine.rehydrate(room);
+    savedActivity.set(room,room.lastActive);
+    if(room.phase==='finished')record(room);
+    if(Date.now()-room.lastActive>maxIdle)checkpoint(room,true);
+    else rooms.set(room.code,room);
+  }
+  console.info('Tavern restored rooms='+rooms.size);
+}
+function record(room){
+  leaderboard.recordRoom(room).catch(error=>console.error('Рейтинг: '+error.message));
+}
+function register(c){
+  const res=c.res;
+  if(res.destroyed||res.writableEnded)return;
+  clients.add(c);
+  res.once('close',()=>clients.delete(c));
+}
+function writeEvent(res,message){
+  if(res.destroyed||res.writableEnded)return;
+  if(res.writableNeedDrain){res.destroy();return;}
+  res.write(message);
+}
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp'};
 function respond(res,status,value) {res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));}
 function credentials(data) {
@@ -27,12 +84,15 @@ function credentials(data) {
   if(!room)throw new Error('Комната не найдена. Проверьте код или создайте новую.');
   const player=room.players.find(p=>p.token===data.token);
   if(!player)throw new Error('Место в комнате не найдено. Войдите заново.');
-  room.lastActive=Date.now();return {room,player};
+  room.lastActive=Date.now();
+  if(roomDir&&room.lastActive-savedActivity.get(room)>=60000)checkpoint(room);
+  return {room,player};
 }
 function broadcast(room) {
-  if(room.phase==='finished')leaderboard.recordRoom(room).catch(error=>console.error('Рейтинг: '+error.message));
   room.revision++;
-  for(const c of clients)if(c.room===room&&!c.res.destroyed)c.res.write('data: '+JSON.stringify(engine.view(room,c.player))+'\n\n');
+  checkpoint(room);
+  if(room.phase==='finished')record(room);
+  for(const c of clients)if(c.room===room&&!c.res.destroyed)writeEvent(c.res,'data: '+JSON.stringify(engine.view(room,c.player))+'\n\n');
 }
 function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter(i=>i&&i.family==='IPv4'&&!i.internal).map(i=>'http://'+i.address+':'+port);
@@ -57,9 +117,15 @@ async function changeSettings(data,browse=false){
   }finally{settingsBusy=false;}
 }
 const server=http.createServer(async(req,res)=>{
+  res.once('error',()=>res.destroy());
   try {
     if(proxyKey&&req.headers['x-tavern-proxy-key']!==proxyKey){respond(res,404,{error:'Not found'});return;}
     const url=new URL(req.url,'http://localhost');
+    if(stopping||(!initialized&&proxyKey)){respond(res,503,{error:'Unavailable'});return;}
+    if(proxyKey&&url.pathname==='/_health'){
+      res.writeHead(204,{'X-Rooms':rooms.size,'X-Clients':clients.size});
+      res.end();return;
+    }
     // Browser requests must come from the same origin. Native LAN clients may omit Origin.
     if(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`){respond(res,403,{error:'Используйте адрес самой игры.'});return;}
     if(url.pathname.startsWith('/api/'))await ready;
@@ -79,12 +145,12 @@ const server=http.createServer(async(req,res)=>{
       if(isFolder){
         const data=Object.fromEntries(url.searchParams),value=await folder.snapshot(data);
         res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'});res.write('data: '+JSON.stringify(value.state)+'\n\n');
-        const c={kind:'folder',data,res,revision:value.revision,offline:false,polling:false};clients.add(c);req.on('close',()=>clients.delete(c));return;
+        const c={kind:'folder',data,res,revision:value.revision,offline:false,polling:false};register(c);return;
       }
       const {room,player}=credentials(Object.fromEntries(url.searchParams));
       res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'});
       res.write('data: '+JSON.stringify(engine.view(room,player))+'\n\n');
-      const c={room,player,res};clients.add(c);req.on('close',()=>clients.delete(c));return;
+      const c={room,player,res};register(c);return;
     }
     if(url.pathname.startsWith('/api/')&&req.method==='POST') {
       const data=await readBody(req);
@@ -100,7 +166,7 @@ const server=http.createServer(async(req,res)=>{
         if(rooms.size>=100)throw new Error('Слишком много комнат. Перезапустите сервер.');
         const name=validName(data.name);const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;
         let code;do{code=crypto.randomBytes(3).toString('hex').slice(0,5).toUpperCase();}while(rooms.has(code));
-        const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);rooms.set(code,room);
+        const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);checkpoint(room);rooms.set(code,room);
         respond(res,200,{code,token:player.token,state:engine.view(room,player)});return;
       }
       if(url.pathname==='/api/join') {
@@ -116,7 +182,7 @@ const server=http.createServer(async(req,res)=>{
       if(url.pathname==='/api/leave') {
         if(room.phase==='lobby') {
           room.players=room.players.filter(p=>p.id!==player.id);if(room.host===player.id)room.host=room.players[0]?.id||null;
-          if(!room.players.length)rooms.delete(room.code);
+          if(!room.players.length){checkpoint(room,true);rooms.delete(room.code);}
         } else {player.bot=true;player.name=player.name.replace(/ · бот$/,'')+' · бот';if(room.phase==='recruit'&&player.health>0)engine.botTurn(room,player);}
         for(const c of [...clients])if(c.player.id===player.id){c.res.end();clients.delete(c);}
         if(rooms.has(room.code)){engine.tick(room);broadcast(room);}respond(res,200,{ok:true});return;
@@ -130,10 +196,17 @@ const server=http.createServer(async(req,res)=>{
     let stat;try{stat=await fs.promises.stat(target);}catch(error){if(error.code==='ENOENT'){respond(res,404,{error:'Файл не найден.'});return;}throw error;}
     if(!stat.isFile()){respond(res,404,{error:'Файл не найден.'});return;}
     res.writeHead(200,{'Content-Type':mime[path.extname(target)],'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"});
-    if(req.method==='HEAD')res.end();else fs.createReadStream(target).pipe(res);
+    if(req.method==='HEAD')res.end();else require('node:stream').pipeline(fs.createReadStream(target),res,error=>{
+      if(error&&error.code!=='ERR_STREAM_PREMATURE_CLOSE')console.error('Tavern file stream',error.code);
+    });
   } catch(error){if(!res.headersSent)respond(res,400,{error:error.message});else res.end();}
 });
 server.requestTimeout=15000;
+if(proxyKey)setInterval(()=>{
+  const {rss,heapUsed}=process.memoryUsage();
+  console.info('Tavern stats',JSON.stringify({pid:process.pid,rss,heapUsed,clients:clients.size,
+    rooms:rooms.size,matches:leaderboard?.matches.size,localSaved:leaderboard?.status.localSaved}));
+},60000).unref();
 let syncingRating=false;
 setInterval(async()=>{
   if(stopping||!leaderboard||syncingRating)return;syncingRating=true;
@@ -145,15 +218,24 @@ setInterval(()=>{
   for(const c of clients)if(c.kind==='folder'&&!c.polling&&!c.res.destroyed){
     c.polling=true;folder.snapshot(c.data).then(value=>{
       if(c.res.destroyed)return;
-      if(c.offline){c.res.write('event: status\ndata: '+JSON.stringify({ok:true,label:'Общая папка подключена'})+'\n\n');c.offline=false;}
-      if(c.revision!==value.revision){c.revision=value.revision;c.res.write('data: '+JSON.stringify(value.state)+'\n\n');}
-    }).catch(error=>{if(!c.res.destroyed&&!c.offline){c.res.write('event: status\ndata: '+JSON.stringify({ok:false,label:error.message})+'\n\n');c.offline=true;}}).finally(()=>{c.polling=false;});
+      if(c.offline){writeEvent(c.res,'event: status\ndata: '+JSON.stringify({ok:true,label:'Общая папка подключена'})+'\n\n');c.offline=false;}
+      if(c.revision!==value.revision){c.revision=value.revision;writeEvent(c.res,'data: '+JSON.stringify(value.state)+'\n\n');}
+    }).catch(error=>{if(!c.res.destroyed&&!c.offline){writeEvent(c.res,'event: status\ndata: '+JSON.stringify({ok:false,label:error.message})+'\n\n');c.offline=true;}}).finally(()=>{c.polling=false;});
   }
 },300).unref();
-setInterval(()=>{for(const c of clients)if(!c.res.destroyed)c.res.write(': ping\n\n');for(const room of rooms.values())if(Date.now()-room.lastActive>6*60*60*1000){for(const c of [...clients])if(c.room===room){c.res.end();clients.delete(c);}rooms.delete(room.code);}},15000).unref();
+setInterval(()=>{
+  if(stopping)return;
+  for(const c of clients)writeEvent(c.res,': ping\n\n');
+  for(const room of rooms.values()){
+    if(Date.now()-room.lastActive<=maxIdle)continue;
+    checkpoint(room,true);
+    for(const c of clients)if(c.room===room){c.res.end();clients.delete(c);}
+    rooms.delete(room.code);
+  }
+},15000).unref();
 server.on('error',error=>{console.error(error.code==='EADDRINUSE'?'Порт '+port+' уже занят. Закройте другое окно игры или задайте PORT.':error.message);process.exitCode=1;});
 server.listen(port,proxyKey?'127.0.0.1':'0.0.0.0',async()=>{
-  try{await ready;await folder.start();await leaderboard.sync();}catch(error){console.error(error.message);server.close();process.exitCode=1;return;}
+  try{await ready;await folder.start();restoreRooms();await leaderboard.sync();initialized=true;}catch(error){console.error('Tavern startup failed',error.code||error.name);process.exit(1);}
   console.log('\n  ЯНТАРНАЯ ТАВЕРНА · версия '+VERSION+'\n');
   console.log('  Ваш браузер: http://localhost:'+port);
   console.log('  Адреса для друзей в той же сети:');lanAddresses().forEach(a=>console.log('  '+a));
@@ -163,5 +245,24 @@ server.listen(port,proxyKey?'127.0.0.1':'0.0.0.0',async()=>{
     require('node:child_process').execFile('cmd.exe',['/c','start','','http://localhost:'+port],{windowsHide:true},()=>{});
   }
 });
-async function shutdown(){if(stopping)return;stopping=true;for(const c of clients)c.res.end();await ready.catch(()=>{});await folder?.stop();await leaderboard?.sync();await leaderboard?.stop();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),1500).unref();}
+async function shutdown(){
+  if(stopping)return;
+  stopping=true;
+  const deadline=setTimeout(()=>process.exit(1),2500);
+  const closed=new Promise(resolve=>server.close(resolve));
+  for(const c of clients)c.res.end();
+  server.closeIdleConnections?.();
+  try{
+    await ready;
+    await folder?.stop();
+    await leaderboard?.sync();
+    await leaderboard?.stop();
+    await closed;
+    clearTimeout(deadline);
+    process.exit(0);
+  }catch(error){
+    console.error('Tavern shutdown failed',error.code||error.name);
+    process.exit(1);
+  }
+}
 process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
