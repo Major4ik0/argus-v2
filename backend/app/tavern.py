@@ -182,7 +182,7 @@ async def _supervise(state, node, game, env, stop):
 
 
 @asynccontextmanager
-async def tavern_lifespan(app):
+async def game_pool_lifespan(app):
     cfg = database.settings
     app.state.game_pool = await asyncpg.create_pool(
         host=cfg.DB_HOST,
@@ -197,10 +197,15 @@ async def tavern_lifespan(app):
         server_settings={"timezone": "UTC"},
     )
     try:
-        async with _node_lifespan(app):
-            yield
+        yield
     finally:
         app.state.game_pool.terminate()
+
+
+@asynccontextmanager
+async def tavern_lifespan(app):
+    async with game_pool_lifespan(app), _node_lifespan(app):
+        yield
 
 
 @asynccontextmanager

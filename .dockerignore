@@ -32,6 +32,5 @@ cs/*.sqlite*
 cs-assets/
 
 backend/tests/
-cs/*.test.ts
 cs-assets.tar
 docs/admin-2.0/screenshots/

@@ -33,7 +33,7 @@ WORKDIR /app/cs
 COPY cs/package.json cs/bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY cs/ ./
-RUN bun test
+RUN bun test && rm -f ./*.test.ts
 
 FROM python:3.11-slim-bookworm
 WORKDIR /app

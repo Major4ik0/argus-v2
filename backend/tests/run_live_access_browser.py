@@ -72,8 +72,16 @@ async def main():
 
         from contextlib import asynccontextmanager
 
+        from app.tavern import game_pool_lifespan
+        from app.game_manager import router as games_router
+
         @asynccontextmanager
-        async def lifespan(_):
+        async def lifespan(app):
+            async with game_pool_lifespan(app), modules_lifespan():
+                yield
+
+        @asynccontextmanager
+        async def modules_lifespan():
             if logs:
                 setup_log_broadcaster(asyncio.get_running_loop())
             if network:
@@ -122,6 +130,7 @@ async def main():
             for token in ("live-target-a-fixture", "live-target-b-fixture"):
                 await asyncio.to_thread(remember_argus_login, token, "live-target")
 
+        app.include_router(games_router)
         app.include_router(router, prefix="/api/v1/admin")
         app.include_router(kiosk_router, prefix="/api/v1/kiosk")
         port = int(os.environ.get("ARGUS_LIVE_API_PORT", 18769))

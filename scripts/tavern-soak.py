@@ -34,7 +34,9 @@ async def run(duration):
         return child
 
     with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=data), \
+            patch.object(t.gm.settings.tavern, "rooms", 100), patch.object(t.gm.settings.tavern, "matches", 6), \
             patch.object(t, "GAME_PORT", port), patch.object(asyncio, "create_subprocess_exec", track):
+        # Exercise the historical six-match profile independently of production defaults.
         async with t.tavern_lifespan(app):
             state = app.state
             async with asyncio.timeout(30):
