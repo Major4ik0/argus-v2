@@ -59,6 +59,7 @@ jobs:
 
       - name: Preload disposable smoke dependencies
         run: |
+          docker pull postgres:12-alpine
           docker pull postgres:16-alpine
           docker pull postgres:9.6.23-alpine
           docker pull bluenviron/mediamtx:1-ffmpeg
@@ -73,6 +74,13 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ARGUS_SMOKE_PG_IMAGE: postgres:9.6.23-alpine
+          ARGUS_SMOKE_CHECK_RECOVERY: '1'
+        run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
+
+      - name: Verify PostgreSQL 12 migration recovery and embedded RTSP
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          ARGUS_SMOKE_PG_IMAGE: postgres:12-alpine
           ARGUS_SMOKE_CHECK_RECOVERY: '1'
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
@@ -172,38 +180,23 @@ jobs:
       - name: Verify the archive checksum
         run: sha256sum --strict -c argus_*.tar.gz.sha256 SHA256SUMS
 
-      - name: Assemble and verify the offline bundle
-        run: bash scripts/package-offline.sh
-
       - name: Write release description
         run: |
-          cat > release-body.md <<'EOF'
-          Проверенный образ АРГУСа для закрытого сервера.
-          Для автономной установки скачайте один архив `argus-offline-${{ needs.build-and-smoke.outputs.release_tag }}.tar.gz` и распакуйте его на Linux x86-64 с Docker и действующей БД АРГУСа.
-          Выполните в распакованном каталоге `sudo bash install.sh`. [Инструкция](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/installer.md).
-          Игровые ресурсы CS поставляются отдельно. Уже подключённые ресурсы сохраняются.
-
-          Перенос в GitLab академии, обновление через docker run и откат описаны в [инструкции](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/deploy/docker-run.md).
-
-          EOF
+          echo 'Загрузите образ командой `docker load -i argus_${{ needs.build-and-smoke.outputs.release_tag }}.tar.gz`.' > release-body.md
+          echo >> release-body.md
+          echo 'SHA-256' >> release-body.md
+          cat argus_*.tar.gz.sha256 >> release-body.md
+          echo >> release-body.md
           cat release-metrics-summary.md >> release-body.md
 
-      - name: Publish to GitHub Releases
+      - name: Publish only the tested Docker image
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build-and-smoke.outputs.release_tag }}
           target_commitish: ${{ github.sha }}
           name: "Argus ${{ needs.build-and-smoke.outputs.release_tag }} — Готовый контейнер для сервера"
           body_path: release-body.md
-          files: |
-            argus_*.tar.gz
-            argus_*.tar.gz.sha256
-            release-metrics.json
-            argus-offline-v*.tar.gz
-            argus-offline-v*.tar.gz.sha256
-            install.sh
-            SHA256SUMS
-            argus-pg-backup.tar.gz
+          files: argus_${{ needs.build-and-smoke.outputs.release_tag }}.tar.gz
           fail_on_unmatched_files: true
 
       - name: Update the metrics table and README with the published release

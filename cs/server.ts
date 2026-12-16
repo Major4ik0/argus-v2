@@ -26,6 +26,7 @@ type Peer=ServerWebSocket<Session>
 const stats=leaderboard(process.env.CS_DB!)
 type Match={id:string,owners:Map<number,string>,results:RecordLine[],saved:Map<string,{account?:string,slot:number,nick:string,until:number}>,rules:Rules,code:string,key:string,bots:number,peers:Map<number,Peer>,child:Bun.Subprocess,
  ready:boolean,started:number,heartbeat:number,emptySince:number,next:number}
+let writeError=false
 const rooms=new Map<string,Match>()
 const lobby=new Lobby((code,bots,rules)=>{
  if(rooms.size>=1)return false
@@ -72,6 +73,33 @@ const server=Bun.serve<Session,{}>({
    return deny()
   }
   if(req.headers.get("x-cs-key")!==proxyKey)return deny()
+  if(req.headers.get("x-manager")===proxyKey){
+   if(u.pathname==="/_health")return new Response(null,{status:204})
+   if(u.pathname==="/_manager"){
+    const {policy,command:c}=await req.json() as {policy:typeof lobby.policy,command:{action:string,code:string,player:string}|null}
+    lobby.policy=policy
+    if(c?.action==="purge"){for(const m of rooms.values())retire(m);lobby.rooms.clear()}
+    else if(c?.action==="finish")for(const m of rooms.values())retire(m)
+    else if(c){
+     const r=lobby.rooms.get(c.code),m=rooms.get(c.code)
+     if(!r)return deny()
+     if(c.action==="kick"){
+      if(!r.members.delete(c.player))return deny()
+      r.reserved.delete(c.player);r.blocked.add(c.player)
+      if(r.owner===c.player)r.owner=[...r.members][0]||""
+      if(m)for(const peer of m.peers.values())if(peer.data.account?.toLowerCase()===c.player)peer.close(4403)
+     }
+     if(c.action==="close"||!r.members.size){
+      if(m)retire(m)
+      else lobby.rooms.delete(c.code)
+     }
+    }
+    const failure=writeError;writeError=false
+    return Response.json({writeError:failure,connections:[...rooms.values()].reduce((n,m)=>n+clients(m),0),
+     rooms:[...lobby.rooms.values()].map(r=>({name:r.name,code:r.code,owner:r.owner,members:[...r.members],
+      active:r.active,bots:r.bots,locked:!!r.password,created:r.created,touched:r.touched,started:rooms.get(r.code)?.started}))})
+   }
+  }
   const account=decodeURIComponent(req.headers.get("x-cs-user")||"")
   if(!account)return deny()
   if(u.pathname==="/lobby"){
@@ -126,7 +154,7 @@ const server=Bun.serve<Session,{}>({
     admit(ws)
     return
    }
-   if(clients(m)+m.saved.size>=8-m.bots)return ws.close(4429)
+   if(!lobby.policy.join||clients(m)+m.saved.size>=lobby.policy.seats-m.bots)return ws.close(4429)
    data.ticket=crypto.randomUUID()
    while(m.peers.has(m.next)||[...m.saved.values()].some(p=>p.slot===m.next))m.next=m.next===254?2:m.next+1
    data.nick=uniqueNick(data.nick,[...m.peers.values()].map(peer=>peer.data.nick).concat([...m.saved.values()].map(p=>p.nick)))
@@ -164,7 +192,7 @@ const server=Bun.serve<Session,{}>({
      try{
       const players=m.results.filter(p=>m.owners.has(p.slot)).map(p=>({...p,account:m.owners.get(p.slot)!}))
       stats.save({id:m.id,map:m.rules.map,ct:Number(end[1]),t:Number(end[2]),started:m.started,players})
-     }catch(error){console.error("Statistics write failed",error)}
+     }catch{writeError=true;console.error("Statistics write failed")}
      retire(m,result)
      return
     }

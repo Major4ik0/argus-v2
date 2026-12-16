@@ -147,6 +147,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved.with_suffix(".json.tmp").exists())
 
     async def test_multiple_matches_and_quarantine(self):
+        self.enterContext(patch.object(t.gm.settings.tavern, "rooms", 6))
+        self.enterContext(patch.object(t.gm.settings.tavern, "matches", 6))
+        await t.gm.sync("tavern")
         import json
         matches = []
         for i in range(6):
@@ -290,3 +293,17 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.wait_ready(2)
         first = (await self.post("state", **auth))["state"]["me"]
         self.assertNotIn("heroCardState", first["board"][0])
+
+    async def test_parallel_limit_and_admin_stop(self):
+        results = await asyncio.gather(*(self.http.post('/api/create', json={'name':f'User{i}'}) for i in range(12)))
+        self.assertEqual(sum(r.status_code==200 for r in results),5)
+        await t.gm.sync('tavern')
+        rooms=t.gm.state['tavern']['rooms']
+        self.assertEqual(len(rooms),5)
+        self.assertNotIn('token',str(rooms))
+        await t.gm.sync('tavern',{'action':'close','code':rooms[0]['code']})
+        self.assertEqual(len(t.gm.state['tavern']['rooms']),4)
+        self.enterContext(patch.object(t.gm.settings.tavern,'enabled',False))
+        self.assertFalse(await t.gm.sync('tavern'))
+        await asyncio.wait_for(self.children[0].wait(),4)
+        self.assertFalse(list((self.data/'rooms').glob('*.json')))

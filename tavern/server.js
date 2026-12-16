@@ -22,6 +22,37 @@ const port = Number(process.env.PORT || 3210);
 const proxyKey = process.env.TAVERN_ARGUS_PROXY_KEY;
 const roomDir=proxyKey && process.env.TAVERN_ROOM_DIR;
 const savedActivity=new WeakMap();
+let writeError=false;
+let policy={rooms:100,seats:8,players:800,matches:100,create:true,join:true};
+const active=r=>!['finished','lobby'].includes(r.phase);
+const people=()=>[...rooms.values()].flatMap(r=>r.players).filter(p=>!p.bot).length;
+function manage({policy:next,command:c}){
+  policy=next;
+  for(const r of rooms.values()){
+    if(!c || c.action!=='purge' && !(c.action==='finish'?active(r):c.code===r.code))continue;
+    if(c.action==='kick'){
+      const player=r.players.find(p=>p.name===c.player&&!p.bot);
+      if(!player)throw Error('Нет участника');
+      for(const client of clients)if(client.player===player)client.res.end();
+      player.token=crypto.randomBytes(32).toString('hex');
+      if(active(r)){player.bot=true;broadcast(r);continue;}
+      r.players=r.players.filter(p=>p!==player);
+      if(r.players.length){
+        if(player.id===r.host)r.host=r.players[0].id;
+        broadcast(r);continue;
+      }
+    }
+    checkpoint(r,true);
+    rooms.delete(r.code);
+    for(const client of clients)if(client.room===r)client.res.end();
+  }
+  const failure=writeError;writeError=false;
+  return {writeError:failure,online:new Set([...clients].map(c=>c.player)).size,connections:clients.size,rooms:[...rooms.values()].map(r=>({
+    code:r.code,name:r.code,owner:r.players.find(p=>p.id===r.host)?.name,
+    members:r.players.filter(p=>!p.bot).map(p=>p.name),bots:r.players.filter(p=>p.bot).length,
+    active:active(r),phase:r.phase,created:r.created,started:r.started,touched:r.lastActive
+  }))};
+}
 const maxIdle=6*60*60*1000;
 let initialized=false;
 let commits=0,commitMs=0,maxCommitMs=0;
@@ -91,7 +122,7 @@ function restoreRooms(){
   console.info('Tavern restored rooms='+rooms.size);
 }
 function record(room){
-  leaderboard.recordRoom(room).catch(error=>console.error('Рейтинг: '+error.message));
+  leaderboard.recordRoom(room).catch(()=>{writeError=true;console.error('Ошибка записи рейтинга');});
 }
 function register(c){
   const res=c.res;
@@ -149,6 +180,9 @@ const server=http.createServer(async(req,res)=>{
     if(proxyKey&&req.headers['x-tavern-proxy-key']!==proxyKey){respond(res,404,{error:'Not found'});return;}
     const url=new URL(req.url,'http://localhost');
     if(stopping||(!initialized&&proxyKey)){respond(res,503,{error:'Unavailable'});return;}
+    if(proxyKey&&url.pathname==='/_manager'&&req.headers['x-manager']===proxyKey){
+      respond(res,200,manage(await readBody(req)));return;
+    }
     if(proxyKey&&url.pathname==='/_health'){
       res.writeHead(204,{'X-Rooms':rooms.size,'X-Clients':clients.size,
         'X-Heap':process.memoryUsage().heapUsed,'X-Commits':commits,
@@ -192,21 +226,25 @@ const server=http.createServer(async(req,res)=>{
         respond(res,404,{error:'Нет такого действия.'});return;
       }
       if(url.pathname==='/api/create') {
-        if(rooms.size>=100)throw new Error('Слишком много комнат. Перезапустите сервер.');
+        if(!policy.create||!policy.join||people()>=policy.players||rooms.size>=policy.rooms)throw new Error('Слишком много комнат. Создание временно недоступно.');
         const name=validName(data.name);const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;
         let code;do{code=crypto.randomBytes(3).toString('hex').slice(0,5).toUpperCase();}while(rooms.has(code));
-        const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);checkpoint(room);rooms.set(code,room);
+        const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);room.created=Date.now();checkpoint(room);rooms.set(code,room);
         respond(res,200,{code,token:player.token,state:engine.view(room,player)});return;
       }
       if(url.pathname==='/api/join') {
         const room=rooms.get(String(data.code||'').trim().toUpperCase());if(!room)throw new Error('Комната не найдена. Проверьте код.');
+        if(!policy.join||people()>=policy.players||room.players.length>=policy.seats)throw Error("Нет мест");
         const player=engine.addPlayer(room,validName(data.name),data.playerId);broadcast(room);respond(res,200,{code:room.code,token:player.token,state:engine.view(room,player)});return;
       }
       const {room,player}=credentials(data);
       if(url.pathname==='/api/state'){respond(res,200,{state:engine.view(room,player)});return;}
       if(url.pathname==='/api/action') {
         if(!data.action||typeof data.action!=='string')throw new Error('Не указано действие.');
-        engine.action(room,player,data.action,data.args||{});engine.tick(room);broadcast(room);respond(res,200,{ok:true});return;
+        if(data.action==='start'&&(policy.block||[...rooms.values()].filter(active).length>=policy.matches))throw Error('Запуск временно недоступен');
+        engine.action(room,player,data.action,data.args||{});
+        if(data.action==='start')room.started=Date.now();
+        engine.tick(room);broadcast(room);respond(res,200,{ok:true});return;
       }
       if(url.pathname==='/api/leave') {
         if(room.phase==='lobby') {
@@ -256,7 +294,7 @@ setInterval(()=>{
   if(stopping)return;
   for(const c of clients)writeEvent(c.res,': ping\n\n');
   for(const room of rooms.values()){
-    if(Date.now()-room.lastActive<=maxIdle)continue;
+    if(Date.now()-room.lastActive<=(policy.idle*1000||maxIdle))continue;
     checkpoint(room,true);
     for(const c of clients)if(c.room===room){c.res.end();clients.delete(c);}
     rooms.delete(room.code);

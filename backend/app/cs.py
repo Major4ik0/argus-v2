@@ -1,9 +1,11 @@
 """Optional CS service behind the same access checks as the game hub."""
+
 import asyncio
 import os
 import re
 import secrets
 import signal
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -15,49 +17,193 @@ from starlette.responses import StreamingResponse
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from .api.v1.live_access import active_account
-from .core.security import ARGUS_SESSION_COOKIE
+from . import game_manager as gm
 from .tavern import require_tavern_access
 
 router = APIRouter(prefix="/tavern/cs", include_in_schema=False)
 root = Path(__file__).resolve().parents[2] / "cs"
 
 
+async def stop_group(process):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break
+        if sig == signal.SIGTERM:
+            try:
+                await asyncio.wait_for(process.wait(), 4)
+            except asyncio.TimeoutError:
+                pass
+    await process.wait()
+
+
+async def supervise(app):
+    s = gm.state["cs"]
+    data = Path(
+        os.getenv("ARGUS_CS_DATA_DIR", root.parent / "backend/data/cs")
+    ).resolve()
+    attempts = []
+    failures = 0
+    while True:
+        reason = gm.stopped("cs")
+        if reason:
+            s.update(status=reason)
+            await asyncio.sleep(1)
+            continue
+        now = time.monotonic()
+        attempts = [t for t in attempts if now - t < 300]
+        if failures and len(attempts) >= 5:
+            s.update(status="Временно ограничена")
+            gm.event("cs", "Пауза")
+            await asyncio.sleep(60)
+            continue
+        if failures:
+            attempts.append(now)
+            s["restarts"] += 1
+            gm.event("cs", "Перезапуск")
+        key = secrets.token_hex(32)
+        process = None
+        planned = False
+        s.update(status="Восстановление" if failures else "Запускается")
+        try:
+            data.mkdir(parents=True, exist_ok=True)
+            process = await asyncio.create_subprocess_exec(
+                "bun",
+                "server.ts",
+                cwd=root,
+                start_new_session=True,
+                env={
+                    "PATH": os.environ["PATH"],
+                    "CS_DB": str(data / "stats.sqlite"),
+                    "CS_PROXY_KEY": key,
+                },
+            )
+            s.update(pid=process.pid, started=time.time())
+            gm.event("cs", "Запуск")
+            async with (
+                httpx.AsyncClient(
+                    base_url="http://127.0.0.1:8779", trust_env=False
+                ) as client,
+                httpx.AsyncClient(
+                    base_url="http://127.0.0.1:8779",
+                    trust_env=False,
+                    headers={"x-cs-key": key, "x-manager": key},
+                ) as probe,
+            ):
+                missed = 0
+                next_probe = 0
+                await asyncio.sleep(0.5)
+                while process.returncode is None:
+                    if gm.stopped("cs") or "cs" in gm.restart:
+                        planned = True
+                        break
+                    if time.monotonic() >= next_probe:
+                        try:
+                            response = await asyncio.wait_for(probe.get("/_health"), 3)
+                            response.raise_for_status()
+                            gm.clients["cs"] = probe
+                            if not await gm.sync("cs"):
+                                planned = True
+                                break
+                            if app.state.cs is None:
+                                gm.event("cs", "Готовность")
+                            app.state.cs = (client, key, process)
+                            missed = 0
+                            if time.time() - s["started"] > 300:
+                                failures = 0
+                        except (httpx.HTTPError, TimeoutError, ValueError):
+                            missed += 1
+                            if missed >= 3:
+                                gm.event("cs", "Зависание")
+                                break
+                        next_probe = time.monotonic() + 10
+                    try:
+                        await asyncio.wait_for(process.wait(), 1)
+                    except asyncio.TimeoutError:
+                        pass
+        except OSError as exc:
+            s["error"] = type(exc).__name__
+            gm.event("cs", "Ошибка запуска")
+        finally:
+            app.state.cs = None
+            gm.clients.pop("cs", None)
+            gm.restart.discard("cs")
+            if process:
+                await stop_group(process)
+            s.update(pid=None, connections=None, rooms=None)
+            gm.event("cs", "Остановка")
+        if planned:
+            failures = 0
+        else:
+            failures += 1
+            s.update(
+                status="Ошибка запуска",
+                error="Процесс завершился или не отвечает" if process else s["error"],
+            )
+            gm.event("cs", "Сбой")
+            if not gm.settings.cs.recover:
+                gm.paused.add("cs")
+            await asyncio.sleep(min(30, 2 ** min(failures, 5)))
+
+
 @asynccontextmanager
 async def cs_lifespan(app):
     app.state.cs = None
-    if not (root / "public/game.dat").is_file():
-        yield
-        return
-    data = Path(os.getenv("ARGUS_CS_DATA_DIR", root.parent / "backend/data/cs")).resolve()
-    data.mkdir(parents=True, exist_ok=True)
-    key = secrets.token_hex(32)
-    process = await asyncio.create_subprocess_exec(
-        "bun", "server.ts", cwd=root, start_new_session=True,
-        env={"PATH": os.environ["PATH"], "CS_DB": str(data / "stats.sqlite"), "CS_PROXY_KEY": key},
+    required = [
+        "public/game.dat",
+        "public/files.json",
+        "public/dust.bmp",
+        "vendor/xash/package.json",
+    ]
+    required.extend(
+        "vendor/xash/dist/" + name
+        for name in (
+            "xash.wasm",
+            "libref_webgl2.wasm",
+            "filesystem_stdio.wasm",
+            "libmenu.wasm",
+            "valve/extras.pk3",
+        )
+    )
+    required.extend(
+        "vendor/cs/" + name + "_emscripten_wasm32.wasm"
+        for name in ("cl_dlls/client", "cl_dlls/menu", "dlls/cs")
     )
     try:
-        async with httpx.AsyncClient(base_url="http://127.0.0.1:8779", trust_env=False) as client:
-            app.state.cs = (client, key, process)
-            yield
+        # Keep the map list in the engine, avoiding a second hard-coded catalogue.
+        rules = (root / "src/rules.ts").read_text()
+        match = re.search(r"export const maps\s*=\s*\[([^]]+)\]", rules)
+        maps = re.findall(r'["\']([a-z0-9_]+)["\']', match[1]) if match else []
+        required.extend(
+            f"public/maps/{name}.{ext}"
+            for name in maps
+            for ext in ("bsp", "bmp", "nav")
+        )
+        available = bool(maps) and all(
+            (root / name).is_file() and (root / name).stat().st_size > 0
+            for name in required
+        )
+    except OSError:
+        available = False
+    if not available:
+        gm.state["cs"]["status"] = "Ресурсы не подключены"
+        yield
+        return
+    task = asyncio.create_task(supervise(app))
+    try:
+        yield
     finally:
-        app.state.cs = None
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-            await asyncio.wait_for(process.wait(), 4)
-        except ProcessLookupError:
-            pass
-        except asyncio.TimeoutError:
-            os.killpg(process.pid, signal.SIGKILL)
-            await process.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def authorize(request):
     client_info = getattr(request.app.state, "cs", None)
-    if not client_info or client_info[2].returncode is not None:
+    if gm.stopped("cs") or not client_info or client_info[2].returncode is not None:
         raise HTTPException(404)
     await require_tavern_access(request)
-    account = await active_account(request.cookies.get(ARGUS_SESSION_COOKIE))
+    account = request.state.game_account
     if not account:
         raise HTTPException(403)
     client, key, _ = client_info
@@ -66,38 +212,71 @@ async def authorize(request):
 
 def check_origin(request):
     scheme = "https" if request.url.scheme in ("https", "wss") else "http"
-    if request.headers.get("sec-fetch-site") not in (None, "same-origin") or request.headers.get("origin") != f"{scheme}://{request.headers['host']}":
+    if (
+        request.headers.get("sec-fetch-site") not in (None, "same-origin")
+        or request.headers.get("origin") != f"{scheme}://{request.headers['host']}"
+    ):
         raise HTTPException(403)
 
 
 @router.api_route("/{resource:path}", methods=["GET", "POST"])
 async def cs_http(request: Request, resource: str):
     client, headers = await authorize(request)
-    if not re.fullmatch(r"[a-zA-Z0-9_./-]*", resource) or ".." in resource or "//" in resource or resource.startswith("/"):
+    if (
+        not re.fullmatch(r"[a-zA-Z0-9_./-]*", resource)
+        or ".." in resource
+        or "//" in resource
+        or resource.startswith("/")
+    ):
         raise HTTPException(404)
-    if resource in ("room", "simulation"):
+    if resource in ("room", "simulation", "_health", "_manager"):
         raise HTTPException(404)
     body = bytearray()
     if request.method == "POST":
         check_origin(request)
-        if resource != "lobby" or request.headers.get("content-type") != "application/json":
+        if (
+            resource != "lobby"
+            or request.headers.get("content-type") != "application/json"
+        ):
             raise HTTPException(400)
         headers["content-type"] = "application/json"
         async for part in request.stream():
             if len(body) + len(part) > 4096:
                 raise HTTPException(413)
             body.extend(part)
-    req = client.build_request(request.method, "/" + resource, headers=headers, content=bytes(body))
+    req = client.build_request(
+        request.method, "/" + resource, headers=headers, content=bytes(body)
+    )
     try:
         upstream = await client.send(req, stream=True)
     except httpx.HTTPError as error:
         raise HTTPException(503) from error
-    response_headers = {k: v for k, v in upstream.headers.items() if k in (
-        "content-type", "content-length", "x-frame-options", "cross-origin-resource-policy",
-    )}
+    response_headers = {
+        k: v
+        for k, v in upstream.headers.items()
+        if k
+        in (
+            "content-type",
+            "content-length",
+            "x-frame-options",
+            "cross-origin-resource-policy",
+        )
+    }
     response_headers["cache-control"] = "private, no-store"
-    return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code, headers=response_headers,
-                             background=BackgroundTask(upstream.aclose))
+
+    async def stream():
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    return StreamingResponse(
+        stream(),
+        status_code=upstream.status_code,
+        headers=response_headers,
+        background=BackgroundTask(upstream.aclose),
+    )
 
 
 async def relay(browser, game, identity):
@@ -106,7 +285,11 @@ async def relay(browser, game, identity):
             message = await browser.receive()
             if message["type"] == "websocket.disconnect":
                 return
-            await game.send(message["bytes"] if "bytes" in message and message["bytes"] is not None else message["text"])
+            await game.send(
+                message["bytes"]
+                if "bytes" in message and message["bytes"] is not None
+                else message["text"]
+            )
 
     async def download():
         while True:
@@ -147,8 +330,14 @@ async def cs_socket(browser: WebSocket):
             if not re.fullmatch("[a-f0-9-]{36}", ticket):
                 raise HTTPException(400)
             headers["x-cs-ticket"] = ticket
-        async with connect(f"ws://127.0.0.1:8779/room?code={code}", additional_headers=headers,
-                           compression=None, proxy=None, max_size=65536, close_timeout=2) as game:
+        async with connect(
+            f"ws://127.0.0.1:8779/room?code={code}",
+            additional_headers=headers,
+            compression=None,
+            proxy=None,
+            max_size=65536,
+            close_timeout=2,
+        ) as game:
             await browser.accept(subprotocol=ticket)
             await relay(browser, game, headers["x-cs-user"])
     except WebSocketDisconnect:

@@ -56,3 +56,14 @@ test("kick requires reinvitation, decline, revoke and close",()=>{
  act("admin","close")
  expect(l.rooms.size).toBe(0)
 })
+
+test("manager admission and drain preserve current members",()=>{
+ const {l,act,code}=setup()
+ l.policy.rooms=1
+ expect(l.act("second",{action:"create",name:"B",bots:0})).toBeTruthy()
+ l.policy.seats=3
+ expect(act("guest","join",undefined,"secret")).toBeTruthy()
+ l.policy.block=true
+ expect(act("admin","start")).toBeTruthy()
+ expect(l.rooms.get(code)?.members.size).toBe(1)
+})

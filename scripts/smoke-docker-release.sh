@@ -45,6 +45,7 @@ sql() {
 }
 # Run the backend suite against isolated databases before starting the release app.
 docker run --pull never --rm --name "$prefix-tests" --network "$network" --workdir /app \
+  --mount "type=bind,src=$PWD/backend/tests,dst=/app/backend/tests,readonly" \
   -e "ARGUS_TEST_DATABASE_URL=postgresql://postgres:release-smoke-password@argus-db:5432/argus_smoke" \
   --entrypoint python "$image" -m unittest discover -s backend/tests -v
 
