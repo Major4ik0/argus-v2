@@ -5,8 +5,10 @@ from fastapi.responses import HTMLResponse
 ASSETS = Path(__file__).with_name("game_hub_assets")
 
 
-def game_page(filename: str, headers: dict[str, str], *, manager: bool = True) -> HTMLResponse:
+def game_page(filename: str, headers: dict[str, str], *, manager: bool = True, cs_available: bool = False) -> HTMLResponse:
     page = (ASSETS / filename).read_text(encoding="utf-8")
+    if cs_available:
+        page = page.replace("<!-- cs-game -->", (ASSETS / "cs.html").read_text(encoding="utf-8"))
     fragment = (ASSETS / "manager.html").read_text(encoding="utf-8") if manager else ""
     restricted = filename == "restricted.html"
     back_label = "← К экрану ограничения" if restricted else "← К играм"

@@ -217,7 +217,7 @@ async def require_tavern_access(request: Request) -> str:
     role, restriction = await game_session(request, _validated_grant_hash(request))
     if restriction:
         destination = request.headers.get("sec-fetch-dest")
-        if request.method == "GET" and (
+        if request.scope["type"] == "http" and request.method == "GET" and (
             destination == "document" or (destination is None and "text/html" in request.headers.get("accept", ""))
         ):
             raise HTTPException(307, headers={**STATUS_HEADERS, "Location": "/tavern/restricted"})

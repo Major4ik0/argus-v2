@@ -1,0 +1,7 @@
+vendor/
+node_modules/
+public/maps/
+public/*.dat
+public/*.bmp
+public/files.json
+*.sqlite*
