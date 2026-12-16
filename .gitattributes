@@ -5,3 +5,4 @@
 *.zip filter=lfs diff=lfs merge=lfs -text
 *.pt filter=lfs diff=lfs merge=lfs -text
 install.sh text eol=lf
+scripts/package-offline.sh text eol=lf

@@ -1,6 +1,13 @@
 # Установка ARGUS с игровым сервером без интернета
 
-Скачайте из одного [релиза](https://github.com/Major4ik0/argus-v2/releases/latest) четыре файла в отдельную папку на Linux x86-64.
+Скачайте из [релиза](https://github.com/Major4ik0/argus-v2/releases/latest) архив `argus-offline-v<версия>.tar.gz`. Он содержит установщик, контрольные суммы, образы АРГУСа и pg_dump, документацию и дополнение для Docker Compose. Перенесите архив на Linux x86-64 и распакуйте в новый каталог. Пример для версии 2.2.6.9.5
+
+```bash
+tar -xzf argus-offline-v2.2.6.9.5.tar.gz
+cd argus-offline-v2.2.6.9.5
+```
+
+Если нужны отдельные файлы, скачайте из одного релиза четыре файла в отдельную папку.
 
 - install.sh
 - SHA256SUMS
