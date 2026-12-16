@@ -1,0 +1,165 @@
+"""Optional CS service behind the same access checks as the game hub."""
+import asyncio
+import os
+import re
+import secrets
+import signal
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from starlette.background import BackgroundTask
+from starlette.responses import StreamingResponse
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from .api.v1.live_access import active_account
+from .core.security import ARGUS_SESSION_COOKIE
+from .tavern import require_tavern_access
+
+router = APIRouter(prefix="/tavern/cs", include_in_schema=False)
+root = Path(__file__).resolve().parents[2] / "cs"
+
+
+@asynccontextmanager
+async def cs_lifespan(app):
+    app.state.cs = None
+    if not (root / "public/game.dat").is_file():
+        yield
+        return
+    data = Path(os.getenv("ARGUS_CS_DATA_DIR", root.parent / "backend/data/cs")).resolve()
+    data.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_hex(32)
+    process = await asyncio.create_subprocess_exec(
+        "bun", "server.ts", cwd=root, start_new_session=True,
+        env={"PATH": os.environ["PATH"], "CS_DB": str(data / "stats.sqlite"), "CS_PROXY_KEY": key},
+    )
+    try:
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:8779", trust_env=False) as client:
+            app.state.cs = (client, key, process)
+            yield
+    finally:
+        app.state.cs = None
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            await asyncio.wait_for(process.wait(), 4)
+        except ProcessLookupError:
+            pass
+        except asyncio.TimeoutError:
+            os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
+
+
+async def authorize(request):
+    client_info = getattr(request.app.state, "cs", None)
+    if not client_info or client_info[2].returncode is not None:
+        raise HTTPException(404)
+    await require_tavern_access(request)
+    account = await active_account(request.cookies.get(ARGUS_SESSION_COOKIE))
+    if not account:
+        raise HTTPException(403)
+    client, key, _ = client_info
+    return client, {"x-cs-key": key, "x-cs-user": quote(account["username"], safe="")}
+
+
+def check_origin(request):
+    scheme = "https" if request.url.scheme in ("https", "wss") else "http"
+    if request.headers.get("sec-fetch-site") not in (None, "same-origin") or request.headers.get("origin") != f"{scheme}://{request.headers['host']}":
+        raise HTTPException(403)
+
+
+@router.api_route("/{resource:path}", methods=["GET", "POST"])
+async def cs_http(request: Request, resource: str):
+    client, headers = await authorize(request)
+    if not re.fullmatch(r"[a-zA-Z0-9_./-]*", resource) or ".." in resource or "//" in resource or resource.startswith("/"):
+        raise HTTPException(404)
+    if resource in ("room", "simulation"):
+        raise HTTPException(404)
+    body = bytearray()
+    if request.method == "POST":
+        check_origin(request)
+        if resource != "lobby" or request.headers.get("content-type") != "application/json":
+            raise HTTPException(400)
+        headers["content-type"] = "application/json"
+        async for part in request.stream():
+            if len(body) + len(part) > 4096:
+                raise HTTPException(413)
+            body.extend(part)
+    req = client.build_request(request.method, "/" + resource, headers=headers, content=bytes(body))
+    try:
+        upstream = await client.send(req, stream=True)
+    except httpx.HTTPError as error:
+        raise HTTPException(503) from error
+    response_headers = {k: v for k, v in upstream.headers.items() if k in (
+        "content-type", "content-length", "x-frame-options", "cross-origin-resource-policy",
+    )}
+    response_headers["cache-control"] = "private, no-store"
+    return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code, headers=response_headers,
+                             background=BackgroundTask(upstream.aclose))
+
+
+async def relay(browser, game, identity):
+    async def upload():
+        while True:
+            message = await browser.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            await game.send(message["bytes"] if "bytes" in message and message["bytes"] is not None else message["text"])
+
+    async def download():
+        while True:
+            packet = await game.recv()
+            if isinstance(packet, str):
+                await browser.send_text(packet)
+            else:
+                await browser.send_bytes(packet)
+
+    async def verify():
+        while True:
+            await asyncio.sleep(15)
+            _, current = await authorize(browser)
+            if identity != current["x-cs-user"]:
+                raise HTTPException(403)
+
+    tasks = [asyncio.create_task(fn()) for fn in (upload, download, verify)]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@router.websocket("/room")
+async def cs_socket(browser: WebSocket):
+    try:
+        check_origin(browser)
+        _, headers = await authorize(browser)
+        code = browser.query_params.get("code", "")
+        ticket = browser.headers.get("sec-websocket-protocol")
+        if not re.fullmatch("[0-9]{6}", code):
+            raise HTTPException(400)
+        if ticket:
+            if not re.fullmatch("[a-f0-9-]{36}", ticket):
+                raise HTTPException(400)
+            headers["x-cs-ticket"] = ticket
+        async with connect(f"ws://127.0.0.1:8779/room?code={code}", additional_headers=headers,
+                           compression=None, proxy=None, max_size=65536, close_timeout=2) as game:
+            await browser.accept(subprotocol=ticket)
+            await relay(browser, game, headers["x-cs-user"])
+    except WebSocketDisconnect:
+        return
+    except ConnectionClosed as error:
+        frame = error.rcvd
+        if frame and 4000 <= frame.code <= 4999:
+            await browser.close(frame.code, frame.reason)
+        else:
+            await browser.close(1011)
+    except (HTTPException, InvalidStatus):
+        await browser.close(4403)
+    except (OSError, TimeoutError):
+        await browser.close(1011)

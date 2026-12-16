@@ -311,3 +311,24 @@ window.addEventListener("argus:games-access", event => {
     void loadCatalog().catch(() => {})
   }
 })
+
+if (byId("cs-play")) {
+  const link = byId("cs-play")
+  const label = byId("cs-invitations")
+  const initial = label.textContent
+  const refresh = async () => {
+    if (document.hidden) return
+    try {
+      const response = await fetch("/tavern/cs/lobby", { cache: "no-store" })
+      if (!response.ok) return
+      const { rooms } = await response.json()
+      const invites = rooms.filter(room => room.invited)
+      label.textContent = invites.length ? "Приглашения в комнаты — " + invites.map(room => room.name).join(", ") : initial
+      link.href = invites.length ? "/tavern/cs/?invites=1" : "/tavern/cs/"
+      link.textContent = invites.length ? "Посмотреть приглашения" : "Играть"
+    } catch { /* Retry on the next poll. */ }
+  }
+  refresh()
+  setInterval(refresh, 8000)
+  document.addEventListener("visibilitychange", refresh)
+}

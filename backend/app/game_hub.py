@@ -93,8 +93,10 @@ class GameDetails(BaseModel):
 
 @protected.get("")
 @protected.get("/")
-async def hub_page():
-    return game_page("index.html", {**PRIVATE_HEADERS, "Content-Security-Policy": HUB_CSP})
+async def hub_page(request: Request):
+    cs = getattr(request.app.state, "cs", None)
+    return game_page("index.html", {**PRIVATE_HEADERS, "Content-Security-Policy": HUB_CSP},
+                     cs_available=bool(cs and cs[2].returncode is None))
 
 
 @protected.get("/assets/{name}")

@@ -1,0 +1,13 @@
+# docker compose -f compose.yaml -f compose.cs.yaml up -d --no-build --pull never
+services:
+  argus:
+    volumes:
+      - type: bind
+        source: ./cs-assets
+        target: /cs-assets
+        read_only: true
+        bind:
+          create_host_path: false
+      - argus-cs-data:/app/backend/data/cs
+volumes:
+  argus-cs-data:

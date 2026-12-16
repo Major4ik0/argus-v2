@@ -24,6 +24,17 @@ RUN npm run build
 # -------------------------------------------------------------
 FROM node:22-bookworm-slim AS tavern-runtime
 
+FROM tavern-runtime AS cs-runtime
+RUN case "$(uname -m)" in x86_64) arch=x64-baseline ;; aarch64) arch=aarch64 ;; *) exit 1 ;; esac \
+    && npm install --prefix /tmp/runtime --no-audit --no-fund "@oven/bun-linux-$arch@1.2.22" \
+    && cp /tmp/runtime/node_modules/@oven/bun-linux-*/bin/bun /usr/local/bin/bun \
+    && chmod +x /usr/local/bin/bun
+WORKDIR /app/cs
+COPY cs/package.json cs/bun.lock ./
+RUN bun install --production --frozen-lockfile
+COPY cs/ ./
+RUN bun test
+
 FROM python:3.11-slim-bookworm
 WORKDIR /app
 
@@ -51,6 +62,9 @@ COPY VERSION /app/VERSION
 COPY backend/ /app/backend/
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
 COPY tavern/ /app/tavern/
+COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=cs-runtime /app/cs/ /app/cs/
+RUN ln -s /cs-assets/vendor /app/cs/vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset /app/cs/public/$asset; done
 
 # Копирование собранного фронтенда в статику бэкенда
 COPY --from=frontend-builder /app/frontend/dist /app/backend/static_dist

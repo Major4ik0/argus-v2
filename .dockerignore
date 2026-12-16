@@ -21,3 +21,12 @@ frontend/dist
 **/.env.*
 kafedra/frontend/node_modules
 kafedra/frontend/dist
+
+cs/node_modules
+cs/vendor
+cs/public/maps
+cs/public/*.dat
+cs/public/*.bmp
+cs/public/files.json
+cs/*.sqlite*
+cs-assets/
