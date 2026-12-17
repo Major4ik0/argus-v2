@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .api.v1.game_restrictions import same_origin
 from .core.security import require_root
+from .core.database import get_db_connection
+from . import profile_api, game_profiles, game_ratings
 from .core.time_format import ARGUS_TIMEZONE, local_now
 
 directory = Path(__file__).resolve().parents[1] / "data/game-manager"
@@ -433,13 +435,64 @@ async def _sync(g, command):
     return True
 
 
+async def profile_admin(actor=Depends(active_root), conn=Depends(get_db_connection)):
+    uid = await conn.fetchval(
+        "SELECT id FROM public.argus_users WHERE lower(username)=lower($1) AND role='root' AND is_active",
+        actor.username,
+    )
+    if uid is None:
+        raise HTTPException(403)
+    return uid
+
+
+@router.get("/profiles")
+async def profiles_table(response: Response, actor=Depends(profile_admin), conn=Depends(get_db_connection)):
+    response.headers["Cache-Control"]="private, no-store"
+    users = await conn.fetch("SELECT id,username FROM public.argus_users")
+    profiles = {p["uid"]:p for p in await asyncio.to_thread(game_profiles.directory)}
+    rows = [dict(login=u["username"], **profiles.get(u["id"],{"uid":u["id"]})) for u in users]
+    report = await asyncio.to_thread(game_ratings.boards,actor,[],True)
+    return dict(rows=rows,report=report)
+
+
+@router.get("/profiles/{uid}")
+async def profile_history(uid:int,response:Response,actor=Depends(profile_admin)):
+    response.headers["Cache-Control"]="private, no-store"
+    return await asyncio.to_thread(game_profiles.get,uid,True)
+
+
+@router.post("/profiles/{uid}",dependencies=[Depends(same_origin)])
+async def profile_permission(uid:int,body:profile_api.Action,actor=Depends(profile_admin)):
+    if body.action not in ("approve","reject","grant","revoke"):
+        raise HTTPException(403)
+    return await profile_api.act(uid,actor,body,True)
+
+
+
 @router.get("")
-async def snapshot(response: Response):
+async def snapshot(response: Response, actor=Depends(profile_admin), conn=Depends(get_db_connection)):
+    games_view = {g: dict(info) for g,info in state.items()}
+    if any(info.get("rooms") for info in games_view.values()):
+        profiles = await asyncio.to_thread(game_profiles.directory)
+        users = await conn.fetch("SELECT id,username FROM public.argus_users WHERE id=ANY($1::bigint[])",
+                                 [p["uid"] for p in profiles])
+        logins = {u["id"]: u["username"] for u in users}
+        labels = {p["public"]: f"{p['nick']} ({logins.get(p['uid'], '—')})" for p in profiles}
+        for game, info in games_view.items():
+            if not info.get("rooms"):
+                continue
+            info["rooms"] = [dict(room) for room in info["rooms"]]
+            for room in info["rooms"]:
+                ids = room.get("accountIds", []) if game == "tavern" else room["members"]
+                room.setdefault("memberIds", room["members"])
+                room["members"] = [labels.get(k, "—") for k in ids]
+                if game == "cs":
+                    room["owner"] = labels.get(room.get("owner"), "—")
     response.headers["Cache-Control"] = "no-store"
     return dict(
         settings=settings,
         defaults=Settings(),
-        games=state,
+        games=games_view,
         history=list(history),
         inboxError=inbox_error,
         categories=categories,

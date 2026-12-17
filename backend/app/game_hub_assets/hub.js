@@ -296,7 +296,7 @@ editForm.addEventListener("submit", async event => {
   }
 })
 
-if (!restrictionScreen) void refresh()
+if (!restrictionScreen) void profilePanel()
 
 
 window.addEventListener("argus:games-access", event => {
@@ -331,4 +331,72 @@ if (byId("cs-play")) {
   refresh()
   setInterval(refresh, 8000)
   document.addEventListener("visibilitychange", refresh)
+}
+async function profilePanel() {
+  const panel = byId("identity")
+  const library = byId("library")
+  library.hidden = true
+  const error = el("p")
+  panel.replaceChildren(error)
+  try {
+    const p = await request("/profile", {cache:"no-store"})
+    const choosing = !p.nick || p.grant
+    const status = {pending:"Заявка на рассмотрении",approved:"Заявка одобрена",rejected:"Заявка отклонена"}
+    const header = el("div", "", "row")
+    header.append(el("strong", p.nick || "Выберите единый игровой ник"))
+    if (p.nick) header.append(el("span","Смен имени — "+p.changes))
+    panel.prepend(header)
+    if (p.request) panel.append(el("p",status[p.request.status]))
+    const form = el("form")
+    const name = el("input")
+    name.maxLength=16
+    name.placeholder=choosing?"Игровой ник":"Желаемый ник (необязательно)"
+    name.setAttribute("aria-label",name.placeholder)
+    name.required=choosing
+    const reason = el("input")
+    reason.placeholder="Причина смены"
+    reason.setAttribute("aria-label",reason.placeholder)
+    reason.required=true
+    reason.maxLength=300
+    if (choosing) form.append(el("span","3–16 букв, цифр, дефисов или подчёркиваний. Без пробелов."))
+    else form.append(reason)
+    const send = el("button",choosing?(p.nick?"Сменить ник":"Подтвердить ник"):"Отправить заявку","primary")
+    form.append(name,send)
+    form.onsubmit=async event=>{
+      event.preventDefault()
+      send.disabled=true
+      try {
+        await request("/profile",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({action:choosing?"choose":"request",name:name.value,reason:reason.value,revision:p.revision})})
+        await profilePanel()
+      } catch(e){error.textContent=e.message;send.disabled=false}
+    }
+    if (choosing) panel.append(form)
+    else if (p.request?.status!=="pending") {
+      const details=el("details")
+      details.append(el("summary","Запросить смену ника"),form)
+      panel.append(details)
+    }
+    if(!p.nick)return
+    const scores=el("details")
+    scores.append(el("summary","Рейтинг и мои результаты"))
+    scores.ontoggle=async()=>{
+      if(!scores.open||scores.children.length>1)return
+      try {
+        const {games}=await request("/ratings",{cache:"no-store"})
+        for(const game of Object.values(games)){
+          scores.append(el("h3",game.title))
+          if(!game.players){scores.append(el("p","Рейтинг не поддерживается"));continue}
+          const list=el("ol"), mine=game.players.find(row=>row.nick===p.nick)
+          const line=row=>row.nick+" · очки "+row.points+" · матчи "+row.games+" · победы "+row.wins
+          scores.append(el("p",mine?"Мой результат · "+line(mine):"У вас пока нет результатов"))
+          for(const row of game.players) list.append(el("li",line(row)))
+          scores.append(list)
+        }
+      } catch(e){error.textContent=e.message}
+    }
+    panel.append(scores)
+    library.hidden=false
+    await refresh()
+  } catch(e){error.textContent=e.message}
 }

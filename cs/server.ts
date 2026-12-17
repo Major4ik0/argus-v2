@@ -55,6 +55,7 @@ function clients(m:Match){return m.peers.size-Number(m.peers.has(1))}
 function admit(p:Peer){p.send(JSON.stringify({ticket:p.data.ticket,nick:p.data.nick,code:p.data.code,slot:p.data.slot,rules:rooms.get(p.data.code)!.rules}))}
 setInterval(()=>{
  const now=Date.now()
+ if(!rooms.size&&!lobby.rooms.size)return
  lobby.sweep()
  for(const m of rooms.values()){
   lobby.refreshSeats(m.code,[...m.peers.values()].flatMap(p=>p.data.account?[p.data.account]:[]),now)
@@ -123,7 +124,7 @@ const server=Bun.serve<Session,{}>({
    const code=u.searchParams.get("code")||"", bots=u.searchParams.get("bots")||"0"
    if(!/^([0-9]{6})?$/.test(code)||!/[0-6]/.test(bots)||bots.length!==1)return deny()
    if(!lobby.allowed(code,account!))return deny()
-   if(srv.upgrade(req,{data:{account,ticket:req.headers.get("x-cs-ticket")||undefined,nick:account||u.searchParams.get("nick")||"",rules,code,slot:0,bots:Number(bots)}}))return
+   if(srv.upgrade(req,{data:{account,ticket:req.headers.get("x-cs-ticket")||undefined,nick:decodeURIComponent(req.headers.get("x-cs-nick")||"")||account,rules,code,slot:0,bots:Number(bots)}}))return
    return new Response(null,{status:400})
   }
   const file=assets.get(u.pathname==="/"?"/index.html":u.pathname)
@@ -150,7 +151,7 @@ const server=Bun.serve<Session,{}>({
     if(!previous||previous.account!==data.account)return ws.close(4409)
     m.saved.delete(data.ticket)
     data.slot=previous.slot
-    data.nick=previous.nick
+    data.nick=data.nick||previous.nick
     m.emptySince=0
     m.peers.set(data.slot,ws);lobby.notice("Подключение")
     admit(ws)

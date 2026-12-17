@@ -1,6 +1,7 @@
 """One bounded sample per interval. RSS includes shared mappings per process."""
 
 import asyncio
+from collections import deque
 import os
 import time
 from contextlib import asynccontextmanager
@@ -93,11 +94,11 @@ class Protection:
         alerts = set()
         high = False
         low = True
-        for key in ("cpu", "ram"):
+        for key in ("cpu", "ram", "loop_ms"):
             v = m.get(key)
             if v is None:
                 continue
-            recover, warn, limit, *critical = getattr(p, key)
+            recover, warn, limit, *critical = (80, 120, 200, 400) if key == "loop_ms" else getattr(p, key)
             if v >= limit:
                 high = True
                 self.required = self.required | {key}
@@ -136,6 +137,16 @@ class Protection:
             gm.event(g, "Защита" if g in gm.limited else "Снятие ограничений")
 
 
+lag = deque(maxlen=80)
+
+
+async def measure_loop():
+    while True:
+        start = time.monotonic()
+        await asyncio.sleep(.25)
+        lag.append(max(0, round((time.monotonic()-start-.25)*1000, 2)))
+
+
 async def monitor():
     guard = Protection()
     while True:
@@ -144,6 +155,8 @@ async def monitor():
                 sample,
                 dict(app=os.getpid(), **{g: s.get("pid") for g, s in gm.state.items()}),
             )
+            if len(lag) >= 20:
+                m["loop_ms"] = sorted(lag)[(95*len(lag)-1)//100]
             guard.check(m, time.monotonic())
             gm.metrics = m
         except (OSError, ValueError, IndexError):
@@ -153,10 +166,12 @@ async def monitor():
 
 @asynccontextmanager
 async def lifespan():
+    sampler = asyncio.create_task(measure_loop())
     task = asyncio.create_task(monitor())
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        sampler.cancel()
+        await asyncio.gather(task, sampler, return_exceptions=True)
         gm.close_audit()

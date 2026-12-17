@@ -95,6 +95,7 @@ def mark_attendance(
     target_date: Optional[str] = None,
     status: str = "present",
     reason: Optional[str] = None,
+    *, automatic: bool = False,
 ) -> None:
     """Отметка или обновление статуса посещаемости и причины отсутствия."""
     if not target_date:
@@ -103,6 +104,13 @@ def mark_attendance(
 
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        if automatic:
+            cursor.execute(
+                "INSERT OR IGNORE INTO attendance(student_name,date,time,status,reason) VALUES(?,?,?,?,?)",
+                (student_name,target_date,current_time,status,""),
+            )
+            return
         cursor.execute(
             "SELECT id, reason FROM attendance WHERE student_name = ? AND date = ?",
             (student_name, target_date),

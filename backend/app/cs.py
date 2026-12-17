@@ -1,6 +1,9 @@
 """Optional CS service behind the same access checks as the game hub."""
 
 import asyncio
+import json
+from fastapi.responses import JSONResponse
+from . import profile_api, game_profiles
 import os
 import re
 import secrets
@@ -178,7 +181,8 @@ async def authorize(request):
     if not account:
         raise HTTPException(403)
     client, key, _ = client_info
-    return client, {"x-cs-key": key, "x-cs-user": quote(account["username"], safe="")}
+    public,nick = await profile_api.identity(request)
+    return client, {"x-cs-key": key, "x-cs-user": public, "x-cs-nick": quote(nick,safe="")}
 
 
 def check_origin(request):
@@ -215,6 +219,20 @@ async def cs_http(request: Request, resource: str):
             if len(body) + len(part) > 4096:
                 raise HTTPException(413)
             body.extend(part)
+    if resource=="lobby" and body:
+        try:
+            payload = json.loads(body)
+            if not isinstance(payload,dict):
+                raise ValueError()
+            if "target" in payload:
+                names = await asyncio.to_thread(game_profiles.names)
+                target = str(payload["target"]).strip().casefold()
+                payload["target"] = next((k for k,v in names.items() if v.casefold()==target), "")
+                if not payload["target"]:
+                    return JSONResponse({"error":"Игровой профиль не найден"},status_code=400)
+            body = json.dumps(payload,ensure_ascii=False).encode()
+        except ValueError:
+            raise HTTPException(400)
     req = client.build_request(
         request.method, "/" + resource, headers=headers, content=bytes(body)
     )
@@ -222,6 +240,25 @@ async def cs_http(request: Request, resource: str):
         upstream = await client.send(req, stream=True)
     except httpx.HTTPError as error:
         raise HTTPException(503) from error
+    if resource in ("stats","account","lobby") and upstream.status_code==200:
+        try:
+            await upstream.aread()
+            result = upstream.json()
+        finally:
+            await upstream.aclose()
+        names = await asyncio.to_thread(game_profiles.names)
+        if resource=="account":
+            result["username"]=names.get(headers["x-cs-user"],"—")
+        elif resource=="stats":
+            result["account"]=names.get(headers["x-cs-user"],"—")
+            result["board"]=[dict(r,account=names[r["account"]]) for r in result["board"] if r["account"] in names]
+        else:
+            result["me"]=names.get(result["me"],"—")
+            for room in result["rooms"]:
+                room["owner"]=names.get(room["owner"],"—")
+                for field in ("members","sent"):
+                    room[field]=[names[k] for k in room[field] if k in names]
+        return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
     response_headers = {
         k: v
         for k, v in upstream.headers.items()

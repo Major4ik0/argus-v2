@@ -94,7 +94,11 @@ class FaceRecognitionCamera:
 
         self._frame_seq: int = 0
         self._det_seq: int = 0
+        self._encode_lock = threading.Lock()
         self._jpeg_cache_lock = threading.Lock()
+        self._capture_at = 0.0
+        self.inference_count = 0
+        self.inference_ms = 0.0
         self._cached_jpeg: Optional[bytes] = None
         self._cached_jpeg_key: Optional[Tuple[int, bool, int]] = None
         self._placeholder_jpeg: Optional[bytes] = None
@@ -584,6 +588,10 @@ class FaceRecognitionCamera:
         return self._open_capture_device(self.camera_source)
 
     def get_jpeg_frame_with_meta(self) -> Tuple[Optional[bytes], Tuple[Any, ...], bool]:
+        with self._encode_lock:
+            return self._encode_latest()
+
+    def _encode_latest(self):
         with self.frame_lock:
             frame = self.raw_frame
             cur_seq = self._frame_seq
@@ -618,11 +626,7 @@ class FaceRecognitionCamera:
             if self._cached_jpeg is not None and self._cached_jpeg_key == cache_key:
                 return self._cached_jpeg, cache_key, True
 
-        with self.frame_lock:
-            latest = self.raw_frame
-            if latest is None:
-                return self._placeholder_jpeg, ("placeholder", int(self._placeholder_ts)), False
-            frame_copy = latest.copy()
+        frame_copy = frame.copy()
 
         if overlay_active and cached_results:
             for det in cached_results:
@@ -857,6 +861,7 @@ class FaceRecognitionCamera:
                         self.raw_frame = frame
                         self._raw_frame = frame
                         self._frame_seq += 1
+                        self._capture_at = time.monotonic()
 
                     elapsed = time.time() - loop_t0
                     if elapsed < 0.025:
@@ -1016,7 +1021,7 @@ class FaceRecognitionCamera:
                 if self.raw_frame is None or not self.is_active or cur_seq == last_processed_seq:
                     frame_to_process = None
                 else:
-                    frame_to_process = self.raw_frame.copy()
+                    frame_to_process = self.raw_frame
                     last_processed_seq = cur_seq
 
             if frame_to_process is None:
@@ -1068,6 +1073,8 @@ class FaceRecognitionCamera:
                 frame_to_process, faces, scale
             )
             infer_elapsed = time.time() - t_infer_start
+            self.inference_count += 1
+            self.inference_ms = round(infer_elapsed * 1000, 2)
 
             now = time.time()
             if faces and run_arcface_now:
@@ -1211,6 +1218,15 @@ class FaceRecognitionCamera:
         write_shared_frames_to_disk(self.path_images, jpeg_bytes, is_live, raw)
         self._last_shared_write_key = key
         self._last_shared_write_ts = now
+
+    def latest_for_journal(self, previous):
+        # Published frames are replaced, never drawn onto. Consumers own overlays.
+        with self.frame_lock:
+            if self._running:
+                if self.raw_frame is None or time.monotonic()-self._capture_at > 2:
+                    return None, None
+                return self._frame_seq, self.raw_frame if previous != self._frame_seq else None
+        return None, self.get_raw_snapshot()
 
     def get_raw_snapshot(self) -> Optional[np.ndarray]:
         with self.frame_lock:

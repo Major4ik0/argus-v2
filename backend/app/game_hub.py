@@ -1,3 +1,5 @@
+import asyncio
+from . import profile_api, game_profiles, game_ratings
 import json
 import logging
 import mimetypes
@@ -107,6 +109,27 @@ async def hub_asset(name: str):
     return FileResponse(PUBLIC_DIR / name, media_type=media_type, headers=PRIVATE_HEADERS)
 
 
+@protected.get("/profile")
+async def own_profile(request: Request):
+    uid = request.state.game_account["id"]
+    result = await asyncio.to_thread(game_profiles.get, uid)
+    if result["nick"]:
+        result["public"] = (await profile_api.identity(request))[0]
+    return Response(json.dumps(result),media_type="application/json",headers=PRIVATE_HEADERS)
+
+
+@protected.post("/profile", dependencies=[Depends(check_management_origin)])
+async def edit_profile(request: Request, body: profile_api.Action):
+    uid = request.state.game_account["id"]
+    return await profile_api.act(uid,uid,body)
+
+
+@protected.get("/ratings", dependencies=[Depends(profile_api.identity)])
+async def ratings(request: Request):
+    games = await asyncio.to_thread(library.list_games)
+    return await asyncio.to_thread(game_ratings.boards,request.state.game_account["id"],games)
+
+
 @protected.get("/catalog")
 async def catalog(response: Response, role: str = Depends(require_tavern_access)):
     games = await run_in_threadpool(_manager_call, library.list_games)
@@ -204,7 +227,7 @@ def zip_player(info: dict, view: str) -> HTMLResponse:
     )
 
 
-@protected.get("/play/{game_id}")
+@protected.get("/play/{game_id}", dependencies=[Depends(profile_api.identity)])
 async def play_game(game_id: UUID, request: Request, view: str = Query("", pattern=r"^(?:[a-f0-9]{32})?$")):
     info = await run_in_threadpool(_manager_call, library.get_game, game_id)
     if request.headers.get("sec-fetch-dest") == "document":
@@ -215,7 +238,7 @@ async def play_game(game_id: UUID, request: Request, view: str = Query("", patte
     return Response(html, media_type="text/html", headers={**PRIVATE_HEADERS, "Content-Security-Policy": GAME_CSP})
 
 
-@protected.get("/zip-files/{game_id}/{revision}/{resource:path}")
+@protected.get("/zip-files/{game_id}/{revision}/{resource:path}", dependencies=[Depends(profile_api.identity)])
 async def archive_asset(game_id: UUID, revision: str, resource: str):
     if not re.fullmatch(r"[a-f0-9]{32}", revision):
         raise HTTPException(404, headers=PRIVATE_HEADERS)

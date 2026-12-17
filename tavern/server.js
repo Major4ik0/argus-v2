@@ -63,6 +63,7 @@ function manage({policy:next,command:c,ack}){
   }
   return {batch:outbox.poll(ack),online:new Set([...clients].map(c=>c.player)).size,connections:clients.size,rooms:[...rooms.values()].map(r=>({
     code:r.code,name:r.code,owner:r.players.find(p=>p.id===r.host)?.name,
+    accountIds:r.players.filter(p=>!p.bot).map(p=>p.ratingId),
     memberIds:r.players.filter(p=>!p.bot).map(p=>p.id),members:r.players.filter(p=>!p.bot).map(p=>p.name),bots:r.players.filter(p=>p.bot).length,
     active:active(r),phase:r.phase,created:r.created,started:r.started,touched:r.lastActive
   }))};
@@ -153,11 +154,11 @@ function writeEvent(res,message){
 }
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp'};
 function respond(res,status,value) {res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));}
-function credentials(data) {
+function credentials(data,req) {
   const room=rooms.get(String(data.code||'').toUpperCase());
   if(!room)throw new Error('Комната не найдена. Проверьте код или создайте новую.');
   const player=room.players.find(p=>p.token===data.token);
-  if(!player)throw new Error('Место в комнате не найдено. Войдите заново.');
+  if(!player||(proxyKey&&(!player.ratingId||player.ratingId!==req.headers["x-argus-player"])))throw new Error('Место в комнате не найдено. Войдите заново.');
   room.lastActive=Date.now();
   if(roomDir&&room.lastActive-savedActivity.get(room)>=60000)checkpoint(room);
   return {room,player};
@@ -227,13 +228,14 @@ const server=http.createServer(async(req,res)=>{
         res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'});res.write('data: '+JSON.stringify(value.state)+'\n\n');
         const c={kind:'folder',data,res,revision:value.revision,offline:false,polling:false};register(c);return;
       }
-      const {room,player}=credentials(Object.fromEntries(url.searchParams));
+      const {room,player}=credentials(Object.fromEntries(url.searchParams),req);
       res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'});
       res.write('data: '+JSON.stringify(engine.view(room,player))+'\n\n');
       const c={room,player,res};register(c);return;
     }
     if(url.pathname.startsWith('/api/')&&req.method==='POST') {
       const data=await readBody(req);
+      if(proxyKey&&(!data.playerId||data.playerId!==req.headers["x-argus-player"]))return respond(res,403,{error:"Профиль недоступен"});
       if(isFolder){
         if(url.pathname==='/api/create'){const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;respond(res,200,await folder.create(validName(data.name),seconds,data.features,data.playerId));return;}
         if(url.pathname==='/api/join'){respond(res,200,await folder.request('join',{code:String(data.code||'').trim().toUpperCase(),name:validName(data.name),playerId:data.playerId}));return;}
@@ -258,7 +260,7 @@ const server=http.createServer(async(req,res)=>{
         if(people()===policy.players)notice("Лимит игроков");
         respond(res,200,{code:room.code,token:player.token,state:engine.view(room,player)});return;
       }
-      const {room,player}=credentials(data);
+      const {room,player}=credentials(data,req);
       if(url.pathname==='/api/state'){respond(res,200,{state:engine.view(room,player)});return;}
       if(url.pathname==='/api/action') {
         if(!data.action||typeof data.action!=='string')throw new Error('Не указано действие.');
@@ -297,7 +299,7 @@ if(proxyKey)setInterval(()=>{
 },60000).unref();
 let syncingRating=false;
 setInterval(async()=>{
-  if(stopping||!leaderboard||syncingRating)return;syncingRating=true;
+  if(stopping||!leaderboard||syncingRating||(!leaderboard.sharedRoot()&&leaderboard.status.localSaved&&!leaderboard.status.sharedConfigured))return;syncingRating=true;
   try{await leaderboard.sync();}catch(error){console.error('Рейтинг: '+error.message);}finally{syncingRating=false;}
 },5000).unref();
 setInterval(()=>{if(folder?.info.mode!=='lan'||stopping)return;for(const room of rooms.values()){try{if(engine.tick(room))broadcast(room);}catch(e){console.error('Ошибка комнаты '+room.code+': '+e.stack);}}},250).unref();

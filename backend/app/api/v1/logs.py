@@ -130,7 +130,9 @@ class BroadcastLogHandler(logging.Handler):
                 return
             setattr(record, "_argus_broadcasted", True)
 
-            msg = self.format(record)
+            msg = RedactQueryCredentials.redact(self.format(record))
+            msg = re.sub(r"(?i)((?:rtsp|https?|postgres(?:ql)?)://)[^/\s@]+@", r"\1[redacted]@", msg)
+            msg = re.sub(r"(?i)((?:password|token|secret|authorization|cookie)[\x22']?\s*[:=]\s*).+", r"\1[redacted]", msg)
             entry = {
                 "timestamp": iso_timestamp(datetime.fromtimestamp(record.created, timezone.utc)),
                 "level": record.levelname,

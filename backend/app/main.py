@@ -163,6 +163,10 @@ async def lifespan(app: FastAPI):
 
     try:
         async with game_metrics.lifespan(), tavern_lifespan(app), cs_lifespan(app), session_maintenance(), network_maintenance():
+            if vision_mode == "embedded":
+                from .journal.main import cam as journal_cam
+                if journal_cam.known_face_names:
+                    await asyncio.to_thread(journal_cam.ensure_started)
             yield
     finally:
         if pending_vision is not None:
@@ -174,7 +178,7 @@ async def lifespan(app: FastAPI):
     if vision_mode == "embedded":
         try:
             from .journal.main import cam as journal_cam
-            journal_cam.stop_threads()
+            await asyncio.to_thread(journal_cam.stop_threads)
         except Exception:
             pass
         face_recognition_service.stop()

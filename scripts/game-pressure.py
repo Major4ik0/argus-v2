@@ -248,6 +248,12 @@ async def main():
                     "/tavern/activate", json={"phrase": ENTRY_PHRASE.decode()}
                 )
             ).raise_for_status()
+        for i, client in enumerate(users):
+            profile = (await client.get("/tavern/hub/profile")).raise_for_status().json()
+            if not profile["nick"]:
+                (await client.post("/tavern/hub/profile", json={
+                    "action":"choose", "revision":0, "name":f"Bench{i:03}"
+                })).raise_for_status()
         sizes = (
             (1, 2, 3, 4, 5, 6, 12, 18, 24, 30)
             if os.environ.get("ARGUS_GAME_SCALE") == "1"

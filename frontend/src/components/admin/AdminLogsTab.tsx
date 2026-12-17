@@ -180,7 +180,12 @@ export const AdminLogsTab: React.FC<AdminLogsTabProps> = ({
                     [{l.level}]
                   </span>
                   <span className={`min-w-0 flex-1 basis-36 ${isError ? 'text-rose-300 font-semibold' : isWarn ? 'text-amber-200' : 'text-slate-300'}`}>
-                    {l.message}
+                    {l.message.length > 240 || l.message.includes('\n') ? (
+                      <details className="min-w-0">
+                        <summary className="cursor-pointer break-all">{l.message.trim().split('\n').pop()?.slice(0, 240)} · Подробнее</summary>
+                        <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all">{l.message}</pre>
+                      </details>
+                    ) : l.message}
                   </span>
                 </div>
               )
