@@ -149,7 +149,7 @@ async def run(duration, seconds=120):
                             values.clear()
                         if turn > 1 and games == 6:
                             assert metrics["clients"] == 36 and metrics["rooms"] == 6
-                        if 15 <= now-start < 110:
+                        if 15 <= now-start < seconds - 2:
                             assert metrics["action"][0] > 0
                         print(json.dumps(metrics), flush=True)
                         previous, used = now, current

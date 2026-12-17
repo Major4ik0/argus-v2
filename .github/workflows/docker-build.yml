@@ -16,6 +16,7 @@ on:
       - scripts/smoke-docker-release.sh
       - scripts/measure-docker-smoke.py
       - scripts/game-pressure.py
+      - scripts/tavern-soak.py
       - scripts/release-metrics.py
       - docs/RELEASE-METRICS.md
       - AGENTS.md
@@ -40,6 +41,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
+          fetch-depth: 2
 
       - name: Read release version
         id: version
@@ -160,6 +162,31 @@ jobs:
             release-metrics.json
             release-metrics-summary.md
           if-no-files-found: error
+
+      - name: Check for an explicitly requested Tavern endurance test
+        id: endurance
+        if: github.event_name == 'pull_request'
+        run: |
+          if git log -1 --format=%s HEAD^2 | grep -Fq '[tavern-soak]'; then
+            echo 'requested=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run one hour of Tavern in the tested image
+        if: steps.endurance.outputs.requested == 'true'
+        timeout-minutes: 75
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          docker run --rm --pull never --network none --cpus 2 --memory 4g --memory-swap 4g \
+            -e DB_HOST=127.0.0.1 --entrypoint python -i "argus-v2:$RELEASE_TAG" \
+            - 3610 45 < scripts/tavern-soak.py | tee "$RUNNER_TEMP/tavern-hour.log"
+
+      - name: Save endurance observations separately
+        if: always() && steps.endurance.outputs.requested == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tavern-hour
+          path: ${{ runner.temp }}/tavern-hour.log
 
   publish:
     needs: build-and-smoke
