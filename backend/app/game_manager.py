@@ -412,21 +412,9 @@ async def _sync(g, command):
     result.raise_for_status()
     data = result.json()
     s = state[g]
-    old = s["rooms"] or []
     rows = data["rooms"]
     receive_batch(g, data.pop("batch", None))
 
-    def occupied(rooms):
-        return sum(not r["active"] for r in rooms) if g == "cs" else len(rooms)
-
-    if occupied(rows) >= p.rooms > occupied(old):
-        event(g, "Лимит комнат")
-    if (
-        sum(len(r["members"]) for r in rows)
-        >= p.players
-        > sum(len(r["members"]) for r in old)
-    ):
-        event(g, "Лимит игроков")
     s.update(data)
     if drain and (
         (not p.enabled and g not in draining)

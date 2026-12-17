@@ -101,11 +101,23 @@ test('System logs use cookie authorization, the initial buffer, live delivery, R
     const games = origin + '/api/v1/admin/games'
     assert.equal((await anonymous.request.get(games)).status(), 401)
     const [review, admin, user] = await Promise.all(['owner', 'admin', 'user'].map(async name => {
-      const context = await browser.newContext()
+      const context = await browser.newContext({locale: 'ru-RU', viewport: {width: 1366, height: 768}})
       await context.addCookies([{ name: 'argus_session', value: 'review-' + name + '-fixture', url: origin, httpOnly: true }])
       return context
     }))
+    const theme = process.env.ARGUS_GAME_THEME || 'light'
+    await review.addInitScript(theme => localStorage.setItem('site_theme', theme), theme)
     const gamePage = await review.newPage()
+    async function capture(state) {
+      if (!process.env.ARGUS_GAME_SCREENSHOTS) return
+      await gamePage.evaluate(() => window.scrollTo({top: 0, behavior:'instant'}))
+      assert.equal(await gamePage.locator('html').evaluate(node => node.classList.contains('dark')), theme === 'dark')
+      assert.ok(await gamePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await gamePage.screenshot({
+        path: join(process.env.ARGUS_GAME_SCREENSHOTS, state + '-' + theme + '.png'),
+        fullPage: true, animations: 'disabled',
+      })
+    }
     gamePage.setDefaultTimeout(12000)
     await gamePage.goto(origin + '/admin/games')
     const button = name => gamePage.getByRole('button', { name, exact: true })
@@ -123,10 +135,12 @@ test('System logs use cookie authorization, the initial buffer, live delivery, R
     await button('Сохранить').click()
     await button('Подтвердить').click()
     await gamePage.getByText(/Настройки уже изменены/).waitFor()
+    await capture('revision')
     await button('Обновить данные и сбросить черновик').click()
     await button('Сохранить').waitFor({state: 'detached'})
     await button('Тест · Counter-Strike').click()
     await gamePage.getByText(/не отправлено.*выключены/).waitFor()
+    await capture('suppressed')
     async function deniedGames(context) {
       assert.equal((await context.request.get(games)).status(), 403)
       assert.equal((await context.request.put(games, {data: settings})).status(), 403)

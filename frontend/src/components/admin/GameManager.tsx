@@ -132,6 +132,7 @@ export default function GameManager() {
       ? new Date(v).toLocaleString('ru-RU', { timeZone: data.timezone })
       : missing
   function patch(g: string, changes: Fields) {
+    showFeedback('')
     edit({ ...cfg, [g]: { ...cfg[g], ...changes } })
   }
   async function request(
@@ -313,7 +314,6 @@ export default function GameManager() {
         </div>
       )}
       {err && <p role="alert">{err}</p>}
-      {feedback && <p role="status">{feedback}</p>}
       {data.inboxError && (
         <p role="alert">
           Не удалось сохранить уведомления. Проверьте права и свободное место.
@@ -741,6 +741,7 @@ export default function GameManager() {
               Тест · {names[g]}
             </button>
           ))}
+          {feedback && <p role="status" className="font-medium">{feedback}</p>}
           {data.history.map(
             (
               e: { game: Game; time: string; title: string; count?: number },

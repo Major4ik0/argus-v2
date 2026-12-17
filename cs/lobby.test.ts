@@ -67,3 +67,15 @@ test("manager admission and drain preserve current members",()=>{
  expect(act("admin","start")).toBeTruthy()
  expect(l.rooms.get(code)?.members.size).toBe(1)
 })
+test("short lived rooms report both limits before the next supervisor poll",()=>{
+ const events:string[]=[]
+ const lobby=new Lobby(()=>true,name=>events.push(name))
+ lobby.policy.rooms=1
+ lobby.policy.players=2
+ lobby.act("owner",{action:"create",name:"Fixture",bots:0})
+ const code=lobby.snapshot("owner").rooms[0].code
+ lobby.act("member",{action:"join",code})
+ lobby.act("member",{action:"join",code})
+ lobby.act("owner",{action:"close",code})
+ expect(events).toEqual(["Создание комнаты","Лимит комнат","Лимит игроков","Закрытие комнаты"])
+})

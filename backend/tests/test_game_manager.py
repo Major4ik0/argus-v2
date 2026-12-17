@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import json
 from collections import deque
 from datetime import datetime
 
@@ -139,6 +140,31 @@ class GameManagerTests(unittest.TestCase):
             g.check(dict(cpu=60, ram=50), t)
         assert not gm.limited
 
+    def test_legacy_config(self):
+        old = gm.Settings().model_dump()
+        old.pop("revision")
+        old["alerts"]["enabled"] = False
+        old["tavern"]["enabled"] = False
+        (gm.directory / "settings.json").write_text(json.dumps(old))
+        loaded = gm.load()
+        self.assertEqual(loaded.revision, 0)
+        self.assertFalse(loaded.alerts.enabled)
+        self.assertFalse(loaded.tavern.enabled)
+
+    def test_cs_manifest(self):
+        from backend.app.cs_assets import missing_files, required_files
+
+        root = Path(__file__).resolve().parents[2] / "cs"
+        available = set(required_files(root))
+        self.assertIn("public/maps/de_dust2.bsp", available)
+        self.assertEqual(len(missing_files(root, available.__contains__)), 1)
+        available.add("vendor/xash/dist/index.js")
+        self.assertFalse(missing_files(root, available.__contains__))
+        available.remove("public/game.dat")
+        self.assertEqual(
+            missing_files(root, available.__contains__), ["public/game.dat"]
+        )
+
     def test_backup(self):
         tmp_path = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(gm, "directory", tmp_path))
@@ -161,7 +187,11 @@ class GameManagerTests(unittest.TestCase):
             ) as c:
                 r = await c.get("games")
                 assert r.status_code == 200
-                for role in ["admin", "user", "teacher"]:
+                actor.is_active = False
+                self.assertEqual((await c.get("games")).status_code, 403)
+                actor.is_active = True
+                actor.is_superadmin = True
+                for role in ["admin", "user", "teacher", "custom"]:
                     actor.role = role
                     actor.permissions = {"tab_audit": True, "can_view_admin": True}
                     assert (await c.get("games")).status_code == 403

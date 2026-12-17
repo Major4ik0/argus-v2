@@ -50,11 +50,35 @@ async def pressure(owner, users, players):
         except httpx.RequestError as exc:
             errors.append([route, type(exc).__name__])
 
-    for step in range(20):
+    actions = 0
+
+    async def turn(index, client, auth, step):
+        nonlocal actions
+        state = (await play(client, "state", **auth))["state"]
+        me = state["me"]
+        if (
+            index % 6 == (step // 4) % 6
+            and step % 4 == 0
+            and state["phase"] == "recruit"
+            and me["health"] > 0
+            and not (me.get("timewarp") or {}).get("active")
+            and not me.get("discoveries")
+            and not me.get("ready")
+        ):
+            await play(client, "action", **auth, action="freeze")
+            actions += 1
+
+    # Warm all sessions and routes before each fixed-rate phase.
+    for step in range(5):
+        await asyncio.gather(*(visit(i, c, step) for i, c in enumerate(users)))
+    assert not errors, errors[:3]
+    for values in calls.values():
+        values.clear()
+    for step in range(60):
         begin = time.monotonic()
         tasks = [visit(i, c, step) for i, c in enumerate(users)]
         if players and step % 2 == 0:
-            tasks.extend(play(c, "state", **auth) for c, auth in players)
+            tasks.extend(turn(i, c, auth, step) for i, (c, auth) in enumerate(players))
         await asyncio.gather(*tasks)
         if step % 4 == 3:
             snapshot = (await owner.get(GAMES)).raise_for_status().json()
@@ -87,6 +111,7 @@ async def pressure(owner, users, players):
                 gib=int(GIB),
                 users=len(users),
                 players=len(players),
+                actions=actions,
                 ms=latency(sum(calls.values(), [])),
                 routes={k: latency(v) for k, v in calls.items() if v},
                 errors=len(errors),
@@ -99,6 +124,7 @@ async def pressure(owner, users, players):
     assert not errors
     assert all(s["nodes"] == int(bool(players)) for s in samples)
     if players:
+        assert actions > 0
         assert samples[-1]["connections"] == len(players)
 
 
@@ -130,6 +156,13 @@ async def match(group):
         players.append((client, auth))
     await play(group[0], "action", **players[0][1], action="start")
     return players
+
+
+async def listen(stream):
+    async for line in stream.aiter_lines():
+        if line.startswith("data: "):
+            assert "me" in json.loads(line[6:])
+    raise RuntimeError("Unexpected SSE disconnect")
 
 
 async def main():
@@ -209,12 +242,14 @@ async def main():
             await asyncio.gather(*(match(users[i : i + 6]) for i in range(0, 30, 6))),
             [],
         )
-        async with AsyncExitStack() as streams:
+        async with AsyncExitStack() as streams, asyncio.TaskGroup() as listeners:
+            readers = []
             for client, auth in players:
                 stream = await streams.enter_async_context(
-                    client.stream("GET", "/tavern/api/events", params=auth)
+                    client.stream("GET", "/tavern/api/events", params=auth, timeout=45)
                 )
                 assert stream.status_code == 200
+                readers.append(listeners.create_task(listen(stream)))
             await asyncio.sleep(3)
             await pressure(owner, users, players)
             await command("drain")
@@ -224,6 +259,9 @@ async def main():
             assert (
                 await users[0].post("/tavern/api/create", json={"name": "New"})
             ).status_code == 400
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
             await command("finish")
         await wait(False)
 

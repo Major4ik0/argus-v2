@@ -20,7 +20,8 @@ def summary(samples):
                              for q in (.5, .95, .99, 1)] if samples else [0]
 
 
-async def run(duration):
+async def run(duration, seconds=120):
+    assert seconds in (45, 75, 120)
     app = SimpleNamespace(state=SimpleNamespace())
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -48,14 +49,17 @@ async def run(duration):
             latencies = {"action": [], "state": []}
             games = 0
             rejected = 0
+            declines = {}
 
             async def post(endpoint, **body):
                 nonlocal rejected
                 begin = time.monotonic()
                 response = await http.post("/api/"+endpoint, json=body)
                 elapsed = 1000*(time.monotonic()-begin)
-                if endpoint == "action" and response.status_code == 400 and body["action"] == "freeze":
-                    # A round can end between reading the state and acting.
+                if endpoint == "action" and response.status_code == 400 and body["action"] in ("freeze", "closeTimewarp", "discover"):
+                    # Distinguish rules rejections from transport failures.
+                    key = body["action"]
+                    declines[key] = declines.get(key, 0) + 1
                     rejected += 1
                     return None
                 response.raise_for_status()
@@ -75,7 +79,7 @@ async def run(duration):
                 nonlocal games
                 players = []
                 for i in range(6):
-                    entry = await post("join" if i else "create", name=f"Fixture{i}", seconds=120,
+                    entry = await post("join" if i else "create", name=f"Fixture{i}", seconds=seconds,
                                        **({"code": players[0]["code"]} if i else {}))
                     auth = {key: entry[key] for key in ("code", "token")}
                     players.append(auth)
@@ -105,7 +109,14 @@ async def run(duration):
                         i = (turn//2+idx) % 6
                         s = results[i]["state"]
                         if s["phase"] == "recruit" and s["me"]["health"] > 0:
-                            await post("action", **players[i], action="freeze")
+                            me = s["me"]
+                            if (me.get("timewarp") or {}).get("active"):
+                                await post("action", **players[i], action="closeTimewarp")
+                            elif me.get("discoveries") and me["discoveries"][0]:
+                                await post("action", **players[i], action="discover",
+                                           args={"uid": me["discoveries"][0][0]["uid"]})
+                            elif not me.get("ready"):
+                                await post("action", **players[i], action="freeze")
                             break
                 return group
 
@@ -127,7 +138,7 @@ async def run(duration):
                         assert len(children) == 1
                         current = cpu()
                         files = list((proc/"fd").iterdir())
-                        metrics = dict(processes=len(children), sec=round(now-start, 3), games=games, rejected=rejected,
+                        metrics = dict(processes=len(children), sec=round(now-start, 3), games=games, rejected=rejected, declines=declines,
                                        cpu=round(100*(current-used)/(now-previous), 2),
                                        rss_kib=int((proc/"status").read_text().split("VmRSS:")[1].split()[0]),
                                        fd=len(files), sockets=sum(f.is_socket() for f in files))
@@ -161,4 +172,5 @@ async def run(duration):
 
 
 if __name__ == "__main__":
-    asyncio.run(run(int(sys.argv[1]) if len(sys.argv)>1 else 3600))
+    asyncio.run(run(int(sys.argv[1]) if len(sys.argv)>1 else 3600,
+                    int(sys.argv[2]) if len(sys.argv)>2 else 120))

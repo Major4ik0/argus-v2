@@ -43,9 +43,11 @@ export class Lobby {
   if(typeof password!=="string"||password.length>64)return "Пароль до 64 символов"
   const waiting=[...this.rooms.values()].find(r=>!r.active&&r.members.has(me))
   const p=this.policy
-  const full=!p.join||[...this.rooms.values()].reduce((n,r)=>n+r.members.size,0)>=p.players
+  const count=[...this.rooms.values()].reduce((n,r)=>n+r.members.size,0)
+  const full=!p.join||count>=p.players
   if(b?.action==="create"){
-   if(full||!p.create||[...this.rooms.values()].filter(r=>!r.active).length>=p.rooms)return "Нет свободных комнат"
+   const waitingRooms=[...this.rooms.values()].filter(r=>!r.active).length
+   if(full||!p.create||waitingRooms>=p.rooms)return "Нет свободных комнат"
    if(password&&!p.private)return "Закрытые комнаты запрещены"
    if(b.bots>p.bots||b.bots>=p.seats)return "Недопустимое число ботов"
    if(waiting)return "Сначала выйдите из комнаты"
@@ -56,8 +58,10 @@ export class Lobby {
    if(!rules||!Number.isInteger(b.bots)||b.bots<0||b.bots>2)return "Проверьте параметры матча"
    let code:string
    do code=String(randomInt(100000,1000000));while(this.rooms.has(code))
-   this.notice("Создание комнаты")
    this.rooms.set(code,{created:Date.now(),code,name,owner:me,members:new Set([me]),invites:new Set(),reserved:new Map(),blocked:new Set(),password:password?digest(code,password):undefined,rules,bots:b.bots,active:false,touched:Date.now()})
+   this.notice("Создание комнаты")
+   if(waitingRooms+1===p.rooms)this.notice("Лимит комнат")
+   if(count+1===p.players)this.notice("Лимит игроков")
    return
   }
   const r=this.rooms.get(b?.code)
@@ -76,7 +80,9 @@ export class Lobby {
     this.attempts.delete(id)
    }
    if(r.active)r.reserved.set(me,Date.now()+60000)
-   r.members.add(me);r.invites.delete(me);return
+   r.members.add(me);r.invites.delete(me)
+   if(count+1===p.players)this.notice("Лимит игроков")
+   return
   }
   if(b.action==="decline"){r.invites.delete(me);return}
   if(b.action==="leave"&&me!==r.owner&&!r.active){r.members.delete(me);return}

@@ -18,6 +18,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from . import game_manager as gm
+from .cs_assets import missing_files
 from .tavern import require_tavern_access
 
 router = APIRouter(prefix="/tavern/cs", include_in_schema=False)
@@ -150,41 +151,11 @@ async def supervise(app):
 @asynccontextmanager
 async def cs_lifespan(app):
     app.state.cs = None
-    required = [
-        "public/game.dat",
-        "public/files.json",
-        "public/dust.bmp",
-        "vendor/xash/package.json",
-    ]
-    required.extend(
-        "vendor/xash/dist/" + name
-        for name in (
-            "xash.wasm",
-            "libref_webgl2.wasm",
-            "filesystem_stdio.wasm",
-            "libmenu.wasm",
-            "valve/extras.pk3",
-        )
-    )
-    required.extend(
-        "vendor/cs/" + name + "_emscripten_wasm32.wasm"
-        for name in ("cl_dlls/client", "cl_dlls/menu", "dlls/cs")
-    )
     try:
-        # Keep the map list in the engine, avoiding a second hard-coded catalogue.
-        rules = (root / "src/rules.ts").read_text()
-        match = re.search(r"export const maps\s*=\s*\[([^]]+)\]", rules)
-        maps = re.findall(r'["\']([a-z0-9_]+)["\']', match[1]) if match else []
-        required.extend(
-            f"public/maps/{name}.{ext}"
-            for name in maps
-            for ext in ("bsp", "bmp", "nav")
+        available = not missing_files(
+            root, lambda name: (root / name).is_file() and (root / name).stat().st_size > 0
         )
-        available = bool(maps) and all(
-            (root / name).is_file() and (root / name).stat().st_size > 0
-            for name in required
-        )
-    except OSError:
+    except (OSError, ValueError):
         available = False
     if not available:
         gm.state["cs"]["status"] = "Ресурсы не подключены"

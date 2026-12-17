@@ -8,6 +8,7 @@ const path = require('node:path');
 // from clients. Bounds depend only on this vocabulary, not on polling delays.
 const kinds = new Set([
   'Создание комнаты', 'Закрытие комнаты', 'Начало матча', 'Завершение матча',
+  'Лимит комнат', 'Лимит игроков',
   'Подключение', 'Отключение игрока', 'Ошибка записи', 'Сбой', 'Зависание',
 ]);
 

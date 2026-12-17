@@ -247,12 +247,16 @@ const server=http.createServer(async(req,res)=>{
         const name=validName(data.name);const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;
         let code;do{code=crypto.randomBytes(3).toString('hex').slice(0,5).toUpperCase();}while(rooms.has(code));
         const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);room.created=Date.now();checkpoint(room);rooms.set(code,room);notice("Создание комнаты");
+        if(rooms.size===policy.rooms)notice("Лимит комнат");
+        if(people()===policy.players)notice("Лимит игроков");
         respond(res,200,{code,token:player.token,state:engine.view(room,player)});return;
       }
       if(url.pathname==='/api/join') {
         const room=rooms.get(String(data.code||'').trim().toUpperCase());if(!room)throw new Error('Комната не найдена. Проверьте код.');
         if(!policy.join||people()>=policy.players||room.players.length>=policy.seats)throw Error("Нет мест");
-        const player=engine.addPlayer(room,validName(data.name),data.playerId);broadcast(room);respond(res,200,{code:room.code,token:player.token,state:engine.view(room,player)});return;
+        const player=engine.addPlayer(room,validName(data.name),data.playerId);broadcast(room);
+        if(people()===policy.players)notice("Лимит игроков");
+        respond(res,200,{code:room.code,token:player.token,state:engine.view(room,player)});return;
       }
       const {room,player}=credentials(data);
       if(url.pathname==='/api/state'){respond(res,200,{state:engine.view(room,player)});return;}

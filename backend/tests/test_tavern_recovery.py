@@ -41,7 +41,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.multiple(
             gm, directory=self.data / "manager", audit=logging.Logger("private"),
             settings=gm.Settings(), history=deque(maxlen=100), confirmed={}, last={},
-            paused=set(), draining=set(), restart=set(), limited=set(), lock=asyncio.Lock(),
+            control={"tavern": asyncio.Lock()}, paused=set(), draining=set(), restart=set(), limited=set(), lock=asyncio.Lock(),
             state={"tavern": dict(rooms=None, restarts=0)}, clients={},
         ))
         self.addCleanup(gm.close_audit)
@@ -103,7 +103,16 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before[0]["rating"], 1100)
         room = await self.post("create", name="Review", playerId=player)
         auth = {k: room[k] for k in ("code", "token")}
-        await self.post("action", **auth, action="hero", args={"hero": room["state"]["me"]["heroOffers"][0]})
+        async with self.app.state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
+            lines = stream.aiter_lines()
+            self.assertTrue((await anext(lines)).startswith("data: "))
+            gm.event("tavern", "Тест")
+            await self.post("action", **auth, action="hero", args={"hero": room["state"]["me"]["heroOffers"][0]})
+            async with asyncio.timeout(3):
+                while not (line := await anext(lines)).startswith("data: "):
+                    pass
+                self.assertNotIn("Тест", line)
+                self.assertNotIn("history", json.loads(line[6:]))
         await self.post("action", **auth, action="start")
         self.children[-1].kill()
         await self.wait_ready(2)
@@ -116,13 +125,6 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         async with self.app.state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
             lines = stream.aiter_lines()
             self.assertTrue((await anext(lines)).startswith("data: "))
-            gm.event("tavern", "Тест")
-            await self.post("action", **auth, action="freeze")
-            async with asyncio.timeout(3):
-                while not (line := await anext(lines)).startswith("data: "):
-                    pass
-                self.assertNotIn("Тест", line)
-                self.assertNotIn("history", json.loads(line[6:]))
         await gm.execute("tavern", gm.Command(action="finish"), actor)
         await asyncio.wait_for(self.children[-1].wait(), 6)
         self.assertEqual(len(list(matches.glob("*.json"))), 1)
@@ -354,6 +356,26 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.wait_ready(2)
         first = (await self.post("state", **auth))["state"]["me"]
         self.assertNotIn("heroCardState", first["board"][0])
+
+    async def test_closed_before_poll_survives_kill(self):
+        gm = t.gm
+        wanted = ["Создание комнаты", "Лимит комнат", "Лимит игроков", "Закрытие комнаты"]
+        gm.settings.alerts.tavernEvents = wanted
+        gm.settings.tavern.rooms = gm.settings.tavern.players = 1
+        await gm.sync("tavern")
+        # No successful poll can see the room, even on a slow runner.
+        async with gm.control["tavern"]:
+            room = await self.post("create", name="Review")
+            await self.post("leave", code=room["code"], token=room["token"])
+            self.children[0].kill()
+            await self.children[0].wait()
+        await self.wait_ready(2)
+        self.assertEqual(gm.state["tavern"]["rooms"], [])
+        self.assertCountEqual([row["title"] for row in gm.history], wanted)
+        gm.last.clear()
+        await gm.sync("tavern")
+        self.assertCountEqual([row["title"] for row in gm.history], wanted)
+        self.assertIsNone(json.loads((self.data / "events.json").read_text())["pending"])
 
     async def test_parallel_limit_and_admin_stop(self):
         results = await asyncio.gather(*(self.http.post('/api/create', json={'name':f'User{i}'}) for i in range(12)))
