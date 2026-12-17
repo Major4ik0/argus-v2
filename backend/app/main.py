@@ -397,6 +397,7 @@ except Exception as e:
     logger.warning(f"Модуль электронного журнала не подключен: {e}")
 
 
+app.add_middleware(game_metrics.PortalPriority)
 app.add_middleware(NetworkMiddleware)
 
 # Монтирование статики React для офлайн Docker-образа

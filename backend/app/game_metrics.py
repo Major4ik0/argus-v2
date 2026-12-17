@@ -175,3 +175,54 @@ async def lifespan():
         sampler.cancel()
         await asyncio.gather(task, sampler, return_exceptions=True)
         gm.close_audit()
+
+
+class PortalPriority:
+    """Yield polling slots during portal bursts. Stream lifetimes never hold slots."""
+
+    def __init__(self, app):
+        self.app = app
+        self.active = 0
+        self.available = asyncio.Event()
+        self.available.set()
+        self.polls = asyncio.Semaphore(3)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        if path in ("/tavern/api/state", "/tavern/cs/lobby") and (
+            path.endswith("/state") or scope["method"] == "GET"
+        ):
+            try:
+                async with asyncio.timeout(.12):
+                    await self.available.wait()
+            except TimeoutError:
+                pass
+            async with self.polls:
+                return await self.app(scope, receive, send)
+        if not path.startswith("/api/v1/"):
+            return await self.app(scope, receive, send)
+
+        self.active += 1
+        if self.active >= 4:
+            self.available.clear()
+        pending = True
+
+        def release():
+            nonlocal pending
+            if pending:
+                pending = False
+                self.active -= 1
+                if self.active < 4:
+                    self.available.set()
+
+        async def respond(message):
+            if message["type"] == "http.response.start":
+                release()
+            await send(message)
+
+        try:
+            return await self.app(scope, receive, respond)
+        finally:
+            release()

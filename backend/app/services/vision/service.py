@@ -627,7 +627,7 @@ class FaceRecognitionCamera:
             if self._cached_jpeg is not None and self._cached_jpeg_key == cache_key:
                 return self._cached_jpeg, cache_key, True
 
-        frame_copy = frame.copy()
+        frame_copy = frame.copy() if overlay_active else frame
 
         if overlay_active and cached_results:
             for det in cached_results:

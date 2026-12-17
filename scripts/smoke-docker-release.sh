@@ -395,6 +395,14 @@ SQL
     printf "INSERT INTO public.argus_users (username,role,tavern_access) VALUES ('pressure-%d','user',true);\n" "$i"
     printf "INSERT INTO public.argus_sessions (username,token_hash,expires_at) VALUES ('pressure-%d','%s',now()+interval '20 minutes');\n" "$i" "$(digest "pressure-$i")"
   done | sql >/dev/null
+  # Use the synthetic stream only, after release measurements.
+  docker exec "$app" python -c '
+from pathlib import Path
+import json
+path = Path("/app/backend/data/journal/config.json")
+config = json.loads(path.read_text()) if path.exists() else {}
+config["video_source"] = "rtsp://argus-rtsp:8554/smoke"
+path.write_text(json.dumps(config))'
   smoke_cpu=2
   for gib in 2 4; do
     docker stop "$app" >/dev/null
@@ -416,4 +424,12 @@ SQL
       grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events
     fi' | tee -a "$ARGUS_GAME_REPORT"
   done
+  seconds=20
+  if [[ ${ARGUS_VISION_HOUR:-0} == 1 ]]; then
+    seconds=3610
+  fi
+  sql -c "UPDATE public.argus_sessions SET expires_at=now()+interval '90 minutes' WHERE username='smoke-root'"
+  docker run --pull never --rm --name "$app-load" --network "$network" --entrypoint python -i \
+    "$image" - "$app" "$seconds" <"$script_dir/vision-soak.py" | tee -a "$ARGUS_GAME_REPORT"
+  test "$(docker inspect --format '{{.State.OOMKilled}}' "$app")" = false
 fi
