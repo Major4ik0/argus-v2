@@ -58,15 +58,24 @@ async def pressure(owner, users, players):
         state = (await play(client, "state", **auth))["state"]
         me = state["me"]
         if (
-            index % 6 == (step // 4) % 6
+            index % 6 == (step // 4) % min(len(players), 6)
             and step % 4 == 0
             and state["phase"] == "recruit"
             and me["health"] > 0
-            and not (me.get("timewarp") or {}).get("active")
-            and not me.get("discoveries")
             and not me.get("ready")
         ):
-            await play(client, "action", **auth, action="freeze")
+            if (me.get("timewarp") or {}).get("active"):
+                await play(client, "action", **auth, action="closeTimewarp")
+            elif me.get("discoveries") and me["discoveries"][0]:
+                await play(
+                    client,
+                    "action",
+                    **auth,
+                    action="discover",
+                    args={"uid": me["discoveries"][0][0]["uid"]},
+                )
+            else:
+                await play(client, "action", **auth, action="freeze")
             actions += 1
 
     # Warm all sessions and routes before each fixed-rate phase.
@@ -240,15 +249,18 @@ async def main():
                 )
             ).raise_for_status()
         sizes = (
-            (6, 12, 18, 24, 30) if os.environ.get("ARGUS_GAME_SCALE") == "1" else (30,)
+            (1, 2, 3, 4, 5, 6, 12, 18, 24, 30)
+            if os.environ.get("ARGUS_GAME_SCALE") == "1"
+            else (30,)
         )
         for size in sizes:
             players = sum(
                 await asyncio.gather(
-                    *(match(users[i : i + 6]) for i in range(0, size, 6))
+                    *(match(users[i : min(i + 6, size)]) for i in range(0, size, 6))
                 ),
                 [],
             )
+            assert len(players) == size
             async with AsyncExitStack() as streams, asyncio.TaskGroup() as listeners:
                 readers = []
                 for client, auth in players:
