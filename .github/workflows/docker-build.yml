@@ -68,10 +68,23 @@ jobs:
           docker pull postgres:9.6.23-alpine
           docker pull bluenviron/mediamtx:1-ffmpeg
 
+      - name: Check for requested game tests
+        id: experiments
+        if: github.event_name == 'pull_request'
+        run: |
+          if git log -1 --format=%s HEAD^2 | grep -Fq '[tavern-soak]'; then
+            echo 'endurance=true' >> "$GITHUB_OUTPUT"
+          fi
+
+          if git log -1 --format=%s HEAD^2 | grep -Fq '[game-scale]'; then
+            echo 'scale=1' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Verify the built image without internet or a vision worker
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ARGUS_SMOKE_METRICS_FILE: ${{ runner.temp }}/argus-smoke-metrics.json
+          ARGUS_GAME_SCALE: ${{ steps.experiments.outputs.scale }}
           ARGUS_GAME_REPORT: ${{ runner.temp }}/game-pressure.log
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
@@ -163,16 +176,8 @@ jobs:
             release-metrics-summary.md
           if-no-files-found: error
 
-      - name: Check for an explicitly requested Tavern endurance test
-        id: endurance
-        if: github.event_name == 'pull_request'
-        run: |
-          if git log -1 --format=%s HEAD^2 | grep -Fq '[tavern-soak]'; then
-            echo 'requested=true' >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Run one hour of Tavern in the tested image
-        if: steps.endurance.outputs.requested == 'true'
+        if: steps.experiments.outputs.endurance == 'true'
         timeout-minutes: 75
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
@@ -182,7 +187,7 @@ jobs:
             - 3610 45 < scripts/tavern-soak.py | tee "$RUNNER_TEMP/tavern-hour.log"
 
       - name: Save endurance observations separately
-        if: always() && steps.endurance.outputs.requested == 'true'
+        if: always() && steps.experiments.outputs.endurance == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: tavern-hour

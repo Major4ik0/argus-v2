@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import AsyncExitStack
 import json
+import os
 from statistics import mean
 import sys
 import time
@@ -238,31 +239,40 @@ async def main():
                     "/tavern/activate", json={"phrase": ENTRY_PHRASE.decode()}
                 )
             ).raise_for_status()
-        players = sum(
-            await asyncio.gather(*(match(users[i : i + 6]) for i in range(0, 30, 6))),
-            [],
+        sizes = (
+            (6, 12, 18, 24, 30) if os.environ.get("ARGUS_GAME_SCALE") == "1" else (30,)
         )
-        async with AsyncExitStack() as streams, asyncio.TaskGroup() as listeners:
-            readers = []
-            for client, auth in players:
-                stream = await streams.enter_async_context(
-                    client.stream("GET", "/tavern/api/events", params=auth, timeout=45)
-                )
-                assert stream.status_code == 200
-                readers.append(listeners.create_task(listen(stream)))
-            await asyncio.sleep(3)
-            await pressure(owner, users, players)
-            await command("drain")
-            assert (await play(users[0], "state", **players[0][1]))["state"][
-                "phase"
-            ] == "recruit"
-            assert (
-                await users[0].post("/tavern/api/create", json={"name": "New"})
-            ).status_code == 400
-            for reader in readers:
-                reader.cancel()
-            await asyncio.gather(*readers, return_exceptions=True)
-            await command("finish")
+        for size in sizes:
+            players = sum(
+                await asyncio.gather(
+                    *(match(users[i : i + 6]) for i in range(0, size, 6))
+                ),
+                [],
+            )
+            async with AsyncExitStack() as streams, asyncio.TaskGroup() as listeners:
+                readers = []
+                for client, auth in players:
+                    stream = await streams.enter_async_context(
+                        client.stream(
+                            "GET", "/tavern/api/events", params=auth, timeout=45
+                        )
+                    )
+                    assert stream.status_code == 200
+                    readers.append(listeners.create_task(listen(stream)))
+                await asyncio.sleep(3)
+                await pressure(owner, users, players)
+                if size == len(users):
+                    await command("drain")
+                    assert (await play(users[0], "state", **players[0][1]))["state"][
+                        "phase"
+                    ] == "recruit"
+                    assert (
+                        await users[0].post("/tavern/api/create", json={"name": "New"})
+                    ).status_code == 400
+                for reader in readers:
+                    reader.cancel()
+                await asyncio.gather(*readers, return_exceptions=True)
+                await command("finish")
         await wait(False)
 
 
