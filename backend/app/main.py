@@ -112,9 +112,9 @@ async def lifespan(app: FastAPI):
                             actor_role="system",
                             action_type=event_type,
                             entity_type="camera",
-                            entity_id=str(face_recognition_service.camera_source),
+                            entity_id="Vision",
                             level="error",
-                            details={"message": detail, "camera_source": str(face_recognition_service.camera_source)},
+                            details={"message": detail, "camera_source": "Vision"},
                         )
             except Exception as exc:
                 logger.debug("Ошибка записи сбоя камеры в аудит: %s", exc)
@@ -181,7 +181,7 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(journal_cam.stop_threads)
         except Exception:
             pass
-        face_recognition_service.stop()
+        await asyncio.to_thread(face_recognition_service.stop)
     await close_db_pool()
 
 

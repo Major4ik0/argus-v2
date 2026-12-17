@@ -346,7 +346,10 @@
 
         const statusTextEl = document.getElementById('recognition-status-text');
         const fpsTextEl = document.getElementById('recognition-fps-text');
+        let polling = false;
         async function pollStatus() {
+            if (document.hidden || polling) return;
+            polling = true;
             try {
                 const res = await fetch(BASE_PREFIX + '/api/status');
                 if (!res.ok) return;
@@ -363,7 +366,20 @@
                 }
                 fpsTextEl.textContent = `${data.process_fps || 0} proc FPS`;
             } catch (err) {}
+            finally { polling = false; }
         }
+        document.addEventListener('visibilitychange', () => {
+            const feed = document.getElementById('main-camera-feed');
+            if (!feed) return;
+            if (document.hidden) {
+                feed.removeAttribute('src');
+                modalImg.removeAttribute('src');
+            } else {
+                feed.src = BASE_PREFIX + '/video_feed';
+                if (!modal.classList.contains('hidden')) modalImg.src = feed.src;
+                pollStatus();
+            }
+        });
         setInterval(pollStatus, 1200);
         pollStatus();
     </script>

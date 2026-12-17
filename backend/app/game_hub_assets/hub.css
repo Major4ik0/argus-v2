@@ -138,3 +138,14 @@ body.is-playing .top { display: none; }
 #identity input {max-width:100%;padding:.55rem;border:1px solid var(--line);border-radius:6px;color:inherit;background:var(--bg)}
 #identity summary {cursor:pointer;padding:.5rem 0}
 #identity ol {max-height:16rem;overflow:auto}
+
+#identity { --accent: #7dd3fc; --bg:#0f172a; --surface:#1e293b; --line:#475569; }
+#identity input { flex: 1 1 14rem; min-width: 0 }
+#identity .primary { color:#082f49 }
+#identity p:empty {display:none}
+@media (prefers-color-scheme:light) {
+  :root { color-scheme: light; --bg:#f8fafc; --ink:#0f172a; --surface:#fff; --surface-raised:#f1f5f9; --line:#cbd5e1; --muted:#475569; --accent:#bae6fd; --danger:#be123c; --focus:#0369a1 }
+  body { background:var(--bg) }
+  #identity, .top, .card-top, .player-bar, input, button.danger { color-scheme:light; --bg:#f8fafc; --surface:#fff; --line:#cbd5e1; background:var(--surface) }
+  .brand span {color:#0369a1}
+}

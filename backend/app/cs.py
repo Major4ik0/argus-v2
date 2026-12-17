@@ -199,6 +199,7 @@ async def cs_http(request: Request, resource: str):
     client, headers = await authorize(request)
     if (
         not re.fullmatch(r"[a-zA-Z0-9_./-]*", resource)
+        or "." in resource.split("/")
         or ".." in resource
         or "//" in resource
         or resource.startswith("/")

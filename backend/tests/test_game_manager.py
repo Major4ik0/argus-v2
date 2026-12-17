@@ -144,6 +144,15 @@ class GameManagerTests(unittest.TestCase):
             g.check(dict(cpu=60, ram=50), t)
         assert not gm.limited
 
+    def test_loop_latency(self):
+        guard = Protection()
+        for t in (1, 33):
+            guard.check(dict(cpu=10, ram=20, loop_ms=220), t)
+        self.assertIn("cs", gm.limited)
+        for t in (40, 102):
+            guard.check(dict(cpu=10, ram=20, loop_ms=5), t)
+        self.assertFalse(gm.limited)
+
     def test_legacy_config(self):
         old = gm.Settings().model_dump()
         old.pop("revision")

@@ -1,4 +1,5 @@
 from ..core.time_format import local_today
+from ..services.camera import camera_service
 # -*- coding: utf-8 -*-
 import os
 import json
@@ -302,12 +303,17 @@ async def recognition_status(request: Request):
     if not user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     cam.touch_viewer()
+    fresh = time.time() - cam.cached_boxes_time < 3
     return {
-        "recognized_names": cam.active_recognized_names,
-        "display_name": cam.display_name,
-        "unknown_present": cam.unknown_present,
+        "recognized_names": cam.active_recognized_names if fresh else [],
+        "display_name": cam.display_name if fresh else "Unknown",
+        "unknown_present": cam.unknown_present if fresh else False,
         "capture_fps": round(cam.capture_fps, 1),
         "process_fps": round(cam.process_fps, 1),
+        "vision_subscribers": getattr(camera_service, "subscribers", 0),
+        "vision_jpeg": getattr(camera_service, "jpeg_count", 0),
+        "vision_inferences": getattr(camera_service, "inference_count", 0),
+        "vision_ms": getattr(camera_service, "inference_ms", 0),
         "queue_depth": cam.frame_queue.qsize(), "dropped": cam.dropped,
         "subscribers": cam.subscribers, "jpeg_count": cam.jpeg_count,
         "inferences": cam.infer_count, "infer_ms": round(cam.infer_ms, 1),

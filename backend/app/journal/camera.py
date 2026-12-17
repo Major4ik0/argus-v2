@@ -42,7 +42,7 @@ class JournalFaceRecognitionCamera:
 
         self.inference_lock = threading.Lock()
         self.frame_lock = threading.Lock()
-        self._lifecycle_lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
         self.jpeg_lock = threading.Lock()
         self.jpeg_source = self.jpeg_bytes = None
         self.jpeg_count = self.infer_count = self.dropped = self.subscribers = 0
@@ -109,7 +109,6 @@ class JournalFaceRecognitionCamera:
             faces = vision.detect_and_align(img, max_faces=1, det_size=640, skip_arcface=False)
             if not faces:
                 enhanced = self._enhance_contrast(img)
-                started=time.monotonic()
                 faces = vision.detect_and_align(enhanced, max_faces=1, det_size=640, skip_arcface=False)
 
             if not faces:
@@ -214,7 +213,11 @@ class JournalFaceRecognitionCamera:
             now = time.time()
             has_viewer = (now - self._last_viewer_time) < 6.0
 
-            if self.uses_shared_camera():
+            shared = self.uses_shared_camera()
+            if shared and self.cap is not None:
+                self.cap.release()
+                self.cap = None
+            if shared:
                 if not has_viewer and not self.known_face_names:
                     self.stop_event.wait(.4)
                     continue
@@ -225,8 +228,8 @@ class JournalFaceRecognitionCamera:
                 previous = seq
                 if frame is None:
                     with self.frame_lock:
-                        self.output_frame = None
-                    time.sleep(0.25)
+                        self.raw_frame = self.output_frame = None
+                    self.stop_event.wait(.25)
                     continue
             else:
                 if self.cap is None:
@@ -277,7 +280,7 @@ class JournalFaceRecognitionCamera:
                 frame_count = 0
                 fps_start = time.time()
 
-            time.sleep(0.08 if (self.uses_shared_camera() and has_viewer) else (0.4 if self.uses_shared_camera() else 0.01))
+            self.stop_event.wait((.08 if has_viewer else .4) if shared else .01)
 
     def process_frames(self) -> None:
         frame_count = 0
@@ -307,6 +310,7 @@ class JournalFaceRecognitionCamera:
                     known_names = list(self.known_face_names)
 
                 has_known = known_matrix is not None and len(known_matrix) > 0
+                started = time.monotonic()
                 faces = vision.detect_and_align(
                     frame,
                     max_faces=3,
@@ -360,7 +364,7 @@ class JournalFaceRecognitionCamera:
                 self.active_recognized_names = recognized_list
                 self.unknown_present = any_unknown and not recognized_list
 
-                if self.display_name != "Unknown":
+                if self.display_name in recognized_list:
                     now = time.time()
                     if (
                         self.display_name != self.last_detected_name
@@ -463,8 +467,18 @@ class JournalFaceRecognitionCamera:
                 self.capture_thread.join(timeout=6)
             if self.process_thread is not None and self.process_thread.is_alive():
                 self.process_thread.join(timeout=6)
+            with self.frame_lock:
+                self.raw_frame = self.output_frame = None
+                self.cached_boxes = []
+                self.cached_boxes_time = 0
+                self.name_history.clear()
+                self.active_recognized_names = []
 
     def change_source(self, new_source: str) -> None:
+        with self._lifecycle_lock:
+            self._change_source(new_source)
+
+    def _change_source(self, new_source):
         self.stop_threads()
         while not self.frame_queue.empty():
             try:

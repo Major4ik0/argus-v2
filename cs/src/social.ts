@@ -1,6 +1,6 @@
 export type ChatLine={nick:string,text:string}
 export function nickname(raw:string){
- return raw.normalize("NFC").replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,"").slice(0,14).replace(/^[-_]+/,"")
+ return raw.normalize("NFC").replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]/g,"").slice(0,16).replace(/^[-_]+/,"")
 }
 export function uniqueNick(raw:string,taken:string[]){
  const used=new Set(taken.map(n=>n.toLowerCase()))
@@ -8,7 +8,7 @@ export function uniqueNick(raw:string,taken:string[]){
  let name=base
  for(let i=2;used.has(name.toLowerCase());i++){
   const suffix="_"+i
-  name=base.slice(0,14-suffix.length)+suffix
+  name=base.slice(0,16-suffix.length)+suffix
  }
  return name
 }

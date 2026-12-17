@@ -3,7 +3,8 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kafedra/backend"))
+root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "kafedra/backend" if (root / "kafedra/backend").exists() else root / "kafedra_backend"))
 from kafedra.calc.svodnaya import Row, Section, compute
 
 

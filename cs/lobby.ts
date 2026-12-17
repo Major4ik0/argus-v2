@@ -95,7 +95,7 @@ export class Lobby {
     this.notice("Начало матча")
     r.active=true;r.invites.clear();this.refreshSeats(r.code,[...r.members]);return
    case "invite":
-    if(!target||target.length>128||/\s/.test(target)||r.members.has(target)||r.invites.size>=16)return "Проверьте логин или список приглашений"
+    if(!target||target.length>128||/\s/.test(target)||r.members.has(target)||r.invites.size>=16)return "Проверьте ник или список приглашений"
     r.blocked.delete(target);r.invites.add(target);return
    case "revoke":r.invites.delete(target);return
    case "kick":case "transfer":

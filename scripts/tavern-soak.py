@@ -50,11 +50,17 @@ async def run(duration, seconds=120):
             games = 0
             rejected = 0
             declines = {}
+            identities = {}
 
             async def post(endpoint, **body):
                 nonlocal rejected
                 begin = time.monotonic()
-                response = await http.post("/api/"+endpoint, json=body)
+                from uuid import uuid4
+                uid = identities[body["token"]] if "token" in body else str(uuid4())
+                response = await http.post("/api/"+endpoint, json=dict(body,playerId=uid),
+                                           headers={"x-argus-player":uid})
+                if endpoint in ("create","join") and response.is_success:
+                    identities[response.json()["token"]] = uid
                 elapsed = 1000*(time.monotonic()-begin)
                 if endpoint == "action" and response.status_code == 400 and body["action"] in ("freeze", "closeTimewarp", "discover"):
                     # Distinguish rules rejections from transport failures.
@@ -68,7 +74,7 @@ async def run(duration, seconds=120):
                 return response.json()
 
             async def listen(auth):
-                async with state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
+                async with state.tavern_events.stream("GET", "/api/events", params=auth, headers={"x-argus-player":identities[auth["token"]]}) as stream:
                     assert stream.status_code == 200
                     async for line in stream.aiter_lines():
                         if line.startswith("data: "):
