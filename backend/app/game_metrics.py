@@ -104,7 +104,7 @@ class Protection:
                 self.required = self.required | {key}
             low &= v <= recover
             if v >= warn:
-                alerts.add(key.upper())
+                alerts.add("Задержка" if key=="loop_ms" else key.upper())
             if critical and v >= critical[0]:
                 alerts.add("Критическая нагрузка")
         for title in alerts - self.alerts:

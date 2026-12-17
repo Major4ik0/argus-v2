@@ -317,7 +317,7 @@ if (byId("cs-play")) {
   const label = byId("cs-invitations")
   const initial = label.textContent
   const refresh = async () => {
-    if (document.hidden) return
+    if (document.hidden || byId("library").hidden) return
     try {
       const response = await fetch("/tavern/cs/lobby", { cache: "no-store" })
       if (!response.ok) return

@@ -53,9 +53,17 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.enterAsyncContext(t.tavern_lifespan(self.app))
         await self.wait_ready(1)
         self.http = self.app.state.tavern
+        self.player = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        self.players = {}
+        self.app.state.tavern_events.headers["x-argus-player"] = self.player
+        self.http.headers["x-argus-player"] = self.player
 
     async def post(self, endpoint, **data):
-        response = await self.http.post("/api/"+endpoint, json=data)
+        default = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb" if endpoint == "join" else self.player
+        player = data.setdefault("playerId", self.players.get(data.get("token"), default))
+        response = await self.http.post("/api/"+endpoint, json=data, headers={"x-argus-player":player})
+        if endpoint in ("create", "join") and response.status_code == 200:
+            self.players[response.json()["token"]] = player
         self.assertEqual(response.status_code, 200, response.text[:100])
         return response.json()
 
@@ -121,7 +129,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gm.load().tavern.enabled)
         self.assertEqual(gm.state["tavern"]["status"], "Ожидает завершения матчей")
         self.assertEqual((await self.post("state", **auth))["state"]["phase"], "recruit")
-        self.assertEqual((await self.http.post("/api/create", json={"name":"New"})).status_code, 400)
+        self.assertEqual((await self.http.post("/api/create", json={"name":"New", "playerId": self.player})).status_code, 400)
         async with self.app.state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
             lines = stream.aiter_lines()
             self.assertTrue((await anext(lines)).startswith("data: "))
@@ -161,6 +169,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(t.HTTPException) as denied:
             await t.game(request, "api/events")
         self.assertEqual(denied.exception.status_code, 404)
+        self.enterContext(patch.object(t.profile_api, "identity", return_value=(self.player,"Review")))
         with patch.object(t, "require_tavern_access", return_value="user"), \
                 patch.object(t, "active_account", return_value={"username": "review", "session_id": "1"}):
             with patch.object(self.app.state, "tavern_ready", False):
@@ -281,6 +290,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         from fastapi import FastAPI
         from playwright.async_api import async_playwright
 
+        self.enterContext(patch.object(t.profile_api, "identity", return_value=(self.player,"Review")))
         app = FastAPI()
         app.state = self.app.state
         app.include_router(t.router)
@@ -378,7 +388,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(json.loads((self.data / "events.json").read_text())["pending"])
 
     async def test_parallel_limit_and_admin_stop(self):
-        results = await asyncio.gather(*(self.http.post('/api/create', json={'name':f'User{i}'}) for i in range(12)))
+        results = await asyncio.gather(*(self.http.post('/api/create', json={'name':f'User{i}', 'playerId':self.player}) for i in range(12)))
         self.assertEqual(sum(r.status_code==200 for r in results),5)
         await t.gm.sync('tavern')
         rooms=t.gm.state['tavern']['rooms']
