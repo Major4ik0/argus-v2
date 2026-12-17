@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -56,6 +57,18 @@ async def main():
                                     ("live-target-a-fixture", "live-target"),
                                     ("live-target-b-fixture", "live-target")):
                 await service.remember_session(token, username)
+            if logs:
+                from app.services.audit_service import ensure_audit_table
+                await ensure_audit_table(conn)
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS public.people
+                        (mid int PRIMARY KEY, lastname text, firstname text, patronymic text);
+                    INSERT INTO public.argus_users (username, role, permission_overrides)
+                    VALUES ('review-owner','root','{}'), ('review-admin','admin','{}'),
+                           ('review-user','user','{}');
+                """)
+                for name_suffix in ("owner", "admin", "user"):
+                    await service.remember_session("review-" + name_suffix + "-fixture", "review-" + name_suffix)
         from urllib.parse import unquote, urlsplit
         uri = urlsplit(dsn)
         settings.DB_HOST = uri.hostname
@@ -72,8 +85,16 @@ async def main():
 
         from contextlib import asynccontextmanager
 
+        from app.tavern import game_pool_lifespan
+        from app.game_manager import router as games_router
+
         @asynccontextmanager
-        async def lifespan(_):
+        async def lifespan(app):
+            async with game_pool_lifespan(app), modules_lifespan():
+                yield
+
+        @asynccontextmanager
+        async def modules_lifespan():
             if logs:
                 setup_log_broadcaster(asyncio.get_running_loop())
             if network:
@@ -85,8 +106,25 @@ async def main():
 
         app = FastAPI(version=(ROOT / "VERSION").read_text().strip(), lifespan=lifespan)
         if logs:
+            from app import game_manager as gm
+            from app.api.v1.notifications import router as notifications
+            app.include_router(notifications, prefix="/api/v1/notifications")
+            private = TemporaryDirectory()
+            gm.directory = Path(private.name)
+            gm.settings = gm.Settings()
+            gm.history.clear()
+            gm.confirmed.clear()
+
+            @app.post("/api/fixture/revoke", status_code=204)
+            async def demote():
+                await database.pool.execute(
+                    "UPDATE public.argus_users SET role='role_000000000000000000000004' WHERE username='review-owner'"
+                )
+
             @app.post("/api/fixture/logs/{phase}", status_code=204)
             async def emit_log(phase: Literal["initial", "live", "rest", "restricted"]):
+                gm.event("tavern", "Сбой")
+                logging.getLogger("app.tavern").warning("game-private-fixture")
                 logging.getLogger("argus.logs-fixture").warning("system-log-fixture-%s", phase)
 
         if modules:
@@ -122,6 +160,7 @@ async def main():
             for token in ("live-target-a-fixture", "live-target-b-fixture"):
                 await asyncio.to_thread(remember_argus_login, token, "live-target")
 
+        app.include_router(games_router)
         app.include_router(router, prefix="/api/v1/admin")
         app.include_router(kiosk_router, prefix="/api/v1/kiosk")
         port = int(os.environ.get("ARGUS_LIVE_API_PORT", 18769))
@@ -152,6 +191,9 @@ async def main():
         if serving and server:
             server.should_exit = True
             await serving
+            if logs:
+                gm.close_audit()
+                private.cleanup()
         if listener:
             await listener.stop()
         if database.pool:

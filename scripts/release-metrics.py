@@ -135,6 +135,15 @@ def collect(args):
     if previous and asset_size(previous, "release-metrics.json"):
         older = json.loads(gh("release", "download", previous["tag_name"], "--repo", repo,
                               "--pattern", "release-metrics.json", "--output", "-"))
+    elif previous:
+        # New releases keep JSON in Actions only. Use the committed byte count.
+        prefix = "| [`" + previous["tag_name"] + "`]"
+        for line in Path(CATALOG).read_text(encoding="utf-8").splitlines():
+            if line.startswith(prefix):
+                size = line.split("|")[4].replace(" ", "")
+                if size.isdigit():
+                    older["image_bytes"] = int(size)
+                break
     current = {
         "schema_version": 1, "methodology": PROTOCOL, "tag": args.tag, "commit": sha,
         "run_id": os.environ.get("GITHUB_RUN_ID"), "runner_image": os.environ.get("ImageVersion"),

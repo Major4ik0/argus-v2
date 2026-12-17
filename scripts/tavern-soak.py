@@ -20,7 +20,8 @@ def summary(samples):
                              for q in (.5, .95, .99, 1)] if samples else [0]
 
 
-async def run(duration):
+async def run(duration, seconds=120):
+    assert seconds in (45, 75, 120)
     app = SimpleNamespace(state=SimpleNamespace())
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -34,7 +35,10 @@ async def run(duration):
         return child
 
     with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=data), \
+            patch.object(t.gm, "settings", t.gm.Settings(tavern=t.gm.Tavern(rooms=100, matches=6))), \
+            patch.object(t.gm, "directory", Path(data) / "manager"), \
             patch.object(t, "GAME_PORT", port), patch.object(asyncio, "create_subprocess_exec", track):
+        # Exercise the historical six-match profile independently of production defaults.
         async with t.tavern_lifespan(app):
             state = app.state
             async with asyncio.timeout(30):
@@ -45,14 +49,17 @@ async def run(duration):
             latencies = {"action": [], "state": []}
             games = 0
             rejected = 0
+            declines = {}
 
             async def post(endpoint, **body):
                 nonlocal rejected
                 begin = time.monotonic()
                 response = await http.post("/api/"+endpoint, json=body)
                 elapsed = 1000*(time.monotonic()-begin)
-                if endpoint == "action" and response.status_code == 400 and body["action"] == "freeze":
-                    # A round can end between reading the state and acting.
+                if endpoint == "action" and response.status_code == 400 and body["action"] in ("freeze", "closeTimewarp", "discover"):
+                    # Distinguish rules rejections from transport failures.
+                    key = body["action"]
+                    declines[key] = declines.get(key, 0) + 1
                     rejected += 1
                     return None
                 response.raise_for_status()
@@ -72,7 +79,7 @@ async def run(duration):
                 nonlocal games
                 players = []
                 for i in range(6):
-                    entry = await post("join" if i else "create", name=f"Fixture{i}", seconds=120,
+                    entry = await post("join" if i else "create", name=f"Fixture{i}", seconds=seconds,
                                        **({"code": players[0]["code"]} if i else {}))
                     auth = {key: entry[key] for key in ("code", "token")}
                     players.append(auth)
@@ -95,13 +102,21 @@ async def run(duration):
                 results = await asyncio.gather(*(post("state", **a) for a in players))
                 if results[0]["state"]["phase"] == "finished":
                     await close(group)
+                    await t.gm.sync("tavern", {"action":"close", "code":players[0]["code"]})
                     return await create()
                 if turn % 2 == 0:
                     for idx in range(6):
                         i = (turn//2+idx) % 6
                         s = results[i]["state"]
                         if s["phase"] == "recruit" and s["me"]["health"] > 0:
-                            await post("action", **players[i], action="freeze")
+                            me = s["me"]
+                            if (me.get("timewarp") or {}).get("active"):
+                                await post("action", **players[i], action="closeTimewarp")
+                            elif me.get("discoveries") and me["discoveries"][0]:
+                                await post("action", **players[i], action="discover",
+                                           args={"uid": me["discoveries"][0][0]["uid"]})
+                            elif not me.get("ready"):
+                                await post("action", **players[i], action="freeze")
                             break
                 return group
 
@@ -123,7 +138,7 @@ async def run(duration):
                         assert len(children) == 1
                         current = cpu()
                         files = list((proc/"fd").iterdir())
-                        metrics = dict(sec=round(now-start, 3), games=games, rejected=rejected,
+                        metrics = dict(processes=len(children), sec=round(now-start, 3), games=games, rejected=rejected, declines=declines,
                                        cpu=round(100*(current-used)/(now-previous), 2),
                                        rss_kib=int((proc/"status").read_text().split("VmRSS:")[1].split()[0]),
                                        fd=len(files), sockets=sum(f.is_socket() for f in files))
@@ -134,7 +149,7 @@ async def run(duration):
                             values.clear()
                         if turn > 1 and games == 6:
                             assert metrics["clients"] == 36 and metrics["rooms"] == 6
-                        if 15 <= now-start < 110:
+                        if 15 <= now-start < seconds - 2:
                             assert metrics["action"][0] > 0
                         print(json.dumps(metrics), flush=True)
                         previous, used = now, current
@@ -145,9 +160,17 @@ async def run(duration):
                 await asyncio.gather(*(close(g) for g in groups))
             await asyncio.sleep(1)
             assert (await http.get("/_health")).headers["x-clients"] == "0"
-        assert children[0].returncode == 0
+            await t.gm.sync("tavern", {"action":"purge"})
+            await asyncio.sleep(5)
+            h=(await http.get("/_health")).headers
+            assert h["x-clients"] == h["x-rooms"] == "0"
+            files=list((proc/"fd").iterdir())
+            print("released",json.dumps(dict(fd=len(files),sockets=sum(f.is_socket() for f in files),
+                  clients=0,rooms=0,rss_kib=int((proc/"status").read_text().split("VmRSS:")[1].split()[0]))),flush=True)
+        assert len(children)==1 and children[0].returncode == 0 and not proc.exists()
         print("completed", turn, flush=True)
 
 
 if __name__ == "__main__":
-    asyncio.run(run(int(sys.argv[1]) if len(sys.argv)>1 else 3600))
+    asyncio.run(run(int(sys.argv[1]) if len(sys.argv)>1 else 3600,
+                    int(sys.argv[2]) if len(sys.argv)>2 else 120))

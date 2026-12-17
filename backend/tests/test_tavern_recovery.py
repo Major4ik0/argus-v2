@@ -1,5 +1,8 @@
 """Run on Linux with Node >=18 from repository root."""
 import asyncio
+import logging
+import json
+from collections import deque
 import os
 from pathlib import Path
 import signal
@@ -34,6 +37,14 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gm = t.gm
+        self.enterContext(patch.multiple(
+            gm, directory=self.data / "manager", audit=logging.Logger("private"),
+            settings=gm.Settings(), history=deque(maxlen=100), confirmed={}, last={},
+            control={"tavern": asyncio.Lock()}, paused=set(), draining=set(), restart=set(), limited=set(), lock=asyncio.Lock(),
+            state={"tavern": dict(rooms=None, restarts=0)}, clients={},
+        ))
+        self.addCleanup(gm.close_audit)
         self.enterContext(patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=str(self.data)))
         self.enterContext(patch.object(t, "GAME_PORT", port))
         self.enterContext(patch.object(t, "PROBE_INTERVAL", .25))
@@ -76,6 +87,58 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(before[key], after[key])
         async with self.http.stream("GET", "/api/events", params=auth) as stream:
             self.assertTrue((await anext(stream.aiter_lines())).startswith("data: "))
+
+    async def test_rated_crash_and_drain(self):
+        gm = t.gm
+        actor = SimpleNamespace(username="fixture")
+        player = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        matches = self.data / "leaderboard" / "matches"
+        matches.mkdir(parents=True, exist_ok=True)
+        mid = "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb"
+        (matches / (mid + ".json")).write_text(json.dumps(dict(
+            id=mid, version=1, mode="classic", trinkets=False, rounds=10, endedAt=1234,
+            entries=[dict(id=player, name="Review", place=1)],
+        )))
+        before = (await self.post("leaderboard"))["players"]
+        self.assertEqual(before[0]["rating"], 1100)
+        room = await self.post("create", name="Review", playerId=player)
+        auth = {k: room[k] for k in ("code", "token")}
+        async with self.app.state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
+            lines = stream.aiter_lines()
+            self.assertTrue((await anext(lines)).startswith("data: "))
+            gm.event("tavern", "Тест")
+            await self.post("action", **auth, action="hero", args={"hero": room["state"]["me"]["heroOffers"][0]})
+            async with asyncio.timeout(3):
+                while not (line := await anext(lines)).startswith("data: "):
+                    pass
+                self.assertNotIn("Тест", line)
+                self.assertNotIn("history", json.loads(line[6:]))
+        await self.post("action", **auth, action="start")
+        self.children[-1].kill()
+        await self.wait_ready(2)
+        self.assertEqual((await self.post("leaderboard"))["players"], before)
+        await gm.execute("tavern", gm.Command(action="drain"), actor)
+        self.assertFalse(gm.load().tavern.enabled)
+        self.assertEqual(gm.state["tavern"]["status"], "Ожидает завершения матчей")
+        self.assertEqual((await self.post("state", **auth))["state"]["phase"], "recruit")
+        self.assertEqual((await self.http.post("/api/create", json={"name":"New"})).status_code, 400)
+        async with self.app.state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
+            lines = stream.aiter_lines()
+            self.assertTrue((await anext(lines)).startswith("data: "))
+        await gm.execute("tavern", gm.Command(action="finish"), actor)
+        await asyncio.wait_for(self.children[-1].wait(), 6)
+        self.assertEqual(len(list(matches.glob("*.json"))), 1)
+        self.assertFalse(list((self.data / "rooms").glob("*.json")))
+        gm.settings = gm.load()
+        with self.assertRaises(gm.HTTPException) as error:
+            await gm.execute("tavern", gm.Command(action="restart"), actor)
+        self.assertEqual(error.exception.status_code, 409)
+        await asyncio.sleep(1.2)
+        self.assertEqual(len(self.children), 2)
+        self.assertNotIn("tavern", gm.clients)
+        await gm.execute("tavern", gm.Command(action="enable"), actor)
+        await self.wait_ready(3)
+        self.assertEqual((await self.post("leaderboard"))["players"], before)
 
     async def test_rate_limit_and_leave(self):
         result = await self.post("create", name="Review")
@@ -147,6 +210,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved.with_suffix(".json.tmp").exists())
 
     async def test_multiple_matches_and_quarantine(self):
+        self.enterContext(patch.object(t.gm.settings.tavern, "rooms", 6))
+        self.enterContext(patch.object(t.gm.settings.tavern, "matches", 6))
+        await t.gm.sync("tavern")
         import json
         matches = []
         for i in range(6):
@@ -290,3 +356,54 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.wait_ready(2)
         first = (await self.post("state", **auth))["state"]["me"]
         self.assertNotIn("heroCardState", first["board"][0])
+
+    async def test_closed_before_poll_survives_kill(self):
+        gm = t.gm
+        wanted = ["Создание комнаты", "Лимит комнат", "Лимит игроков", "Закрытие комнаты"]
+        gm.settings.alerts.tavernEvents = wanted
+        gm.settings.tavern.rooms = gm.settings.tavern.players = 1
+        await gm.sync("tavern")
+        # No successful poll can see the room, even on a slow runner.
+        async with gm.control["tavern"]:
+            room = await self.post("create", name="Review")
+            await self.post("leave", code=room["code"], token=room["token"])
+            self.children[0].kill()
+            await self.children[0].wait()
+        await self.wait_ready(2)
+        self.assertEqual(gm.state["tavern"]["rooms"], [])
+        self.assertCountEqual([row["title"] for row in gm.history], wanted)
+        gm.last.clear()
+        await gm.sync("tavern")
+        self.assertCountEqual([row["title"] for row in gm.history], wanted)
+        self.assertIsNone(json.loads((self.data / "events.json").read_text())["pending"])
+
+    async def test_parallel_limit_and_admin_stop(self):
+        results = await asyncio.gather(*(self.http.post('/api/create', json={'name':f'User{i}'}) for i in range(12)))
+        self.assertEqual(sum(r.status_code==200 for r in results),5)
+        await t.gm.sync('tavern')
+        rooms=t.gm.state['tavern']['rooms']
+        self.assertEqual(len(rooms),5)
+        self.assertNotIn('token',str(rooms))
+        await t.gm.sync('tavern',{'action':'close','code':rooms[0]['code']})
+        self.assertEqual(len(t.gm.state['tavern']['rooms']),4)
+        self.enterContext(patch.object(t.gm.settings.tavern,'enabled',False))
+        self.assertFalse(await t.gm.sync('tavern'))
+        await asyncio.wait_for(self.children[0].wait(),4)
+        self.assertFalse(list((self.data/'rooms').glob('*.json')))
+
+    async def test_admin_kick_does_not_assign_bot_results_to_player(self):
+        import json
+        first = await self.post("create", name="Review")
+        second = await self.post("join", name="Review", code=first["code"])
+        for participant in (first, second):
+            await self.post("action", code=first["code"], token=participant["token"], action="hero",
+                            args={"hero": participant["state"]["me"]["heroOffers"][0]})
+        await self.post("action", code=first["code"], token=first["token"], action="start")
+        await t.gm.sync("tavern", {"action": "kick", "code": first["code"],
+                                   "player": second["state"]["me"]["id"]})
+        saved = json.loads((self.data / "rooms" / (first["code"] + ".json")).read_text())
+        self.assertIn("ratingId", saved["players"][0])
+        self.assertNotIn("ratingId", saved["players"][1])
+        self.assertTrue(saved["players"][1]["bot"])
+        self.assertNotEqual(second["token"], saved["players"][1]["token"])
+        self.assertEqual(t.gm.state["tavern"]["rooms"][0]["members"], ["Review"])

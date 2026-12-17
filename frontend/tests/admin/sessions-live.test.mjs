@@ -41,6 +41,10 @@ test('избирательный отзыв журнала, личного со�
     for (const [context, token] of [[owner, 'live-owner-fixture'], [first, tokenA], [second, tokenB]]) {
       await context.addCookies([{ name: 'argus_session', value: token, url: origin, httpOnly: true }])
     }
+    const manager = origin + '/api/v1/admin/games'
+    assert.equal((await owner.request.get(manager)).status(), 200)
+    assert.equal((await first.request.get(manager)).status(), 403)
+    assert.equal((await first.request.post(manager + '/cs', { data: { action: 'test' } })).status(), 403)
     const activation = await first.request.post(origin + '/tavern/activate', {
       data: { phrase: process.env.ARGUS_TEST_GAME_PHRASE },
     })

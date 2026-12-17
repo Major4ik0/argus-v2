@@ -56,3 +56,26 @@ test("kick requires reinvitation, decline, revoke and close",()=>{
  act("admin","close")
  expect(l.rooms.size).toBe(0)
 })
+
+test("manager admission and drain preserve current members",()=>{
+ const {l,act,code}=setup()
+ l.policy.rooms=1
+ expect(l.act("second",{action:"create",name:"B",bots:0})).toBeTruthy()
+ l.policy.seats=3
+ expect(act("guest","join",undefined,"secret")).toBeTruthy()
+ l.policy.block=true
+ expect(act("admin","start")).toBeTruthy()
+ expect(l.rooms.get(code)?.members.size).toBe(1)
+})
+test("short lived rooms report both limits before the next supervisor poll",()=>{
+ const events:string[]=[]
+ const lobby=new Lobby(()=>true,name=>events.push(name))
+ lobby.policy.rooms=1
+ lobby.policy.players=2
+ lobby.act("owner",{action:"create",name:"Fixture",bots:0})
+ const code=lobby.snapshot("owner").rooms[0].code
+ lobby.act("member",{action:"join",code})
+ lobby.act("member",{action:"join",code})
+ lobby.act("owner",{action:"close",code})
+ expect(events).toEqual(["Создание комнаты","Лимит комнат","Лимит игроков","Закрытие комнаты"])
+})

@@ -31,6 +31,7 @@ from .repositories.kiosk import KioskRepository
 from .game_hub import router as game_hub_router
 from .services.session_manager import session_maintenance
 from .services.network_policy import NetworkMiddleware, network_maintenance, policy as network_policy
+from . import game_manager, game_metrics
 from .cs import router as cs_router, cs_lifespan
 from .tavern import router as tavern_router, tavern_lifespan
 
@@ -161,7 +162,7 @@ async def lifespan(app: FastAPI):
         await start_vision_when_ready(db_module.pool)
 
     try:
-        async with tavern_lifespan(app), cs_lifespan(app), session_maintenance(), network_maintenance():
+        async with game_metrics.lifespan(), tavern_lifespan(app), cs_lifespan(app), session_maintenance(), network_maintenance():
             yield
     finally:
         if pending_vision is not None:
@@ -268,6 +269,7 @@ async def server_time():
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(game_hub_router)
+app.include_router(game_manager.router)
 app.include_router(cs_router)
 app.include_router(tavern_router)
 

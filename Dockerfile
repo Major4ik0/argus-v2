@@ -32,8 +32,9 @@ RUN case "$(uname -m)" in x86_64) arch=x64-baseline ;; aarch64) arch=aarch64 ;; 
 WORKDIR /app/cs
 COPY cs/package.json cs/bun.lock ./
 RUN bun install --production --frozen-lockfile
+COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY cs/ ./
-RUN bun test
+RUN bun test && rm -f ./*.test.ts
 
 FROM python:3.11-slim-bookworm
 WORKDIR /app
@@ -42,6 +43,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
+    tini \
     libgomp1 \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
@@ -61,6 +63,7 @@ RUN pip install --no-cache-dir -r kafedra-requirements.txt
 COPY VERSION /app/VERSION
 COPY backend/ /app/backend/
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
+COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY tavern/ /app/tavern/
 COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=cs-runtime /app/cs/ /app/cs/
@@ -79,4 +82,5 @@ ENV PYTHONPATH=/app/backend:/app:/app/kafedra_backend
 EXPOSE 8000
 
 ENV FORWARDED_ALLOW_IPS=""
+ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

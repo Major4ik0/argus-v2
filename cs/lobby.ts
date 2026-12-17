@@ -1,16 +1,19 @@
 import {randomInt,randomBytes,createHmac,timingSafeEqual} from "node:crypto"
 import {parseRules,type Rules} from "./src/rules"
 
-type Room={code:string,name:string,owner:string,members:Set<string>,invites:Set<string>,reserved:Map<string,number>,blocked:Set<string>,password?:Buffer,rules:Rules,bots:number,active:boolean,touched:number}
+type Room={created:number,code:string,name:string,owner:string,members:Set<string>,invites:Set<string>,reserved:Map<string,number>,blocked:Set<string>,password?:Buffer,rules:Rules,bots:number,active:boolean,touched:number}
 const key=randomBytes(32)
 const digest=(code:string,password:string)=>createHmac("sha256",key).update(code+password).digest()
 const login=(v:unknown)=>typeof v==="string"?v.trim().toLowerCase():""
 export class Lobby {
+ notice(name:string,count=1){this.onEvent?.(name,count)}
+ remove(code:string){if(this.rooms.delete(code))this.notice("Закрытие комнаты")}
+ policy={cleanup:true,empty:180,rooms:30,seats:8,players:240,bots:2,private:true,create:true,join:true,block:false,idle:900}
  rooms=new Map<string,Room>()
  attempts=new Map<string,{until:number,count:number}>()
- constructor(private start:(code:string,bots:number,rules:Rules)=>boolean){}
+ constructor(private start:(code:string,bots:number,rules:Rules)=>boolean,private onEvent?:(name:string,count:number)=>void){}
  sweep(){
-  for(const r of this.rooms.values())if(!r.active&&Date.now()-r.touched>900000)this.rooms.delete(r.code)
+  for(const r of this.rooms.values())if(this.policy.cleanup&&!r.active&&Date.now()-r.touched>this.policy.idle*1000)this.remove(r.code)
   for(const [id,a] of this.attempts)if(a.until<Date.now())this.attempts.delete(id)
  }
  refreshSeats(code:string,online:string[],now=Date.now()){
@@ -39,7 +42,14 @@ export class Lobby {
   const me=login(account),target=login(b?.target),password=b?.password??""
   if(typeof password!=="string"||password.length>64)return "Пароль до 64 символов"
   const waiting=[...this.rooms.values()].find(r=>!r.active&&r.members.has(me))
+  const p=this.policy
+  const count=[...this.rooms.values()].reduce((n,r)=>n+r.members.size,0)
+  const full=!p.join||count>=p.players
   if(b?.action==="create"){
+   const waitingRooms=[...this.rooms.values()].filter(r=>!r.active).length
+   if(full||!p.create||waitingRooms>=p.rooms)return "Нет свободных комнат"
+   if(password&&!p.private)return "Закрытые комнаты запрещены"
+   if(b.bots>p.bots||b.bots>=p.seats)return "Недопустимое число ботов"
    if(waiting)return "Сначала выйдите из комнаты"
    if(this.rooms.size>=30)return "Нет свободных комнат"
    const name=typeof b.name==="string"?b.name.trim():""
@@ -48,7 +58,10 @@ export class Lobby {
    if(!rules||!Number.isInteger(b.bots)||b.bots<0||b.bots>2)return "Проверьте параметры матча"
    let code:string
    do code=String(randomInt(100000,1000000));while(this.rooms.has(code))
-   this.rooms.set(code,{code,name,owner:me,members:new Set([me]),invites:new Set(),reserved:new Map(),blocked:new Set(),password:password?digest(code,password):undefined,rules,bots:b.bots,active:false,touched:Date.now()})
+   this.rooms.set(code,{created:Date.now(),code,name,owner:me,members:new Set([me]),invites:new Set(),reserved:new Map(),blocked:new Set(),password:password?digest(code,password):undefined,rules,bots:b.bots,active:false,touched:Date.now()})
+   this.notice("Создание комнаты")
+   if(waitingRooms+1===p.rooms)this.notice("Лимит комнат")
+   if(count+1===p.players)this.notice("Лимит игроков")
    return
   }
   const r=this.rooms.get(b?.code)
@@ -57,7 +70,7 @@ export class Lobby {
    if(r.members.has(me))return
    if(waiting)return "Сначала выйдите из комнаты"
    if(r.blocked.has(me))return "Доступ закрыт администратором"
-   if(r.members.size>=8-r.bots)return "Нет мест"
+   if(full||r.members.size>=p.seats-r.bots)return "Нет мест"
    if(r.password){
     const id=r.code+me
     let a=this.attempts.get(id)
@@ -67,15 +80,19 @@ export class Lobby {
     this.attempts.delete(id)
    }
    if(r.active)r.reserved.set(me,Date.now()+60000)
-   r.members.add(me);r.invites.delete(me);return
+   r.members.add(me);r.invites.delete(me)
+   if(count+1===p.players)this.notice("Лимит игроков")
+   return
   }
   if(b.action==="decline"){r.invites.delete(me);return}
   if(b.action==="leave"&&me!==r.owner&&!r.active){r.members.delete(me);return}
   if(r.owner!==me||r.active)return "Нет прав на это действие"
   switch(b.action){
-   case "close":this.rooms.delete(r.code);return
+   case "close":this.remove(r.code);return
    case "start":
+    if(p.block||r.bots>p.bots||r.members.size+r.bots>p.seats)return "Запуск временно недоступен"
     if(!this.start(r.code,r.bots,r.rules))return "Уже идёт матч. Дождитесь его завершения."
+    this.notice("Начало матча")
     r.active=true;r.invites.clear();this.refreshSeats(r.code,[...r.members]);return
    case "invite":
     if(!target||target.length>128||/\s/.test(target)||r.members.has(target)||r.invites.size>=16)return "Проверьте логин или список приглашений"

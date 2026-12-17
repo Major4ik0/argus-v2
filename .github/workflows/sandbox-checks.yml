@@ -6,6 +6,7 @@ on:
     paths:
       - backend/**
       - tavern/**
+      - game-runtime/**
       - scripts/tavern-soak.py
       - kafedra/**
       - frontend/public/argus-*.js
@@ -44,6 +45,7 @@ jobs:
           ARGUS_TEST_TAVERN_BROWSER: '1'
         run: |
           node --check tavern/server.js
+          node --test game-runtime/outbox.test.cjs
           python -m unittest discover -s backend/tests -p test_tavern_recovery.py -v
       - name: Exercise six simultaneous matches and 36 streams
         run: python scripts/tavern-soak.py 45
