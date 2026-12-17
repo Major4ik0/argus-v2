@@ -34,7 +34,8 @@ async def run(duration):
         return child
 
     with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=data), \
-            patch.object(t.gm.settings.tavern, "rooms", 100), patch.object(t.gm.settings.tavern, "matches", 6), \
+            patch.object(t.gm, "settings", t.gm.Settings(tavern=t.gm.Tavern(rooms=100, matches=6))), \
+            patch.object(t.gm, "directory", Path(data) / "manager"), \
             patch.object(t, "GAME_PORT", port), patch.object(asyncio, "create_subprocess_exec", track):
         # Exercise the historical six-match profile independently of production defaults.
         async with t.tavern_lifespan(app):
@@ -97,6 +98,7 @@ async def run(duration):
                 results = await asyncio.gather(*(post("state", **a) for a in players))
                 if results[0]["state"]["phase"] == "finished":
                     await close(group)
+                    await t.gm.sync("tavern", {"action":"close", "code":players[0]["code"]})
                     return await create()
                 if turn % 2 == 0:
                     for idx in range(6):
@@ -125,7 +127,7 @@ async def run(duration):
                         assert len(children) == 1
                         current = cpu()
                         files = list((proc/"fd").iterdir())
-                        metrics = dict(sec=round(now-start, 3), games=games, rejected=rejected,
+                        metrics = dict(processes=len(children), sec=round(now-start, 3), games=games, rejected=rejected,
                                        cpu=round(100*(current-used)/(now-previous), 2),
                                        rss_kib=int((proc/"status").read_text().split("VmRSS:")[1].split()[0]),
                                        fd=len(files), sockets=sum(f.is_socket() for f in files))
@@ -147,7 +149,14 @@ async def run(duration):
                 await asyncio.gather(*(close(g) for g in groups))
             await asyncio.sleep(1)
             assert (await http.get("/_health")).headers["x-clients"] == "0"
-        assert children[0].returncode == 0
+            await t.gm.sync("tavern", {"action":"purge"})
+            await asyncio.sleep(5)
+            h=(await http.get("/_health")).headers
+            assert h["x-clients"] == h["x-rooms"] == "0"
+            files=list((proc/"fd").iterdir())
+            print("released",json.dumps(dict(fd=len(files),sockets=sum(f.is_socket() for f in files),
+                  clients=0,rooms=0,rss_kib=int((proc/"status").read_text().split("VmRSS:")[1].split()[0]))),flush=True)
+        assert len(children)==1 and children[0].returncode == 0 and not proc.exists()
         print("completed", turn, flush=True)
 
 

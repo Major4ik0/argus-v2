@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import axios from 'axios'
 import { Activity, Bell, Settings, Shield, Users } from 'lucide-react'
 
@@ -73,19 +73,33 @@ export default function GameManager() {
     [page, go] = useState(0),
     [game, select] = useState<Game>('tavern'),
     [err, error] = useState(''),
+    [conflict, setConflict] = useState(false),
+    [feedback, showFeedback] = useState(''),
     [search, query] = useState(''),
     [filter, filterBy] = useState(''),
     [phase, status] = useState(''),
     [sort, order] = useState('name')
   const [dialog, show] = useState<{ title: string; accept: () => void }>()
-  async function refresh() {
+  const generation = useRef(0)
+  async function refresh(reload = false) {
+    const requestId = ++generation.current
     try {
-      set((await axios.get(api)).data)
+      const response = await axios.get(api)
+      if (requestId !== generation.current) return
+      set(response.data)
+      if (reload) {
+        edit(undefined)
+        setConflict(false)
+        error('')
+      }
     } catch (e) {
+      if (requestId !== generation.current) return
       if (
         axios.isAxiosError(e) &&
         [401, 403].includes(e.response?.status || 0)
       ) {
+        show(undefined)
+        showFeedback('')
         set(undefined)
         edit(undefined)
       }
@@ -94,8 +108,11 @@ export default function GameManager() {
   }
   useEffect(() => {
     void refresh()
-    const t = setInterval(refresh, 5000)
-    return () => clearInterval(t)
+    const t = setInterval(() => void refresh(), 5000)
+    return () => {
+      ++generation.current
+      clearInterval(t)
+    }
   }, [])
   useEffect(() => {
     if (!draft) return
@@ -141,12 +158,40 @@ export default function GameManager() {
     }
     try {
       error('')
+      showFeedback('')
       if (action === 'save') {
         await axios.put(api, cfg)
         edit(undefined)
-      } else await axios.post(api + '/' + g, { action, code, player })
+        setConflict(false)
+      } else {
+        const response = await axios.post(api + '/' + g, {
+          action,
+          code,
+          player,
+        })
+        if (action === 'test') showFeedback(response.data.message)
+      }
       await refresh()
-    } catch {
+    } catch (e) {
+      if (
+        axios.isAxiosError(e) &&
+        e.response?.status === 409 &&
+        action === 'save'
+      ) {
+        setConflict(true)
+        error(e.response.data.detail)
+        return
+      }
+      if (
+        axios.isAxiosError(e) &&
+        [401, 403].includes(e.response?.status || 0)
+      ) {
+        ++generation.current
+        set(undefined)
+        edit(undefined)
+        error('Доступ отозван')
+        return
+      }
       error(
         'Команда не выполнена. Проверьте значения, доступ и состояние службы.',
       )
@@ -268,6 +313,23 @@ export default function GameManager() {
         </div>
       )}
       {err && <p role="alert">{err}</p>}
+      {feedback && <p role="status">{feedback}</p>}
+      {data.inboxError && (
+        <p role="alert">
+          Не удалось сохранить уведомления. Проверьте права и свободное место.
+        </p>
+      )}
+      {draft && (conflict || data.settings.revision !== draft.revision) && (
+        <div className="admin-card grid gap-2">
+          <p>
+            Другая вкладка изменила настройки. Черновик сохранён на экране.
+            Обновление заменит его текущими значениями сервера.
+          </p>
+          <button className="admin-button" onClick={() => void refresh(true)}>
+            Обновить данные и сбросить черновик
+          </button>
+        </div>
+      )}
       {m.warnings?.length > 0 && (
         <p className="admin-card text-amber-700 dark:text-amber-300">
           Повышенная нагрузка · {m.warnings.join(' · ')}
@@ -288,7 +350,14 @@ export default function GameManager() {
           >
             Сохранить
           </button>
-          <button className="admin-button" onClick={() => edit(undefined)}>
+          <button
+            className="admin-button"
+            onClick={() => {
+              edit(undefined)
+              setConflict(false)
+              error('')
+            }}
+          >
             Отменить
           </button>
         </div>
@@ -679,7 +748,7 @@ export default function GameManager() {
             ) => (
               <p key={i}>
                 {date(Date.parse(e.time))} · {names[e.game]} · {e.title}
-                {e.count ? ' × ' + e.count : ''}
+                {e.count && e.count > 1 ? ' × ' + e.count : ''}
               </p>
             ),
           )}

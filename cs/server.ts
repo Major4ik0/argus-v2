@@ -26,13 +26,15 @@ type Peer=ServerWebSocket<Session>
 const stats=leaderboard(process.env.CS_DB!)
 type Match={id:string,owners:Map<number,string>,results:RecordLine[],saved:Map<string,{account?:string,slot:number,nick:string,until:number}>,rules:Rules,code:string,key:string,bots:number,peers:Map<number,Peer>,child:Bun.Subprocess,
  ready:boolean,started:number,heartbeat:number,emptySince:number,next:number}
-let writeError=false
+import {Outbox} from "../game-runtime/outbox.cjs"
+import {dirname,join} from "node:path"
+const outbox=new Outbox(join(dirname(process.env.CS_DB!), "events.json"))
 const rooms=new Map<string,Match>()
 const lobby=new Lobby((code,bots,rules)=>{
  if(rooms.size>=1)return false
  create(bots,rules,code)
  return true
-})
+},(name,count)=>outbox.notice(name,count))
 function retire(m:Match,result?:string){
  if(rooms.get(m.code)!==m)return
  rooms.delete(m.code);lobby.remove(m.code);lobby.notice("Завершение матча");lobby.notice("Отключение игрока",clients(m))
@@ -46,7 +48,7 @@ function create(bots:number,rules:Rules,code:string){
  })
  const m:Match={id:crypto.randomUUID(),owners:new Map(),results:[],saved:new Map(),rules,code,key,bots,peers:new Map(),child,ready:false,started:Date.now(),heartbeat:Date.now(),emptySince:Date.now(),next:2}
  rooms.set(code,m)
- child.exited.then(result=>{console.log("Match exit",code,result);retire(m)})
+ child.exited.then(result=>{if(rooms.get(m.code)===m)outbox.notice("Сбой");console.log("Match exit",code,result);retire(m)})
  return m
 }
 function clients(m:Match){return m.peers.size-Number(m.peers.has(1))}
@@ -76,7 +78,7 @@ const server=Bun.serve<Session,{}>({
   if(req.headers.get("x-manager")===proxyKey){
    if(u.pathname==="/_health")return new Response(null,{status:204})
    if(u.pathname==="/_manager"){
-    const {policy,command:c}=await req.json() as {policy:typeof lobby.policy,command:{action:string,code:string,player:string}|null}
+    const {policy,command:c,ack}=await req.json() as {ack?:string,policy:typeof lobby.policy,command:{action:string,code:string,player:string}|null}
     lobby.policy=policy
     if(c?.action==="purge"){for(const m of rooms.values())retire(m);for(const code of lobby.rooms.keys())lobby.remove(code)}
     else if(c?.action==="finish")for(const m of rooms.values())retire(m)
@@ -95,9 +97,7 @@ const server=Bun.serve<Session,{}>({
       else lobby.remove(c.code)
      }
     }
-    const failure=writeError;writeError=false
-    const events=lobby.events;lobby.events={}
-    return Response.json({events,writeError:failure,connections:[...rooms.values()].reduce((n,m)=>n+clients(m),0),
+    return Response.json({batch:outbox.poll(ack),connections:[...rooms.values()].reduce((n,m)=>n+clients(m),0),
      rooms:[...lobby.rooms.values()].map(r=>({name:r.name,code:r.code,owner:r.owner,members:[...r.members],
       active:r.active,bots:r.bots,locked:!!r.password,created:r.created,touched:r.touched,started:rooms.get(r.code)?.started}))})
    }
@@ -194,7 +194,7 @@ const server=Bun.serve<Session,{}>({
      try{
       const players=m.results.filter(p=>m.owners.has(p.slot)).map(p=>({...p,account:m.owners.get(p.slot)!}))
       stats.save({id:m.id,map:m.rules.map,ct:Number(end[1]),t:Number(end[2]),started:m.started,players})
-     }catch{writeError=true;console.error("Statistics write failed")}
+     }catch{outbox.notice("Ошибка записи");console.error("Statistics write failed")}
      retire(m,result)
      return
     }

@@ -10,7 +10,7 @@ import time
 from collections import deque
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -159,6 +159,7 @@ class Alerts(Model):
 
 class Settings(Model):
     version: Literal[1] = 1
+    revision: int = Field(default=0, ge=0)
     cs: CS = CS()
     tavern: Tavern = Tavern()
     guard: Guard = Guard()
@@ -193,7 +194,53 @@ def write(name, value):
 
 settings = load()
 lock = asyncio.Lock()
-history = deque(maxlen=100)
+
+
+class Notice(Model):
+    game: Game
+    time: str = Field(max_length=40)
+    title: str = Field(max_length=64)
+    count: int = Field(default=1, gt=0)
+
+
+BatchId = Annotated[str, Field(pattern=r"^[a-f0-9-]{36}$")]
+Recent = Annotated[list[BatchId], Field(max_length=32)]
+
+
+class Inbox(Model):
+    version: Literal[1] = 1
+    items: list[Notice] = Field(default_factory=list, max_length=100)
+    confirmed: dict[Game, Recent] = Field(default_factory=dict)
+
+
+class Batch(Model):
+    id: BatchId
+    counts: dict[str, int] = Field(max_length=len(categories))
+
+    @model_validator(mode="after")
+    def valid(self):
+        if (
+            not self.counts
+            or set(self.counts) - set(categories)
+            or any(v < 1 for v in self.counts.values())
+        ):
+            raise ValueError("invalid batch")
+        return self
+
+
+def load_inbox():
+    try:
+        box = Inbox.model_validate_json((directory / "notifications.json").read_bytes())
+    except FileNotFoundError:
+        box = Inbox()
+    except (OSError, ValueError) as exc:
+        read_errors.append(("notifications.json", type(exc).__name__))
+        box = Inbox()
+    return deque((item.model_dump() for item in box.items), maxlen=100), box.confirmed
+
+
+history, confirmed = load_inbox()
+inbox_error = False
 last = {}
 audit = logging.Logger("game-manager")
 state = {
@@ -214,9 +261,8 @@ def close_audit():
         handler.close()
 
 
-def event(g, title, **fields):
-    now = local_now()
-    row = dict(time=now.isoformat(timespec="seconds"), game=g, title=title)
+def record(g, title, **fields):
+    row = dict(time=local_now().isoformat(timespec="seconds"), game=g, title=title)
     try:
         if not audit.handlers:
             directory.mkdir(exist_ok=True, parents=True)
@@ -228,26 +274,90 @@ def event(g, title, **fields):
         audit.info(json.dumps({**row, **fields}, ensure_ascii=False))
     except OSError:
         pass
+
+
+def suppression(g, title):
     a = settings.alerts
-    minute = now.strftime("%H:%M")
+    if not a.enabled:
+        return "Все игровые уведомления выключены"
+    if not getattr(a, g):
+        return "Уведомления этой игры выключены"
+    minute = local_now().strftime("%H:%M")
     quiet = (
         a.start <= minute < a.end
         if a.start <= a.end
         else minute >= a.start or minute < a.end
     )
-    if not a.enabled or not getattr(a, g) or quiet:
-        return
-    if title != "Тест" and (
-        title not in getattr(a, g + "Events") or (a.only and title not in critical)
+    if quiet:
+        return "Сейчас действуют тихие часы"
+    if a.only and title not in critical:
+        return "Включён режим «Только критические»"
+    if title != "Тест" and title not in getattr(a, g + "Events"):
+        return "Категория выключена"
+    if (
+        title != "Тест"
+        and time.monotonic() - last.get((g, title), float("-inf")) < a.repeat
     ):
+        return "Повтор подавлен"
+    return None
+
+
+def deliver(g, counts, batch_id=None):
+    """Single ASGI worker. Atomically replace receipts and visible rows together."""
+    global inbox_error
+    if batch_id and batch_id in confirmed.get(g, ()):
+        return None
+    staged = deque(history, maxlen=100)
+    receipts = dict(confirmed)
+    if batch_id:
+        receipts[g] = [batch_id, *confirmed.get(g, [])[:31]]
+    sent = []
+    reason = None
+    for title, count in counts.items():
+        reason = suppression(g, title)
+        if reason:
+            continue
+        staged.appendleft(
+            dict(
+                game=g,
+                title=title,
+                count=count,
+                time=local_now().isoformat(timespec="seconds"),
+            )
+        )
+        sent.append((g, title))
+    if sent or batch_id:
+        try:
+            write("notifications.json", Inbox(items=list(staged), confirmed=receipts))
+        except OSError:
+            if not inbox_error:
+                record(g, "Ошибка записи", file="notifications.json")
+            inbox_error = True
+            return "Не удалось записать историю уведомлений"
+        inbox_error = False
+        history.clear()
+        history.extend(staged)
+        confirmed.update(receipts)
+        for key in sent:
+            last[key] = time.monotonic()
+    return reason
+
+
+def event(g, title, **fields):
+    record(g, title, **fields)
+    return deliver(g, {title: fields.get("count", 1)})
+
+
+def receive_batch(g, raw):
+    if not raw:
         return
-    key = g, title
-    if title != "Тест" and time.monotonic() - last.get(key, float("-inf")) < a.repeat:
+    batch = Batch.model_validate(raw)
+    if batch.id in confirmed.get(g, ()):
         return
-    if fields.get("count", 1) > 1:
-        row["count"] = fields["count"]
-    last[key] = time.monotonic()
-    history.appendleft(row)
+    deliver(g, batch.counts, batch.id)
+    if batch.id in confirmed.get(g, ()):
+        for title, count in batch.counts.items():
+            record(g, title, count=count, batch=batch.id)
 
 
 for filename, reason in read_errors:
@@ -291,18 +401,20 @@ async def _sync(g, command):
     if (not p.enabled and g not in draining) or (not p.available() and p.force):
         command = {"action": "purge"}
     result = await client.post(
-        "/_manager", json=dict(policy=policy, command=command), timeout=3
+        "/_manager",
+        json=dict(
+            policy=policy,
+            command=command,
+            ack=confirmed[g][0] if confirmed.get(g) else None,
+        ),
+        timeout=3,
     )
     result.raise_for_status()
     data = result.json()
     s = state[g]
     old = s["rooms"] or []
     rows = data["rooms"]
-    for title, count in data.pop("events", {}).items():
-        if title in categories and count:
-            event(g, title, count=count)
-    if data.pop("writeError", False):
-        event(g, "Ошибка записи")
+    receive_batch(g, data.pop("batch", None))
 
     def occupied(rooms):
         return sum(not r["active"] for r in rooms) if g == "cs" else len(rooms)
@@ -341,6 +453,7 @@ async def snapshot(response: Response):
         defaults=Settings(),
         games=state,
         history=list(history),
+        inboxError=inbox_error,
         categories=categories,
         timezone=ARGUS_TIMEZONE,
         metrics=metrics,
@@ -351,6 +464,14 @@ async def snapshot(response: Response):
 @router.put("", dependencies=[Depends(same_origin)])
 async def save(body: Settings, actor=Depends(require_root)):
     async with lock:
+        if (
+            "revision" not in body.model_fields_set
+            or body.revision != settings.revision
+        ):
+            raise HTTPException(
+                409,
+                "Настройки уже изменены в другой вкладке. Обновите данные перед сохранением.",
+            )
         for g in games:
             if getattr(body, g).enabled != getattr(settings, g).enabled:
                 raise HTTPException(409, "Состояние изменилось. Обновите настройки")
@@ -366,6 +487,7 @@ async def save(body: Settings, actor=Depends(require_root)):
 async def persist(body, actor, soft=None):
     global settings
     if body != settings or soft is not None:
+        body = body.model_copy(update={"revision": settings.revision + 1})
         try:
             await asyncio.to_thread(write, "backup.json", settings)
             await asyncio.to_thread(write, "settings.json", body)
@@ -405,8 +527,15 @@ class Command(Model):
 async def execute(game: Game, body: Command, actor=Depends(require_root)):
     action = body.action
     if action == "test":
-        event(game, "Тест")
-        return
+        reason = event(game, "Тест")
+        return {
+            "delivered": reason is None,
+            "message": (
+                "Тестовое уведомление не отправлено. " + reason
+                if reason
+                else "Тестовое уведомление добавлено в историю"
+            ),
+        }
     if action in ("enable", "disable", "drain"):
         async with lock:
             copy = settings.model_copy(deep=True)

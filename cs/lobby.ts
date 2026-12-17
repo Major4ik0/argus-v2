@@ -6,13 +6,12 @@ const key=randomBytes(32)
 const digest=(code:string,password:string)=>createHmac("sha256",key).update(code+password).digest()
 const login=(v:unknown)=>typeof v==="string"?v.trim().toLowerCase():""
 export class Lobby {
- events:Record<string,number>={}
- notice(name:string,count=1){this.events[name]=(this.events[name]||0)+count}
+ notice(name:string,count=1){this.onEvent?.(name,count)}
  remove(code:string){if(this.rooms.delete(code))this.notice("Закрытие комнаты")}
  policy={cleanup:true,empty:180,rooms:30,seats:8,players:240,bots:2,private:true,create:true,join:true,block:false,idle:900}
  rooms=new Map<string,Room>()
  attempts=new Map<string,{until:number,count:number}>()
- constructor(private start:(code:string,bots:number,rules:Rules)=>boolean){}
+ constructor(private start:(code:string,bots:number,rules:Rules)=>boolean,private onEvent?:(name:string,count:number)=>void){}
  sweep(){
   for(const r of this.rooms.values())if(this.policy.cleanup&&!r.active&&Date.now()-r.touched>this.policy.idle*1000)this.remove(r.code)
   for(const [id,a] of this.attempts)if(a.until<Date.now())this.attempts.delete(id)

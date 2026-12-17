@@ -15,6 +15,7 @@ on:
       - cs/**
       - scripts/smoke-docker-release.sh
       - scripts/measure-docker-smoke.py
+      - scripts/game-pressure.py
       - scripts/release-metrics.py
       - docs/RELEASE-METRICS.md
       - AGENTS.md
@@ -22,6 +23,7 @@ on:
       - frontend/**
       - kafedra/**
       - tavern/**
+      - game-runtime/**
   workflow_dispatch:
 
 permissions:
@@ -68,7 +70,16 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ARGUS_SMOKE_METRICS_FILE: ${{ runner.temp }}/argus-smoke-metrics.json
+          ARGUS_GAME_REPORT: ${{ runner.temp }}/game-pressure.log
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
+
+      - name: Save separate game pressure report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-pressure
+          path: ${{ runner.temp }}/game-pressure.log
+          if-no-files-found: warn
 
       - name: Verify PostgreSQL 9.6.23 migration recovery and embedded RTSP
         env:

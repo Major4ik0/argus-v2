@@ -22,9 +22,11 @@ const port = Number(process.env.PORT || 3210);
 const proxyKey = process.env.TAVERN_ARGUS_PROXY_KEY;
 const roomDir=proxyKey && process.env.TAVERN_ROOM_DIR;
 const savedActivity=new WeakMap();
-let writeError=false,events={};
+const outbox = proxyKey ? new (require('../game-runtime/outbox.cjs').Outbox)(
+  roomDir ? path.join(roomDir, '..', 'events.json') : undefined
+) : null;
 const finished=new WeakSet();
-function notice(name){events[name]=(events[name]||0)+1;}
+function notice(name){outbox?.notice(name);}
 function removeRoom(room){
   checkpoint(room,true);
   rooms.delete(room.code);
@@ -35,7 +37,7 @@ function removeRoom(room){
 let policy={rooms:100,seats:8,players:800,matches:100,create:true,join:true};
 const active=r=>!['finished','lobby'].includes(r.phase);
 const people=()=>[...rooms.values()].flatMap(r=>r.players).filter(p=>!p.bot).length;
-function manage({policy:next,command:c}){
+function manage({policy:next,command:c,ack}){
   policy=next;
   for(const r of rooms.values()){
     if(!c || c.action!=='purge' && !(c.action==='finish'?active(r):c.code===r.code))continue;
@@ -59,9 +61,7 @@ function manage({policy:next,command:c}){
     }
     removeRoom(r);
   }
-  const failure=writeError;writeError=false;
-  const batch=events;events={};
-  return {events:batch,writeError:failure,online:new Set([...clients].map(c=>c.player)).size,connections:clients.size,rooms:[...rooms.values()].map(r=>({
+  return {batch:outbox.poll(ack),online:new Set([...clients].map(c=>c.player)).size,connections:clients.size,rooms:[...rooms.values()].map(r=>({
     code:r.code,name:r.code,owner:r.players.find(p=>p.id===r.host)?.name,
     memberIds:r.players.filter(p=>!p.bot).map(p=>p.id),members:r.players.filter(p=>!p.bot).map(p=>p.name),bots:r.players.filter(p=>p.bot).length,
     active:active(r),phase:r.phase,created:r.created,started:r.started,touched:r.lastActive
@@ -89,6 +89,7 @@ function checkpoint(room, remove=false) {
     commitMs+=elapsed;
     maxCommitMs=Math.max(maxCommitMs,elapsed);
   } catch(error) {
+    notice('Ошибка записи');
     console.error('Tavern checkpoint failed',error.code||error.name);
     process.exit(1);
   }
@@ -137,7 +138,7 @@ function restoreRooms(){
   console.info('Tavern restored rooms='+rooms.size);
 }
 function record(room){
-  leaderboard.recordRoom(room).catch(()=>{writeError=true;console.error('Ошибка записи рейтинга');});
+  leaderboard.recordRoom(room).catch(()=>{notice('Ошибка записи');console.error('Ошибка записи рейтинга');});
 }
 function register(c){
   const res=c.res;

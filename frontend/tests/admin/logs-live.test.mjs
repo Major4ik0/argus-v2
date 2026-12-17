@@ -98,6 +98,85 @@ test('System logs use cookie authorization, the initial buffer, live delivery, R
     assert.equal((await probe.goto(origin + logsPath)).status(), 200)
     await openProbe(probe)
     await probe.waitForFunction(() => window.logsProbe.events[0]?.type === 'INIT_LOGS')
+    const games = origin + '/api/v1/admin/games'
+    assert.equal((await anonymous.request.get(games)).status(), 401)
+    const [review, admin, user] = await Promise.all(['owner', 'admin', 'user'].map(async name => {
+      const context = await browser.newContext()
+      await context.addCookies([{ name: 'argus_session', value: 'review-' + name + '-fixture', url: origin, httpOnly: true }])
+      return context
+    }))
+    const gamePage = await review.newPage()
+    gamePage.setDefaultTimeout(12000)
+    await gamePage.goto(origin + '/admin/games')
+    const button = name => gamePage.getByRole('button', { name, exact: true })
+    await button('Уведомления').click()
+    await button('Тест · Counter-Strike').click()
+    await gamePage.getByText('Тестовое уведомление добавлено в историю').waitFor()
+    const snapshot = await owner.request.get(games)
+    assert.equal(snapshot.headers()['cache-control'], 'no-store')
+    const { settings, history } = await snapshot.json()
+    assert.ok(history.some(item => item.title === 'Сбой'))
+    assert.ok(history.some(item => item.title === 'Тест'))
+    await gamePage.getByLabel('Только критические', { exact: true }).click()
+    settings.alerts.enabled = false
+    assert.equal((await owner.request.put(games, {data: settings})).status(), 200)
+    await button('Сохранить').click()
+    await button('Подтвердить').click()
+    await gamePage.getByText(/Настройки уже изменены/).waitFor()
+    await button('Обновить данные и сбросить черновик').click()
+    await button('Сохранить').waitFor({state: 'detached'})
+    await button('Тест · Counter-Strike').click()
+    await gamePage.getByText(/не отправлено.*выключены/).waitFor()
+    async function deniedGames(context) {
+      assert.equal((await context.request.get(games)).status(), 403)
+      assert.equal((await context.request.put(games, {data: settings})).status(), 403)
+      for (const game of ['cs', 'tavern']) {
+        assert.equal((await context.request.post(games + '/' + game, {data: {action:'test'}})).status(), 403)
+      }
+    }
+    for (const context of [user, admin, light]) await deniedGames(context)
+    await openProbe(gamePage)
+    await gamePage.waitForFunction(() => window.logsProbe.events[0]?.type === 'INIT_LOGS')
+    await gamePage.evaluate(async () => {
+      window.channels = await Promise.all(['/ws', '/admin/ws'].map(path => new Promise(resolve => {
+        const socket = new WebSocket('ws://' + location.host + '/api/v1/kiosk' + path)
+        const events = []
+        socket.onmessage = event => {
+          events.push(event.data)
+          if (event.data.includes('CONNECTED')) resolve({ socket, events })
+        }
+      })))
+    })
+    assert.equal((await owner.request.post(origin + '/api/fixture/revoke')).status(), 204)
+    await button('Уведомления').waitFor({state: 'detached'})
+    await deniedGames(review)
+    const fresh = (await (await owner.request.get(games)).json()).settings
+    fresh.alerts.enabled = true
+    assert.equal((await owner.request.put(games, {data: fresh})).status(), 200)
+    assert.ok((await (await owner.request.post(games + '/tavern', {data: {action:'test'}})).json()).delivered)
+    await emit('restricted')
+    await gamePage.waitForFunction(() => JSON.stringify(window.logsProbe.events).includes('system-log-fixture-restricted'))
+    await gamePage.evaluate(() => window.channels.forEach(({socket}) => socket.send('ping')))
+    await gamePage.waitForFunction(() => window.channels.every(c => c.events.includes('pong')))
+    const forbidden = /game-private-fixture|\/admin\/games|TEACHER_NOTIFICATION|Сбой|Тестовое уведомление/
+    assert.doesNotMatch(await gamePage.evaluate(() => JSON.stringify([window.logsProbe.events, window.channels.map(c => c.events)])), forbidden)
+    assert.doesNotMatch(await probe.evaluate(() => JSON.stringify(window.logsProbe.events)), forbidden)
+    assert.doesNotMatch(await (await light.request.get(origin + logsPath)).text(), forbidden)
+    for (const context of [user, admin, light, review, owner]) {
+      const inbox = await context.request.get(origin + '/api/v1/notifications/')
+      assert.equal(inbox.status(), 200)
+      assert.equal((await inbox.json()).unread_count, 0)
+      assert.deepEqual((await inbox.json()).items, [])
+      const access = await context.request.get(origin + '/api/v1/admin/me/permissions')
+      assert.equal((await access.json()).missed_errors_count, 0)
+      assert.deepEqual((await access.json()).missed_errors, [])
+    }
+    for (const context of [admin, owner]) {
+      const missed = await context.request.get(origin + '/api/v1/admin/missed-errors')
+      assert.equal(missed.status(), 200)
+      assert.deepEqual((await missed.json()).items, [])
+    }
+    await review.close()
     const revoked = await owner.request.put(origin + '/api/v1/admin/access-control/roles/' + role, {
       data: { name: 'Live fixture', permissions: { can_view_admin: true, tab_monitoring: true } },
     })

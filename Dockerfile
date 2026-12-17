@@ -32,6 +32,7 @@ RUN case "$(uname -m)" in x86_64) arch=x64-baseline ;; aarch64) arch=aarch64 ;; 
 WORKDIR /app/cs
 COPY cs/package.json cs/bun.lock ./
 RUN bun install --production --frozen-lockfile
+COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY cs/ ./
 RUN bun test && rm -f ./*.test.ts
 
@@ -62,6 +63,7 @@ RUN pip install --no-cache-dir -r kafedra-requirements.txt
 COPY VERSION /app/VERSION
 COPY backend/ /app/backend/
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
+COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY tavern/ /app/tavern/
 COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=cs-runtime /app/cs/ /app/cs/

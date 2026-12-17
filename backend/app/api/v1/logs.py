@@ -85,6 +85,32 @@ class LogWebSocketManager:
 log_ws_manager = LogWebSocketManager(log_buffer)
 
 
+GAME_LOGGERS = {"game-manager", "argus.game-manager"} | {
+    f"{prefix}.{module}"
+    for prefix in ("app", "backend.app")
+    for module in ("tavern", "cs", "game_hub", "game_manager", "game_metrics")
+}
+
+
+def game_record(record: logging.LogRecord) -> bool:
+    # Filter before either the REST history or the WebSocket can see a row.
+    if record.name in GAME_LOGGERS:
+        return True
+    if record.exc_info:
+        traceback = record.exc_info[2]
+        while traceback:
+            if traceback.tb_frame.f_globals.get("__name__") in GAME_LOGGERS:
+                return True
+            traceback = traceback.tb_next
+    if record.name.startswith(("uvicorn", "httpx", "httpcore", "fastapi")):
+        message = record.getMessage()
+        return any(path in message for path in (
+            "/api/v1/admin/games", "/tavern", "127.0.0.1:3210/",
+            "127.0.0.1:8779/", "/_manager",
+        ))
+    return False
+
+
 class BroadcastLogHandler(logging.Handler):
     """
     Кастомный logging.Handler:
@@ -100,7 +126,7 @@ class BroadcastLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord):
         try:
             # Исключаем повторную обработку записи при propagate=True в иерархии логгеров
-            if getattr(record, "_argus_broadcasted", False):
+            if game_record(record) or getattr(record, "_argus_broadcasted", False):
                 return
             setattr(record, "_argus_broadcasted", True)
 

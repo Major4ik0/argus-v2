@@ -1,5 +1,8 @@
 """Run on Linux with Node >=18 from repository root."""
 import asyncio
+import logging
+import json
+from collections import deque
 import os
 from pathlib import Path
 import signal
@@ -34,6 +37,14 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gm = t.gm
+        self.enterContext(patch.multiple(
+            gm, directory=self.data / "manager", audit=logging.Logger("private"),
+            settings=gm.Settings(), history=deque(maxlen=100), confirmed={}, last={},
+            paused=set(), draining=set(), restart=set(), limited=set(), lock=asyncio.Lock(),
+            state={"tavern": dict(rooms=None, restarts=0)}, clients={},
+        ))
+        self.addCleanup(gm.close_audit)
         self.enterContext(patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=str(self.data)))
         self.enterContext(patch.object(t, "GAME_PORT", port))
         self.enterContext(patch.object(t, "PROBE_INTERVAL", .25))
@@ -76,6 +87,56 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(before[key], after[key])
         async with self.http.stream("GET", "/api/events", params=auth) as stream:
             self.assertTrue((await anext(stream.aiter_lines())).startswith("data: "))
+
+    async def test_rated_crash_and_drain(self):
+        gm = t.gm
+        actor = SimpleNamespace(username="fixture")
+        player = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        matches = self.data / "leaderboard" / "matches"
+        matches.mkdir(parents=True, exist_ok=True)
+        mid = "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb"
+        (matches / (mid + ".json")).write_text(json.dumps(dict(
+            id=mid, version=1, mode="classic", trinkets=False, rounds=10, endedAt=1234,
+            entries=[dict(id=player, name="Review", place=1)],
+        )))
+        before = (await self.post("leaderboard"))["players"]
+        self.assertEqual(before[0]["rating"], 1100)
+        room = await self.post("create", name="Review", playerId=player)
+        auth = {k: room[k] for k in ("code", "token")}
+        await self.post("action", **auth, action="hero", args={"hero": room["state"]["me"]["heroOffers"][0]})
+        await self.post("action", **auth, action="start")
+        self.children[-1].kill()
+        await self.wait_ready(2)
+        self.assertEqual((await self.post("leaderboard"))["players"], before)
+        await gm.execute("tavern", gm.Command(action="drain"), actor)
+        self.assertFalse(gm.load().tavern.enabled)
+        self.assertEqual(gm.state["tavern"]["status"], "Ожидает завершения матчей")
+        self.assertEqual((await self.post("state", **auth))["state"]["phase"], "recruit")
+        self.assertEqual((await self.http.post("/api/create", json={"name":"New"})).status_code, 400)
+        async with self.app.state.tavern_events.stream("GET", "/api/events", params=auth) as stream:
+            lines = stream.aiter_lines()
+            self.assertTrue((await anext(lines)).startswith("data: "))
+            gm.event("tavern", "Тест")
+            await self.post("action", **auth, action="freeze")
+            async with asyncio.timeout(3):
+                while not (line := await anext(lines)).startswith("data: "):
+                    pass
+                self.assertNotIn("Тест", line)
+                self.assertNotIn("history", json.loads(line[6:]))
+        await gm.execute("tavern", gm.Command(action="finish"), actor)
+        await asyncio.wait_for(self.children[-1].wait(), 6)
+        self.assertEqual(len(list(matches.glob("*.json"))), 1)
+        self.assertFalse(list((self.data / "rooms").glob("*.json")))
+        gm.settings = gm.load()
+        with self.assertRaises(gm.HTTPException) as error:
+            await gm.execute("tavern", gm.Command(action="restart"), actor)
+        self.assertEqual(error.exception.status_code, 409)
+        await asyncio.sleep(1.2)
+        self.assertEqual(len(self.children), 2)
+        self.assertNotIn("tavern", gm.clients)
+        await gm.execute("tavern", gm.Command(action="enable"), actor)
+        await self.wait_ready(3)
+        self.assertEqual((await self.post("leaderboard"))["players"], before)
 
     async def test_rate_limit_and_leave(self):
         result = await self.post("create", name="Review")

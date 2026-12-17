@@ -26,6 +26,7 @@ cleanup() {
   fi
   docker exec "$app" chown -R "$(id -u):$(id -g)" /app/backend/data /app/backend/uploads >/dev/null 2>&1 || true
   docker rm -fv "$app-load" "$app" "$sender" "$camera" "$db" >/dev/null 2>&1 || true
+  docker image rm "$prefix-update" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -rf "$scratch" || true
 }
@@ -71,7 +72,7 @@ docker run --pull never -d --name "$sender" --network "$network" --entrypoint /b
 launch_app() {
   docker run --pull never -d --name "$app" --network "$network" \
     --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
-    --cpus 1.5 --memory 3g \
+    --cpus "${smoke_cpu:-1.5}" --memory "${smoke_memory:-3g}" \
     -e 'ARGUS_MONITOR_DISKS={"data":{"name":"Fixture data","mount":"/test/data"},"duplicate":{"name":"Fixture duplicate","mount":"/test/repeat"},"second":{"name":"Fixture second","mount":"/test/second"},"missing":{"name":"Fixture missing","mount":"/test/missing"}}' \
     --mount "type=bind,src=$scratch/data,dst=/run/argus-disks/data,readonly" \
     --mount "type=bind,src=$scratch/data,dst=/run/argus-disks/duplicate,readonly" \
@@ -380,3 +381,38 @@ assert request("network/tables/history")["total"] >= 3
 test "$(sql -Atc "SELECT custom_permissions->>'tab_security' FROM public.argus_users WHERE username='smoke-admin'")" = false
 test "$(sql -Atc "SELECT value FROM public.kiosk_settings WHERE key='camera_source'")" = rtsp://argus-rtsp:8554/smoke
 printf '%s\n' 'Embedded RTSP, external PostgreSQL, Moscow time, permission revocation and container replacement passed.'
+
+# Separate experiment, after all standard release measurements.
+if [[ -n ${ARGUS_GAME_REPORT:-} ]]; then
+  sql <<'SQL'
+ALTER TABLE public.nnz_schedule_variants ADD COLUMN IF NOT EXISTS sh_var_comments text;
+CREATE TABLE IF NOT EXISTS public.nnz_schedule (sh_var_id int);
+INSERT INTO public.nnz_schedule_variants (sh_var_id,sh_var_name) VALUES (888,'Fixture');
+INSERT INTO public.nnz_schedule (sh_var_id) SELECT 888 FROM generate_series(1,100);
+SQL
+  for i in {0..29}; do
+    printf "INSERT INTO public.argus_users (username,role,tavern_access) VALUES ('pressure-%d','user',true);\n" "$i"
+    printf "INSERT INTO public.argus_sessions (username,token_hash,expires_at) VALUES ('pressure-%d','%s',now()+interval '10 minutes');\n" "$i" "$(digest "pressure-$i")"
+  done | sql >/dev/null
+  smoke_cpu=2
+  for gib in 2 4; do
+    docker stop "$app" >/dev/null
+    docker rm "$app" >/dev/null
+    if [[ $gib == 4 ]]; then
+      # New image ID with the same tested binaries and unchanged data mounts.
+      printf 'FROM %s\nLABEL argus.fixture=update\n' "$image" |
+        docker buildx build --builder default --pull=false --load -t "$prefix-update" -
+      test "$(docker image inspect -f '{{.Id}}' "$image")" != "$(docker image inspect -f '{{.Id}}' "$prefix-update")"
+      image="$prefix-update"
+    fi
+    smoke_memory="${gib}g"
+    start_app
+    docker run --pull never --rm --name "$app-load" --network "$network" --entrypoint python -i \
+      -e DB_HOST=argus-db "$image" - "$app" "$gib" <"$script_dir/game-pressure.py" | tee -a "$ARGUS_GAME_REPORT"
+    test "$(docker inspect --format '{{.State.OOMKilled}}' "$app")" = false
+    docker exec "$app" sh -ec 'if test -f /sys/fs/cgroup/memory.events; then
+      cat /sys/fs/cgroup/memory.events
+      grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events
+    fi' | tee -a "$ARGUS_GAME_REPORT"
+  done
+fi
