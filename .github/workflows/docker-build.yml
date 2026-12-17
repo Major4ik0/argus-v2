@@ -165,6 +165,7 @@ jobs:
             --tag "$RELEASE_TAG" --image "argus-v2:$RELEASE_TAG" \
             --archive "argus_$RELEASE_TAG.tar.gz" --smoke "$RUNNER_TEMP/argus-smoke-metrics.json" \
             --artifact "$IMAGE_ARTIFACT"
+          docker image inspect --format '{{.Id}}' "argus-v2:$RELEASE_TAG" > tested-image.id
           cat release-metrics-summary.md
 
       - name: Upload release measurements
@@ -174,6 +175,7 @@ jobs:
           path: |
             release-metrics.json
             release-metrics-summary.md
+            tested-image.id
           if-no-files-found: error
 
       - name: Run one hour of Tavern in the tested image
@@ -211,23 +213,26 @@ jobs:
         with:
           name: argus-docker-${{ needs.build-and-smoke.outputs.release_tag }}
 
-      - name: Download the offline installer
-        uses: actions/download-artifact@v4
-        with:
-          name: argus-installer-${{ needs.build-and-smoke.outputs.release_tag }}
-
       - name: Download release measurements
         uses: actions/download-artifact@v4
         with:
           name: argus-release-metrics-${{ needs.build-and-smoke.outputs.release_tag }}
 
       - name: Verify the archive checksum
-        run: sha256sum --strict -c argus_*.tar.gz.sha256 SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ needs.build-and-smoke.outputs.release_tag }}
+        run: |
+          sha256sum --strict -c "argus_$RELEASE_TAG.tar.gz.sha256"
+          gzip -t "argus_$RELEASE_TAG.tar.gz"
 
       - name: Write release description
         run: |
           echo 'Загрузите образ командой `docker load -i argus_${{ needs.build-and-smoke.outputs.release_tag }}.tar.gz`.' > release-body.md
           echo >> release-body.md
+          if [[ "${{ needs.build-and-smoke.outputs.release_tag }}" == v2.2.6.9.6 ]]; then
+            echo 'Версия для эксплуатационных испытаний. При пяти партиях Таверны рост p95 портала превысил 20 %. Начните с одной комнаты на двух участников и отключённой CS. [Технический отчёт](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/admin-2.0/GAME-MANAGER-REPORT.md).' >> release-body.md
+            echo >> release-body.md
+          fi
           echo 'SHA-256' >> release-body.md
           cat argus_*.tar.gz.sha256 >> release-body.md
           echo >> release-body.md
@@ -242,6 +247,26 @@ jobs:
           body_path: release-body.md
           files: argus_${{ needs.build-and-smoke.outputs.release_tag }}.tar.gz
           fail_on_unmatched_files: true
+
+      - name: Verify the only published asset and load it on a fresh runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-and-smoke.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          archive="argus_$RELEASE_TAG.tar.gz"
+          sha=$(sha256sum "$archive" | cut -d ' ' -f1)
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+            jq -e --arg name "$archive" --arg sha "$sha" --argjson bytes "$(stat -c %s "$archive")" '
+              (.assets | length) == 1 and .assets[0].name == $name and
+              .assets[0].state == "uploaded" and .assets[0].size == $bytes and
+              (.body | contains($sha))'
+          mkdir downloaded
+          gh release download "$RELEASE_TAG" --pattern "$archive" --dir downloaded
+          (cd downloaded && sha256sum --strict -c "../$archive.sha256" && gzip -t "$archive")
+          docker load -i "downloaded/$archive"
+          test "$(docker image inspect --format '{{.Id}}' "argus-v2:$RELEASE_TAG")" = "$(cat tested-image.id)"
+          echo "Verified $archive SHA-256 $sha"
 
       - name: Update the metrics table and README with the published release
         env:
