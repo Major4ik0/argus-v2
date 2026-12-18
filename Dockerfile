@@ -36,6 +36,11 @@ COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY cs/ ./
 RUN bun test && rm -f ./*.test.ts
 
+FROM rust:1-bookworm AS arena-build
+WORKDIR /src
+COPY cell-arena/ ./
+RUN cargo test --locked && cargo build --locked --release
+
 FROM python:3.11-slim-bookworm
 ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 WORKDIR /app
@@ -63,6 +68,7 @@ RUN pip install --no-cache-dir -r kafedra-requirements.txt
 # Копирование бэкенда
 COPY VERSION /app/VERSION
 COPY backend/ /app/backend/
+COPY --from=arena-build /src/target/release/argus-cell-arena /usr/local/bin/argus-cell-arena
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
 COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY tavern/ /app/tavern/

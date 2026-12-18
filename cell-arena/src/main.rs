@@ -32,6 +32,7 @@ struct Room {
     users: HashMap<String, Seat>,
     next: u32,
     empty: Instant,
+    result: Option<Value>,
 }
 struct Seat {
     id: u32,
@@ -91,7 +92,7 @@ async fn create(
     };
     let mut w = World::new(thread_rng().gen());
     for i in 0..a.bots {
-        w.join(100 + i, format!("Дрон {}", i + 1), true);
+        w.join(u32::MAX - i, format!("Дрон {}", i + 1), true);
     }
     a.rooms.insert(
         id.clone(),
@@ -102,6 +103,7 @@ async fn create(
             users: HashMap::new(),
             next: 1,
             empty: Instant::now(),
+            result: None,
         },
     );
     Ok(Json(json!({"id":id,"code":code})))
@@ -202,7 +204,9 @@ async fn session(mut sock: WebSocket, state: Shared, t: Ticket) {
                     let gone:Vec<_>=last.keys().filter(|k|!visible.contains_key(k)).collect();
                     let mut scores:Vec<_>=r.world.pilots.iter().map(|(k,p)|(*k,&p.nickname,p.score)).collect();
                     scores.sort_by_key(|row|std::cmp::Reverse(row.2));
-                    let msg=json!({"me":id,"tick":r.world.tick,"end":DURATION,"delta":delta,"gone":gone,"scores":scores});
+                    let mut msg=json!({"me":id,"tick":r.world.tick,"end":DURATION,"delta":delta,"gone":gone,"scores":scores});
+                    msg["members"]=json!(r.users.iter().map(|(uid,s)|(s.id,uid)).collect::<Vec<_>>());
+                    if let Some(result)=&r.result {msg["result"]=result.clone();}
                     last=visible;msg.to_string()
                 };
                 if !matches!(tokio::time::timeout(Duration::from_secs(1),sock.send(Message::Text(frame.into()))).await,Ok(Ok(()))){break}
@@ -226,7 +230,7 @@ async fn session(mut sock: WebSocket, state: Shared, t: Ticket) {
 fn maintain(a: &mut Arena) {
     a.tickets
         .retain(|_, t| t.issued.elapsed() < Duration::from_secs(8));
-    a.rooms.retain(|_, r| {
+    a.rooms.retain(|room_id, r| {
         r.users.retain(|_, s| {
             if s.online || s.seen.elapsed() < Duration::from_secs(15) {
                 true
@@ -242,6 +246,19 @@ fn maintain(a: &mut Arena) {
             }
             r.empty = Instant::now();
             r.world.step();
+                    if r.world.tick==DURATION {
+                        let eligible:Vec<_>=r.users.iter().filter(|(_,seat)|seat.online).collect();
+                        let best=eligible.iter().map(|(_,seat)|r.world.pilots[&seat.id].score).max().unwrap_or(0);
+                        if eligible.len()>=2 && best>0 {
+                            let mut rows:Vec<_>=eligible.into_iter().map(|(account,seat)|{
+                                let points=r.world.pilots[&seat.id].score;
+                                json!({"account_id":account.parse::<i64>().unwrap_or(0),"points":points,"won":points==best})
+                            }).collect();
+                            rows.sort_by_key(|row|row["account_id"].as_i64());
+                            r.result=Some(json!({"event_id":room_id,"players":rows}));
+                        }
+                    }
+
         }
         r.empty.elapsed() < Duration::from_secs(60)
     });

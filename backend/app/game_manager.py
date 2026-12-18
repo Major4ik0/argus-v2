@@ -91,6 +91,12 @@ class CS(Policy):
     idle: int = Field(default=900, ge=60, le=86400)
 
 
+class Arena(Policy):
+    players: int = Field(default=20, ge=1, le=64)
+    bots: int = Field(default=3, ge=0, le=8)
+    idle: int = Field(default=30, ge=5, le=600)
+
+
 class Tavern(Policy):
     matches: int = Field(default=5, ge=1, le=100)
 
@@ -163,6 +169,7 @@ class Alerts(Model):
 class Settings(Model):
     version: Literal[1] = 1
     revision: int = Field(default=0, ge=0)
+    arena: Arena = Arena()
     cs: CS = CS()
     tavern: Tavern = Tavern()
     guard: Guard = Guard()

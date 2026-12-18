@@ -1,0 +1,7 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cell Arena · АРГУС</title><link rel="stylesheet" href="asset/arena.css"><script defer src="asset/arena.js"></script></head><body><main>
+<nav><a href="/tavern/hub/">← Игры</a><button id="theme">Сменить тему</button></nav>
+<h1>Cell Arena</h1><p id="status" role="status">Для игры нужен браузер с Canvas 2D и WebSocket.</p>
+<div id="lobby"><section><h2>Комнаты</h2><form id="create"><label>Название <input id="name" maxlength="40" required></label><label><input id="private" type="checkbox"> Закрытая комната</label><button>Создать</button></form><p id="invitation"></p><div id="rooms"></div><button id="reload">Обновить список</button></section>
+<section><h2>Оформление клетки</h2><div id="gallery" class="gallery"></div></section></div>
+<section id="match" hidden><div class="bar"><strong id="clock"></strong><button id="leave">Выйти</button></div><canvas id="field" width="1000" height="620" aria-label="Игровая карта"></canvas><p>Курсор задаёт направление. Пробел — деление, W — выброс массы.</p><ol id="scores"></ol></section>
+</main></body></html>

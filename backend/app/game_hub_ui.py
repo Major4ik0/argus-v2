@@ -16,6 +16,8 @@ def game_page(
     if filename == "index.html":
         from . import game_manager as gm
 
+        if gm.settings.arena.visible:
+            page = page.replace("<!-- arena-game -->", '<section class="cs-game"><h2>Cell Arena</h2><p>Арена клеток · матчи по три минуты</p><a class="button" href="/tavern/cell-arena/">Комнаты и скины</a></section>')
         p = gm.settings.tavern
         if not p.visible:
             page = page.replace('<div class="tavern">', '<div class="tavern" hidden>')
