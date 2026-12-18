@@ -113,8 +113,6 @@ async def hub_asset(name: str):
 async def own_profile(request: Request):
     uid = request.state.game_account["id"]
     result = await asyncio.to_thread(game_profiles.get, uid)
-    if result["nick"]:
-        result["public"] = (await profile_api.identity(request))[0]
     return Response(json.dumps(result),media_type="application/json",headers=PRIVATE_HEADERS)
 
 
@@ -125,7 +123,8 @@ async def edit_profile(request: Request, body: profile_api.Action):
 
 
 @protected.get("/ratings", dependencies=[Depends(profile_api.identity)])
-async def ratings(request: Request):
+async def ratings(request: Request, response: Response):
+    response.headers.update(PRIVATE_HEADERS)
     games = await asyncio.to_thread(library.list_games)
     return await asyncio.to_thread(game_ratings.boards,request.state.game_account["id"],games)
 

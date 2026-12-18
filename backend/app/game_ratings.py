@@ -30,7 +30,7 @@ def submit_v1(payload: bytes, signature: str, keys: dict):
         raise PermissionError()
     game, event_id=event["game_id"],event["event_id"]
     rows=event["players"]
-    if (event.get("version")!=1 or event.get("status")!="finished" or
+    if (event.get("administrative") or event.get("aborted") or event.get("version")!=1 or event.get("status")!="finished" or
         not isinstance(event_id,str) or not 1<=len(event_id)<=128 or not 2<=len(rows)<=64):
         raise ValueError("Invalid event")
     digest=hashlib.sha256(payload).hexdigest()
@@ -42,11 +42,13 @@ def submit_v1(payload: bytes, signature: str, keys: dict):
             if before[0]!=digest:
                 raise ValueError("Conflicting result")
             return False
+        seen = set()
         for row in rows:
             uid,points,won=row["account_id"],row["points"],row["won"]
-            if (row.get("bot") or type(uid)!=int or type(points)!=int or abs(points)>1000000
+            if (row.get("bot") or type(uid)!=int or uid in seen or type(points)!=int or abs(points)>1000000
                 or type(won)!=bool or not db.execute("SELECT 1 FROM profiles WHERE uid=?",(uid,)).fetchone()):
                 raise ValueError("Invalid participant")
+            seen.add(uid)
             db.execute("INSERT INTO results(game,event,uid,points,won,source) VALUES(?,?,?,?,?,?)",
                        (game,event_id,uid,points,int(won),source))
         db.execute("INSERT INTO events(game,event,source,digest) VALUES(?,?,?,?)",(game,event_id,source,digest))

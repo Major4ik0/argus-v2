@@ -328,7 +328,7 @@ if (byId("cs-play")) {
       link.textContent = invites.length ? "Посмотреть приглашения" : "Играть"
     } catch { /* Retry on the next poll. */ }
   }
-  refresh()
+  document.addEventListener("argus:profile-ready",refresh)
   setInterval(refresh, 8000)
   document.addEventListener("visibilitychange", refresh)
 }
@@ -397,6 +397,7 @@ async function profilePanel() {
     }
     panel.append(scores)
     library.hidden=false
+    document.dispatchEvent(new Event("argus:profile-ready"))
     await refresh()
   } catch(e){error.textContent=e.message}
 }

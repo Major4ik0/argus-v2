@@ -53,4 +53,11 @@ class Gates(unittest.IsolatedAsyncioTestCase):
             result=await client.get(route)
             self.assertNotIn("private",result.text)
             self.assertEqual(result.json()["nick"],"Example")
+            self.assertNotIn("public",result.json())
+            request = SimpleNamespace(state=SimpleNamespace(game_account=dict(id=45)))
+            original = await game_hub.profile_api.identity(request)
+            await game_hub.profile_api.act(45,7,game_hub.profile_api.Action(action="grant",revision=1),True)
+            rename = await client.post(route,json=dict(action="choose",revision=2,name="PlayerTwo"))
+            self.assertEqual(rename.status_code,200)
+            self.assertEqual(await game_hub.profile_api.identity(request),(original[0],"PlayerTwo"))
 

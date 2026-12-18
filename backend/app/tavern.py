@@ -519,6 +519,7 @@ async def game(request: Request, resource: str):
         data["players"] = [dict(p, name=names[p["id"]]) for p in data["players"] if p["id"] in names]
         for rank, player in enumerate(data["players"], 1):
             player["rank"] = rank
+            player["id"] = "me" if player["id"] == public else ""
         return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
     if events and result.status_code == 503:
         await result.aclose()

@@ -78,6 +78,10 @@ class Profiles(unittest.TestCase):
             send(status="aborted")
         with self.assertRaises(ValueError):
             send(players=[event["players"][0],dict(event["players"][1],bot=True)])
+        with self.assertRaises(ValueError):
+            send(administrative=True)
+        with self.assertRaises(ValueError):
+            send(players=event["players"][:1]*2)
         with ThreadPoolExecutor(2) as pool:
             self.assertEqual(sum(pool.map(lambda _:send(),range(2))),1)
         with self.assertRaises(ValueError):

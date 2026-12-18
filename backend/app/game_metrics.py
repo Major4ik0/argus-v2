@@ -194,18 +194,22 @@ class PortalPriority:
         if path in ("/tavern/api/state", "/tavern/cs/lobby") and (
             path.endswith("/state") or scope["method"] == "GET"
         ):
-            try:
-                async with asyncio.timeout(.12):
-                    await self.available.wait()
-            except TimeoutError:
-                pass
+            # Check priority at admission, including pollers already queued.
+            deadline = time.monotonic() + .12
             async with self.polls:
+                await asyncio.sleep(0)
+                if self.active:
+                    try:
+                        async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                            await self.available.wait()
+                    except TimeoutError:
+                        pass
                 return await self.app(scope, receive, send)
         if not path.startswith("/api/v1/"):
             return await self.app(scope, receive, send)
 
         self.active += 1
-        if self.active >= 4:
+        if self.active >= 2:
             self.available.clear()
         pending = True
 
@@ -214,7 +218,7 @@ class PortalPriority:
             if pending:
                 pending = False
                 self.active -= 1
-                if self.active < 4:
+                if self.active < 2:
                     self.available.set()
 
         async def respond(message):

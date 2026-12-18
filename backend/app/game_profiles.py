@@ -1,6 +1,4 @@
 """Private, transactional gaming identities. Only the proxy sees account IDs."""
-import json
-import os
 import re
 import sqlite3
 import unicodedata
@@ -83,6 +81,7 @@ def change(uid, actor, action, revision, name="", reason="", request_id=None, *,
             raise ValueError("Сначала выберите имя")
         old = new = grantor = None
         if action == "choose":
+            request_id = None
             new, folded = normalize(name)
             if p:
                 old, grantor, request_id = p["nick"], p["grantor"], p["grant_request"]
