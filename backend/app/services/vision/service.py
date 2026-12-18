@@ -94,7 +94,13 @@ class FaceRecognitionCamera:
 
         self._frame_seq: int = 0
         self._det_seq: int = 0
+        self._encode_lock = threading.Lock()
         self._jpeg_cache_lock = threading.Lock()
+        self._capture_at = 0.0
+        self.subscribers = 0
+        self.jpeg_count = 0
+        self.inference_count = 0
+        self.inference_ms = 0.0
         self._cached_jpeg: Optional[bytes] = None
         self._cached_jpeg_key: Optional[Tuple[int, bool, int]] = None
         self._placeholder_jpeg: Optional[bytes] = None
@@ -518,13 +524,13 @@ class FaceRecognitionCamera:
             try:
                 if "OPENCV_FFMPEG_CAPTURE_OPTIONS" not in os.environ:
                     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                        "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|rw_timeout;5000000"
+                        "rtsp_transport;tcp|analyzeduration;500000|probesize;32768|rw_timeout;5000000"
                     )
-                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-                if not cap or not cap.isOpened():
-                    if cap is not None:
-                        cap.release()
-                    cap = cv2.VideoCapture(source)
+                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+                    cv2.CAP_PROP_N_THREADS, 1,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+                ])
                 if cap and cap.isOpened():
                     try:
                         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -539,7 +545,7 @@ class FaceRecognitionCamera:
                         cap.release()
                     except Exception:
                         pass
-                logger.warning(f"[Камера] Ошибка подключения к потоку {source}: {e}")
+                logger.warning(f"[Камера] Ошибка подключения к потоку Vision: {type(e).__name__}")
             return None
 
         sys_name = platform.system()
@@ -560,7 +566,7 @@ class FaceRecognitionCamera:
                 if cand is not None:
                     cand.release()
             except Exception as e:
-                logger.warning(f"[Камера] Ошибка вызова VideoCapture({source}): {e}")
+                logger.warning(f"[Камера] Ошибка вызова VideoCapture(Vision): {e}")
 
         if cap is not None:
             try:
@@ -584,6 +590,10 @@ class FaceRecognitionCamera:
         return self._open_capture_device(self.camera_source)
 
     def get_jpeg_frame_with_meta(self) -> Tuple[Optional[bytes], Tuple[Any, ...], bool]:
+        with self._encode_lock:
+            return self._encode_latest()
+
+    def _encode_latest(self):
         with self.frame_lock:
             frame = self.raw_frame
             cur_seq = self._frame_seq
@@ -597,7 +607,7 @@ class FaceRecognitionCamera:
             with self._jpeg_cache_lock:
                 if self._placeholder_jpeg is not None and (now - self._placeholder_ts) < 1.0:
                     return self._placeholder_jpeg, ("placeholder", int(self._placeholder_ts)), False
-                err_hint = self._last_camera_error or f"Connecting to camera ({self.camera_source})..."
+                err_hint = self._last_camera_error or f"Connecting to camera (Vision)..."
                 placeholder = self._create_placeholder_frame(err_hint)
                 ok, jpeg = cv2.imencode(".jpg", placeholder, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                 if ok:
@@ -618,11 +628,7 @@ class FaceRecognitionCamera:
             if self._cached_jpeg is not None and self._cached_jpeg_key == cache_key:
                 return self._cached_jpeg, cache_key, True
 
-        with self.frame_lock:
-            latest = self.raw_frame
-            if latest is None:
-                return self._placeholder_jpeg, ("placeholder", int(self._placeholder_ts)), False
-            frame_copy = latest.copy()
+        frame_copy = frame.copy() if overlay_active else frame
 
         if overlay_active and cached_results:
             for det in cached_results:
@@ -636,6 +642,7 @@ class FaceRecognitionCamera:
         if not ok:
             return None, ("empty",), True
 
+        self.jpeg_count += 1
         jpeg_bytes = jpeg.tobytes()
         with self._jpeg_cache_lock:
             self._cached_jpeg = jpeg_bytes
@@ -681,16 +688,13 @@ class FaceRecognitionCamera:
         self._process_thread = None
 
         if cap_t and cap_t.is_alive():
-            cap_t.join(timeout=3.5)
+            cap_t.join(timeout=6)
         if proc_t and proc_t.is_alive():
             proc_t.join(timeout=2.5)
 
-        if self.cap:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
+        if (cap_t and cap_t.is_alive()) or (proc_t and proc_t.is_alive()):
+            self._capture_thread, self._process_thread = cap_t, proc_t
+            raise RuntimeError("Vision threads still stopping")
 
         with self.frame_lock:
             self.raw_frame = None
@@ -744,7 +748,7 @@ class FaceRecognitionCamera:
             self._capture_thread.start()
             self._process_thread.start()
             logger.info(
-                f"[Камера] Видеомодуль запущен: источник={self.camera_source}, "
+                f"[Камера] Видеомодуль запущен: источник=Vision, "
                 f"порог={self.recognition_threshold}, зеркало={self.flip_horizontal}"
             )
 
@@ -805,10 +809,10 @@ class FaceRecognitionCamera:
                             backoff_idx += 1
                             next_open_attempt = time.time() + delay
                             self._camera_connected = False
-                            self._last_camera_error = f"Camera source '{source}' unavailable"
+                            self._last_camera_error = f"Camera source 'Vision' unavailable"
                             if not error_logged:
-                                logger.warning(f"[Камера] Источник '{source}' недоступен. Повторное подключение в фоне.")
-                                self._emit_camera_error("CAMERA_UNAVAILABLE", f"Источник камеры '{source}' недоступен")
+                                logger.warning(f"[Камера] Источник 'Vision' недоступен. Повторное подключение в фоне.")
+                                self._emit_camera_error("CAMERA_UNAVAILABLE", f"Источник камеры 'Vision' недоступен")
                                 error_logged = True
                     stop_ev.wait(0.5)
                     continue
@@ -821,12 +825,12 @@ class FaceRecognitionCamera:
 
                     if not ret or frame is None or frame.size == 0:
                         consecutive_failures += 1
-                        fail_limit = 50 if has_received_first_frame else 100
+                        fail_limit = 2 if isinstance(source, str) and "://" in source else 50
                         if consecutive_failures >= fail_limit:
-                            logger.warning(f"[Камера] Потерян сигнал источника '{source}', переподключение...")
+                            logger.warning(f"[Камера] Потерян сигнал источника 'Vision', переподключение...")
                             self._camera_connected = False
-                            self._last_camera_error = f"Signal lost ({source})"
-                            self._emit_camera_error("CAMERA_SIGNAL_LOST", f"Потерян видеосигнал от источника '{source}'")
+                            self._last_camera_error = f"Signal lost (Vision)"
+                            self._emit_camera_error("CAMERA_SIGNAL_LOST", f"Потерян видеосигнал от источника 'Vision'")
                             with self.frame_lock:
                                 self.raw_frame = None
                                 self._raw_frame = None
@@ -848,7 +852,7 @@ class FaceRecognitionCamera:
                     if not self._camera_connected:
                         self._camera_connected = True
                         self._last_camera_error = None
-                        logger.info(f"[Камера] Видеопоток активен ({frame.shape[1]}x{frame.shape[0]}, источник={source})")
+                        logger.info(f"[Камера] Видеопоток активен ({frame.shape[1]}x{frame.shape[0]}, источник=Vision)")
 
                     if self.flip_horizontal:
                         frame = cv2.flip(frame, 1)
@@ -857,6 +861,7 @@ class FaceRecognitionCamera:
                         self.raw_frame = frame
                         self._raw_frame = frame
                         self._frame_seq += 1
+                        self._capture_at = time.monotonic()
 
                     elapsed = time.time() - loop_t0
                     if elapsed < 0.025:
@@ -1016,7 +1021,7 @@ class FaceRecognitionCamera:
                 if self.raw_frame is None or not self.is_active or cur_seq == last_processed_seq:
                     frame_to_process = None
                 else:
-                    frame_to_process = self.raw_frame.copy()
+                    frame_to_process = self.raw_frame
                     last_processed_seq = cur_seq
 
             if frame_to_process is None:
@@ -1068,6 +1073,8 @@ class FaceRecognitionCamera:
                 frame_to_process, faces, scale
             )
             infer_elapsed = time.time() - t_infer_start
+            self.inference_count += 1
+            self.inference_ms = round(infer_elapsed * 1000, 2)
 
             now = time.time()
             if faces and run_arcface_now:
@@ -1211,6 +1218,22 @@ class FaceRecognitionCamera:
         write_shared_frames_to_disk(self.path_images, jpeg_bytes, is_live, raw)
         self._last_shared_write_key = key
         self._last_shared_write_ts = now
+
+    def capture_metrics(self):
+        with self.frame_lock:
+            return dict(seq=self._frame_seq, running=self._running, connected=self._camera_connected,
+                        age_ms=round((time.monotonic()-self._capture_at)*1000) if self._capture_at else None)
+
+    def latest_for_journal(self, previous):
+        # Published frames are replaced, never drawn onto. Consumers own overlays.
+        with self.frame_lock:
+            if self._running:
+                if self.raw_frame is None or time.monotonic()-self._capture_at > 2:
+                    return None, None
+                return self._frame_seq, self.raw_frame if previous != self._frame_seq else None
+        if os.getenv("VISION_MODE", "embedded").lower() != "worker":
+            return None, None
+        return None, self.get_raw_snapshot()
 
     def get_raw_snapshot(self) -> Optional[np.ndarray]:
         with self.frame_lock:

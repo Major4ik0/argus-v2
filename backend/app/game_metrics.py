@@ -1,6 +1,7 @@
 """One bounded sample per interval. RSS includes shared mappings per process."""
 
 import asyncio
+from collections import deque
 import os
 import time
 from contextlib import asynccontextmanager
@@ -93,17 +94,17 @@ class Protection:
         alerts = set()
         high = False
         low = True
-        for key in ("cpu", "ram"):
+        for key in ("cpu", "ram", "loop_ms"):
             v = m.get(key)
             if v is None:
                 continue
-            recover, warn, limit, *critical = getattr(p, key)
+            recover, warn, limit, *critical = (80, 120, 200, 400) if key == "loop_ms" else getattr(p, key)
             if v >= limit:
                 high = True
                 self.required = self.required | {key}
             low &= v <= recover
             if v >= warn:
-                alerts.add(key.upper())
+                alerts.add("Задержка" if key=="loop_ms" else key.upper())
             if critical and v >= critical[0]:
                 alerts.add("Критическая нагрузка")
         for title in alerts - self.alerts:
@@ -136,6 +137,16 @@ class Protection:
             gm.event(g, "Защита" if g in gm.limited else "Снятие ограничений")
 
 
+lag = deque(maxlen=80)
+
+
+async def measure_loop():
+    while True:
+        start = time.monotonic()
+        await asyncio.sleep(.25)
+        lag.append(max(0, round((time.monotonic()-start-.25)*1000, 2)))
+
+
 async def monitor():
     guard = Protection()
     while True:
@@ -144,6 +155,8 @@ async def monitor():
                 sample,
                 dict(app=os.getpid(), **{g: s.get("pid") for g, s in gm.state.items()}),
             )
+            if len(lag) >= 20:
+                m["loop_ms"] = sorted(lag)[(95*len(lag)-1)//100]
             guard.check(m, time.monotonic())
             gm.metrics = m
         except (OSError, ValueError, IndexError):
@@ -153,10 +166,67 @@ async def monitor():
 
 @asynccontextmanager
 async def lifespan():
+    sampler = asyncio.create_task(measure_loop())
     task = asyncio.create_task(monitor())
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        sampler.cancel()
+        await asyncio.gather(task, sampler, return_exceptions=True)
         gm.close_audit()
+
+
+class PortalPriority:
+    """Yield polling slots during portal bursts. Stream lifetimes never hold slots."""
+
+    def __init__(self, app):
+        self.app = app
+        self.active = 0
+        self.available = asyncio.Event()
+        self.available.set()
+        self.polls = asyncio.Semaphore(3)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        if path in ("/tavern/api/state", "/tavern/cs/lobby") and (
+            path.endswith("/state") or scope["method"] == "GET"
+        ):
+            # Check priority at admission, including pollers already queued.
+            deadline = time.monotonic() + .12
+            async with self.polls:
+                await asyncio.sleep(0)
+                if self.active:
+                    try:
+                        async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                            await self.available.wait()
+                    except TimeoutError:
+                        pass
+                return await self.app(scope, receive, send)
+        if not path.startswith("/api/v1/"):
+            return await self.app(scope, receive, send)
+
+        self.active += 1
+        if self.active >= 2:
+            self.available.clear()
+        pending = True
+
+        def release():
+            nonlocal pending
+            if pending:
+                pending = False
+                self.active -= 1
+                if self.active < 2:
+                    self.available.set()
+
+        async def respond(message):
+            if message["type"] == "http.response.start":
+                release()
+            await send(message)
+
+        try:
+            return await self.app(scope, receive, respond)
+        finally:
+            release()

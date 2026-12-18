@@ -53,7 +53,7 @@ export function LobbyPanel({l,opt,select,enter}:Props){
  {r.members.map(m=><div className="person" key={m}><span>{m}{m===l.me?" (вы)":""}</span>{m===r.owner?<small>Администратор</small>:r.admin&&<>
  <button onClick={()=>action("transfer",m)}>Передать права</button><button onClick={()=>action("kick",m)}>Исключить</button></>}</div>)}
  {r.admin?<><h3>Пригласить через ARGUS</h3>
- <div className="person"><input aria-label="Логин ARGUS" placeholder="Логин ARGUS" maxLength={128} value={target} onChange={e=>to(e.target.value)}/><button disabled={!target.trim()} onClick={async()=>{if(await action("invite",target))to("")}}>Пригласить</button></div>
+ <div className="person"><input aria-label="Игровой ник" placeholder="Игровой ник" maxLength={128} value={target} onChange={e=>to(e.target.value)}/><button disabled={!target.trim()} onClick={async()=>{if(await action("invite",target))to("")}}>Пригласить</button></div>
  <p>Уведомление появится в разделе игр указанного пользователя.{r.locked?" Пароль передайте отдельно.":""}</p>
  {r.sent.map(m=><div className="person" key={m}><span>{m}</span><button onClick={()=>action("revoke",m)}>Отозвать</button></div>)}
  <button className="go" onClick={()=>action("start")}>Начать матч →</button>

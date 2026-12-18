@@ -40,6 +40,7 @@ router = APIRouter()
 async def frame_generator(request: Request, authorize=None):
     """Асинхронный генератор MJPEG с кэшированием сжатия и мгновенным завершением при отключении клиента."""
     last_sent_key = None
+    face_recognition_service.subscribers += 1
     try:
         while True:
             if await request.is_disconnected() or (authorize and not await authorize()):
@@ -57,6 +58,8 @@ async def frame_generator(request: Request, authorize=None):
             await asyncio.sleep(0.035 if is_live else 0.5)
     except asyncio.CancelledError:
         return
+    finally:
+        face_recognition_service.subscribers -= 1
 
 
 @router.get("/video_feed", summary="MJPEG видеопоток с камеры")

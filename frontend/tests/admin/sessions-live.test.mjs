@@ -55,6 +55,13 @@ test('избирательный отзыв журнала, личного со�
     const other = await second.newPage()
     const journalVideo = journal.waitForRequest(request => request.url().endsWith('/journal/video_feed'), { timeout: 12000 })
     const staffLogin = staff.waitForResponse(response => response.url().endsWith('/kafedra/api/auth/argus') && response.ok())
+    const profile = await (await first.request.get(origin + '/tavern/hub/profile')).json()
+    if (!profile.nick) {
+      const assign = await first.request.post(origin + '/tavern/hub/profile', {
+        data: {action:'choose',revision:0,name:'Live'+Date.now().toString(36)}
+      })
+      assert.equal(assign.status(), 200, await assign.text())
+    }
     const catalog = game.waitForResponse(response => response.url().endsWith('/tavern/hub/catalog') && response.ok())
 
     await Promise.all([

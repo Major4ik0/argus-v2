@@ -115,6 +115,10 @@ class Computed:
     totals: dict[str, object]
 
 
+def _ratio(value, denominator):
+    return value / denominator if denominator else None
+
+
 def compute(rows: list[Row], as_of: dt.date, ns_map: dict[str, object]) -> Computed:
     """Расчётные колонки строк и итоги. rows — в порядке книги; ns_map — шифры НС (Инф.!A:B)."""
     cells: list[dict[str, object]] = []
@@ -189,32 +193,32 @@ def compute(rows: list[Row], as_of: dt.date, ns_map: dict[str, object]) -> Compu
         tot[f"O{key}"] = t["O_sum"] / t["O_n"] if t["O_n"] else None
         tot[f"AF{key}"] = t["Y"] + t["Z"] + t["AD"]
         tot[f"AG{key}"] = t["Y"] + t["AB"]
-        tot[f"AH{key}"] = (t["Y"] + t["Z"]) * 100 / t["K"]
-        tot[f"AI{key}"] = (t["Y"] + t["AA"] + t["AB"]) * 100 / t["K"]
+        tot[f"AH{key}"] = _ratio((t["Y"] + t["Z"]) * 100, t["K"])
+        tot[f"AI{key}"] = _ratio((t["Y"] + t["AA"] + t["AB"]) * 100, t["K"])
     tot["V34"] = mil["V"]
     for col in ("K", "Y", "Z", *FLAG_COLS, "AM"):
         tot[f"{col}97"] = mil[col] + civ[col]
-    tot["O97"] = (mil["O_sum"] + civ["O_sum"]) / (mil["O_n"] + civ["O_n"])
+    tot["O97"] = _ratio((mil["O_sum"] + civ["O_sum"]), (mil["O_n"] + civ["O_n"]))
     tot["AF97"] = tot["Y97"] + tot["Z97"] + tot["AD97"]
     tot["AG97"] = tot["Y97"] + tot["AB97"]
-    tot["AH97"] = (tot["Y97"] + tot["Z97"]) / tot["K97"] * 100
-    tot["AI97"] = (tot["Y97"] + tot["AA97"] + tot["AB97"]) * 100 / tot["K97"]
+    tot["AH97"] = _ratio((tot["Y97"] + tot["Z97"]) * 100, tot["K97"])
+    tot["AI97"] = _ratio((tot["Y97"] + tot["AA97"] + tot["AB97"]) * 100, tot["K97"])
 
     # итоговый блок K104:L110
     listed = tot["K97"]
     tot["K104"] = max((c["A"] for c in cells if isinstance(c["A"], int | float)), default=0)
     tot["K105"] = listed
-    tot["L104"] = listed * 100 / tot["K104"]
-    tot["L105"] = (tot["Y97"] + tot["Z97"]) * 100 / listed
+    tot["L104"] = _ratio(listed * 100, tot["K104"])
+    tot["L105"] = _ratio((tot["Y97"] + tot["Z97"]) * 100, listed)
     tot["K106"] = tot["Y97"]
-    tot["L106"] = tot["K106"] * 100 / listed
+    tot["L106"] = _ratio(tot["K106"] * 100, listed)
     up = math.ceil(listed)
     tot["K107"] = tot["Z97"]
     tot["K108"] = mil["AA"] + mil["AB"] + civ["AA"] + civ["AB"]
     tot["K109"] = tot["AC97"] + tot["AE97"] + tot["AD97"]
     tot["K110"] = tot["AJ97"]
     for r_ in ("107", "108", "109", "110"):
-        tot[f"L{r_}"] = tot[f"K{r_}"] * 100 / up
+        tot[f"L{r_}"] = _ratio(tot[f"K{r_}"] * 100, up)
     tot["F149"] = max((c["F"] for c in cells if isinstance(c.get("F"), int | float)), default=0)
     tot["G149"] = max((c["G"] for c in cells if isinstance(c.get("G"), int | float)), default=0)
 

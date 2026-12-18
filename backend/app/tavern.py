@@ -1,3 +1,5 @@
+import json
+from . import profile_api, game_profiles
 import asyncio
 import hashlib
 import hmac
@@ -279,7 +281,7 @@ async def game_session(
     async with request.app.state.game_pool.acquire(timeout=3) as conn:
         account = await conn.fetchrow(
             """
-            SELECT account.role, LOWER(account.username) AS username, session.public_id AS session_id
+            SELECT account.id, account.role, LOWER(account.username) AS username, session.public_id AS session_id
             FROM public.argus_sessions AS session
             JOIN public.argus_users AS account ON LOWER(account.username) = LOWER(session.username)
             WHERE session.token_hash = $1 AND session.expires_at > NOW()
@@ -453,12 +455,13 @@ async def game(request: Request, resource: str):
         and request.query_params.get("play") != "1"
     ):
         return RedirectResponse("/tavern/hub/", headers={"Cache-Control": "no-store"})
-    if any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
+    if resource.startswith("/") or "//" in resource or any(part in (".", "..") for part in resource.split("/")) or "\\" in resource:
         raise HTTPException(404)
     if resource in ("_health", "_manager") or resource.startswith("api/folder/"):
         raise HTTPException(404)
+    public, nick = await profile_api.identity(request)
     body = None
-    headers = {}
+    headers = {"x-argus-player": public}
     if request.method == "POST":
         _check_post(request)
         body = bytearray()
@@ -466,6 +469,15 @@ async def game(request: Request, resource: str):
             body.extend(chunk)
             if len(body) > 8192:
                 raise HTTPException(413)
+        if resource.startswith("api/"):
+            try:
+                payload = json.loads(body or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                payload.update(name=nick, playerId=public)
+                body = json.dumps(payload,ensure_ascii=False).encode()
+            except ValueError:
+                raise HTTPException(400)
         headers["Content-Type"] = "application/json"
 
     events = resource == "api/events" and request.method == "GET"
@@ -497,6 +509,18 @@ async def game(request: Request, resource: str):
         result = await client.send(upstream, stream=True)
     except httpx.RequestError:
         return unavailable()
+    if resource == "api/leaderboard" and result.status_code == 200:
+        try:
+            await result.aread()
+            data = result.json()
+        finally:
+            await result.aclose()
+        names = await asyncio.to_thread(game_profiles.names)
+        data["players"] = [dict(p, name=names[p["id"]]) for p in data["players"] if p["id"] in names]
+        for rank, player in enumerate(data["players"], 1):
+            player["rank"] = rank
+            player["id"] = "me" if player["id"] == public else ""
+        return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
     if events and result.status_code == 503:
         await result.aclose()
         return unavailable()

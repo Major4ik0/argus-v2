@@ -42,7 +42,12 @@ class JournalFaceRecognitionCamera:
 
         self.inference_lock = threading.Lock()
         self.frame_lock = threading.Lock()
-        self._lifecycle_lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
+        self.jpeg_lock = threading.Lock()
+        self.jpeg_source = self.jpeg_bytes = None
+        self.jpeg_count = self.infer_count = self.dropped = self.subscribers = 0
+        self.infer_ms = 0.0
+        self.stop_event = threading.Event()
         self.frame_queue: Queue = Queue(maxsize=1)
 
         self.running = False
@@ -116,7 +121,7 @@ class JournalFaceRecognitionCamera:
                 return (feat / norm).astype(np.float32)
             return None
         except Exception as e:
-            print(f"[Journal] Ошибка извлечения эмбеддинга из {image_path}: {e}")
+            print(f"[Journal] Ошибка извлечения эмбеддинга ({type(e).__name__})")
             return None
 
     def load_known_faces(self) -> None:
@@ -171,22 +176,7 @@ class JournalFaceRecognitionCamera:
     def _open_dedicated_camera(self):
         is_rtsp = isinstance(self.video_source, str) and self.video_source.startswith(("rtsp://", "http://", "https://"))
         if is_rtsp:
-            for transport in ("tcp", "udp"):
-                try:
-                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                        f"rtsp_transport;{transport}|fflags;nobuffer|max_delay;500000|flags;low_delay"
-                    )
-                    cap = cv2.VideoCapture(self.video_source, cv2.CAP_FFMPEG)
-                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                    if cap.isOpened():
-                        ret, frame = cap.read()
-                        if ret and frame is not None and frame.size > 0:
-                            print(f"[Journal Camera] Подключен RTSP ({transport}): {self.video_source}")
-                            return cap
-                        cap.release()
-                except Exception as e:
-                    print(f"[Journal Camera] Ошибка RTSP ({transport}): {e}")
-            return None
+            return camera_service._open_capture_device(self.video_source)
 
         backend = cv2.CAP_AVFOUNDATION if platform.system() == "Darwin" else cv2.CAP_ANY
         cap = cv2.VideoCapture(self.video_source, backend)
@@ -197,47 +187,75 @@ class JournalFaceRecognitionCamera:
         return None
 
     def capture_frames(self) -> None:
+        try:
+            self._capture()
+        finally:
+            if self.cap is not None:
+                self.cap.release()
+                self.cap = None
+
+    def _capture(self) -> None:
         frame_count = 0
         fps_start = time.time()
         last_infer_push = 0.0
+        previous = None
+        retry = .5
+        last_display = 0.0
 
         while self.running:
             now = time.time()
             has_viewer = (now - self._last_viewer_time) < 6.0
 
-            if self.uses_shared_camera():
-                # Без открытой вкладки журнала не запускаем лишнюю копию инференса поверх киоска
-                if not has_viewer:
-                    time.sleep(0.4)
+            shared = self.uses_shared_camera()
+            if shared and self.cap is not None:
+                self.cap.release()
+                self.cap = None
+            if shared:
+                if not has_viewer and not self.known_face_names:
+                    self.stop_event.wait(.4)
                     continue
-                frame = camera_service.get_raw_snapshot()
+                seq, frame = camera_service.latest_for_journal(previous)
+                if frame is None and seq is not None:
+                    self.stop_event.wait(.08)
+                    continue
+                previous = seq
                 if frame is None:
                     with self.frame_lock:
-                        self.output_frame = None
-                    time.sleep(0.25)
+                        self.raw_frame = self.output_frame = None
+                    self.stop_event.wait(.25)
                     continue
             else:
-                if not self.cap or not self.cap.isOpened():
-                    time.sleep(0.5)
+                if self.cap is None:
+                    self.cap = self._open_dedicated_camera()
+                ret, frame = self.cap.read() if self.cap is not None else (False, None)
+                if not ret or frame is None or not frame.size:
+                    if self.cap is not None:
+                        self.cap.release()
+                        self.cap = None
+                    with self.frame_lock:
+                        self.raw_frame = self.output_frame = None
+                    self.stop_event.wait(retry)
+                    retry = min(15, retry*2)
                     continue
-                ret, frame = self.cap.read()
-                if not ret or frame is None or frame.size == 0:
-                    time.sleep(0.05)
-                    continue
+                retry = .5
 
             with self.frame_lock:
-                self.raw_frame = frame.copy()
+                self.raw_frame = frame
 
             # Ограничиваем частоту подачи кадров на инференс для снижения нагрузки на CPU
             infer_interval = 0.75 if has_viewer else 1.2
-            if (now - last_infer_push) >= infer_interval and self.frame_queue.empty():
+            if (now - last_infer_push) >= infer_interval and (has_viewer or self.known_face_names):
                 try:
-                    self.frame_queue.put_nowait(frame.copy())
+                    if self.frame_queue.full():
+                        self.frame_queue.get_nowait()
+                        self.dropped += 1
+                    self.frame_queue.put_nowait((time.monotonic(),frame))
                     last_infer_push = now
                 except Exception:
                     pass
 
-            if has_viewer:
+            if has_viewer and now-last_display>=.08:
+                last_display=now
                 display = frame.copy()
                 with self.frame_lock:
                     if self.cached_boxes and (now - self.cached_boxes_time < 1.0):
@@ -255,7 +273,7 @@ class JournalFaceRecognitionCamera:
                 frame_count = 0
                 fps_start = time.time()
 
-            time.sleep(0.08 if (self.uses_shared_camera() and has_viewer) else (0.4 if self.uses_shared_camera() else 0.01))
+            self.stop_event.wait((.08 if has_viewer else .4) if shared else .01)
 
     def process_frames(self) -> None:
         frame_count = 0
@@ -264,7 +282,10 @@ class JournalFaceRecognitionCamera:
         while self.processing:
             try:
                 try:
-                    frame = self.frame_queue.get(timeout=0.2)
+                    queued,frame = self.frame_queue.get(timeout=0.2)
+                    if time.monotonic()-queued>1.5:
+                        self.dropped += 1
+                        continue
                 except Exception:
                     continue
 
@@ -282,6 +303,7 @@ class JournalFaceRecognitionCamera:
                     known_names = list(self.known_face_names)
 
                 has_known = known_matrix is not None and len(known_matrix) > 0
+                started = time.monotonic()
                 faces = vision.detect_and_align(
                     frame,
                     max_faces=3,
@@ -289,6 +311,8 @@ class JournalFaceRecognitionCamera:
                     skip_arcface=not has_known,
                 )
 
+                self.infer_count += 1
+                self.infer_ms = round((time.monotonic()-started)*1000,2)
                 detected_boxes = []
                 recognized_list: List[str] = []
                 any_unknown = False
@@ -333,7 +357,7 @@ class JournalFaceRecognitionCamera:
                 self.active_recognized_names = recognized_list
                 self.unknown_present = any_unknown and not recognized_list
 
-                if self.display_name != "Unknown":
+                if self.display_name in recognized_list:
                     now = time.time()
                     if (
                         self.display_name != self.last_detected_name
@@ -356,7 +380,7 @@ class JournalFaceRecognitionCamera:
                     fps_start = time.time()
 
             except Exception as e:
-                print(f"[Journal] Ошибка в потоке обработки: {e}")
+                print(f"[Journal] Ошибка в потоке обработки: {type(e).__name__}")
                 time.sleep(0.1)
 
     def _get_placeholder_jpeg(self) -> bytes:
@@ -379,15 +403,18 @@ class JournalFaceRecognitionCamera:
 
     def get_jpeg_frame(self) -> bytes:
         self.touch_viewer()
-        with self.frame_lock:
-            frame = self.output_frame.copy() if self.output_frame is not None else None
-        if frame is None:
-            snap = camera_service.get_raw_snapshot() if self.uses_shared_camera() else None
-            if snap is None:
+        with self.jpeg_lock:
+            with self.frame_lock:
+                frame = self.output_frame
+            if frame is None:
                 return self._get_placeholder_jpeg()
-            frame = snap
-        ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
-        return jpeg.tobytes() if ok else self._get_placeholder_jpeg()
+            if frame is not self.jpeg_source:
+                ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                if not ok:
+                    return self._get_placeholder_jpeg()
+                self.jpeg_source, self.jpeg_bytes = frame, jpeg.tobytes()
+                self.jpeg_count += 1
+            return self.jpeg_bytes
 
     def save_snapshot(self, file_path: str) -> bool:
         try:
@@ -405,13 +432,16 @@ class JournalFaceRecognitionCamera:
 
             return self._imwrite_unicode(file_path, frame_to_save)
         except Exception as e:
-            print(f"[Journal] Ошибка сохранения снимка: {e}")
+            print(f"[Journal] Ошибка сохранения снимка: {type(e).__name__}")
             return False
 
     def start_threads(self) -> None:
         if self.running:
             return
-        self.cap = None if self.uses_shared_camera() else self._open_dedicated_camera()
+        if any(t and t.is_alive() for t in (self.capture_thread, self.process_thread)):
+            raise RuntimeError("Camera still stopping")
+        self.stop_event.clear()
+        self.cap = None
         self.running = True
         self.processing = True
 
@@ -424,21 +454,24 @@ class JournalFaceRecognitionCamera:
         with self._lifecycle_lock:
             self.running = False
             self.processing = False
+            self.stop_event.set()
 
             if self.capture_thread is not None and self.capture_thread.is_alive():
-                self.capture_thread.join(timeout=1.5)
+                self.capture_thread.join(timeout=6)
             if self.process_thread is not None and self.process_thread.is_alive():
-                self.process_thread.join(timeout=1.5)
-
+                self.process_thread.join(timeout=6)
             with self.frame_lock:
-                if self.cap is not None:
-                    try:
-                        self.cap.release()
-                    except Exception:
-                        pass
-                    self.cap = None
+                self.raw_frame = self.output_frame = None
+                self.cached_boxes = []
+                self.cached_boxes_time = 0
+                self.name_history.clear()
+                self.active_recognized_names = []
 
     def change_source(self, new_source: str) -> None:
+        with self._lifecycle_lock:
+            self._change_source(new_source)
+
+    def _change_source(self, new_source):
         self.stop_threads()
         while not self.frame_queue.empty():
             try:
@@ -451,10 +484,9 @@ class JournalFaceRecognitionCamera:
 
     def save_attendance(self, name: str) -> None:
         try:
-            mark_attendance(student_name=name)
-            print(f"[Journal] Отмечен студент: {name}")
+            mark_attendance(student_name=name, automatic=True)
         except Exception as e:
-            print(f"[Journal] Ошибка сохранения посещаемости: {e}")
+            print("[Journal] Ошибка сохранения посещаемости")
 
     @staticmethod
     def _enhance_contrast(image_bgr: np.ndarray) -> np.ndarray:

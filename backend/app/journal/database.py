@@ -2,6 +2,7 @@ from ..core.time_format import local_today, local_now, iso_timestamp, utc_now
 # -*- coding: utf-8 -*-
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, date
 from typing import Optional
 
@@ -14,7 +15,7 @@ DB_NAME = os.path.join(DATA_JOURNAL_DIR, "attendance.db")
 
 def init_db(initial_admin: Optional[str] = None) -> None:
     os.makedirs(os.path.dirname(DB_NAME), exist_ok=True)
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -57,14 +58,14 @@ def init_db(initial_admin: Optional[str] = None) -> None:
 def is_user_admin(username: str) -> bool:
     if not username:
         return False
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM admins WHERE username = ?", (username.lower().strip(),))
         return cursor.fetchone() is not None
 
 
 def add_admin(username: str) -> None:
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -77,14 +78,14 @@ def add_admin(username: str) -> None:
 
 
 def get_all_admins():
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute("SELECT username, created_at FROM admins ORDER BY id ASC")
         return cursor.fetchall()
 
 
 def remove_admin(username: str) -> None:
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM admins WHERE username = ?", (username.lower().strip(),))
         conn.commit()
@@ -95,14 +96,22 @@ def mark_attendance(
     target_date: Optional[str] = None,
     status: str = "present",
     reason: Optional[str] = None,
+    *, automatic: bool = False,
 ) -> None:
     """Отметка или обновление статуса посещаемости и причины отсутствия."""
     if not target_date:
         target_date = local_today().isoformat()
     current_time = local_now().strftime("%H:%M:%S")
 
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        if automatic:
+            cursor.execute(
+                "INSERT OR IGNORE INTO attendance(student_name,date,time,status,reason) VALUES(?,?,?,?,?)",
+                (student_name,target_date,current_time,status,""),
+            )
+            return
         cursor.execute(
             "SELECT id, reason FROM attendance WHERE student_name = ? AND date = ?",
             (student_name, target_date),
@@ -131,7 +140,7 @@ def mark_attendance(
 
 def get_attendance_by_date(target_date: str, all_students: list) -> list:
     records_dict = {}
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT student_name, time, status, reason FROM attendance WHERE date = ?",
@@ -169,7 +178,7 @@ def get_attendance_by_date(target_date: str, all_students: list) -> list:
 
 
 def get_attendance_for_period(start_date: str, end_date: str) -> list:
-    with sqlite3.connect(DB_NAME) as conn:
+    with closing(sqlite3.connect(DB_NAME)) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """

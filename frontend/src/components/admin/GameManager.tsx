@@ -1,3 +1,4 @@
+import GamingProfiles from './GamingProfiles'
 import { useEffect, useState, useRef } from 'react'
 import axios from 'axios'
 import { Activity, Bell, Settings, Shield, Users } from 'lucide-react'
@@ -57,8 +58,9 @@ const tabs = [
   'Активные комнаты',
   'Защита сервера',
   'Уведомления',
+  'Игровые профили',
 ]
-const icons = [Activity, Settings, Users, Shield, Bell]
+const icons = [Activity, Settings, Users, Shield, Bell, Users]
 const box =
   'rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 p-1.5 min-w-0 max-w-full'
 const line = 'flex flex-wrap gap-2 items-center'
@@ -362,6 +364,7 @@ export default function GameManager() {
           </button>
         </div>
       )}
+      {page === 5 && <GamingProfiles />}
       {page === 0 && (
         <>
           <div className={grid}>

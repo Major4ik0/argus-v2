@@ -20,6 +20,7 @@ app="$prefix-app"
 cleanup() {
   result=$?
   if ((result)); then
+    docker logs "$app" 2>&1 | grep -E 'Exception in thread|Error:|Видеопоток активен|Потерян сигнал' | tail -15 || true
     for container in "$app" "$db" "$camera" "$sender"; do
       docker logs --tail 100 "$container" 2>&1 || true
     done
@@ -133,6 +134,53 @@ start_app() {
   launch_app
   wait_for_app
 }
+
+if [[ -n ${ARGUS_PREVIOUS_IMAGE:-} ]]; then
+  candidate=$image
+  previous=$ARGUS_PREVIOUS_IMAGE
+  test "$candidate" != "$previous"
+  image=$previous
+  start_app
+  sql -c "INSERT INTO public.argus_users (username,role,tavern_access) VALUES ('upgrade-fixture','user',true)"
+  player=$(sql -Atc "SELECT id FROM public.argus_users WHERE username='upgrade-fixture'")
+  docker exec -i "$app" python - <<'PY'
+import sqlite3
+from pathlib import Path
+assert Path("/app/VERSION").read_text().strip() == "2.2.6.9.6"
+data = Path("/app/backend/data")
+with sqlite3.connect(data/"journal/attendance.db") as db:
+    db.execute("INSERT INTO attendance(student_name,date,time,status,reason) VALUES ('Fixture','2026-01-03','09:00:00','absent','manual')")
+folder = data/"game-manager"
+folder.mkdir(exist_ok=True)
+(folder/"settings.json").write_text('{"version":1,"revision":17}')
+PY
+  for image in "$candidate" "$previous" "$candidate"; do
+    docker stop "$app" >/dev/null
+    docker rm "$app" >/dev/null
+    start_app
+    test "$player" = "$(sql -Atc "SELECT id FROM public.argus_users WHERE username='upgrade-fixture'")"
+    docker exec -i "$app" python - "$player" <<'PY'
+from pathlib import Path
+import sqlite3
+import sys
+from app import game_manager
+assert game_manager.settings.revision == 17
+with sqlite3.connect("/app/backend/data/journal/attendance.db") as db:
+    assert db.execute("SELECT status,reason,time FROM attendance WHERE student_name='Fixture'").fetchall()==[("absent","manual","09:00:00")]
+if Path("/app/VERSION").read_text().strip() != "2.2.6.9.6":
+    from app import game_profiles
+    uid = int(sys.argv[1])
+    if not game_profiles.DB.exists():
+        game_profiles.change(uid,uid,"choose",0,"Fixture")
+        game_profiles.change(uid,uid,"request",1,reason="Trial")
+    profile = game_profiles.get(uid,True)
+    assert profile["nick"]=="Fixture" and profile["request"]["status"]=="pending"
+    assert len(profile["audit"])==2 and profile["changes"]==0
+PY
+  done
+  echo 'Upgrade, rollback and second upgrade preserved account, settings, profile and attendance.'
+  exit 0
+fi
 
 if [[ ${ARGUS_SMOKE_CHECK_RECOVERY:-0} == 1 ]]; then
   sql -c 'ALTER TABLE public.studyyears RENAME TO studyyears_waiting'
@@ -395,6 +443,14 @@ SQL
     printf "INSERT INTO public.argus_users (username,role,tavern_access) VALUES ('pressure-%d','user',true);\n" "$i"
     printf "INSERT INTO public.argus_sessions (username,token_hash,expires_at) VALUES ('pressure-%d','%s',now()+interval '20 minutes');\n" "$i" "$(digest "pressure-$i")"
   done | sql >/dev/null
+  # Use the synthetic stream only, after release measurements.
+  docker exec "$app" python -c '
+from pathlib import Path
+import json
+path = Path("/app/backend/data/journal/config.json")
+config = json.loads(path.read_text()) if path.exists() else {}
+config["video_source"] = "rtsp://argus-rtsp:8554/smoke"
+path.write_text(json.dumps(config))'
   smoke_cpu=2
   for gib in 2 4; do
     docker stop "$app" >/dev/null
@@ -416,4 +472,47 @@ SQL
       grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events
     fi' | tee -a "$ARGUS_GAME_REPORT"
   done
+  # Stop only the synthetic publisher. Require actual frame sequence recovery.
+  docker stop -t 2 "$sender" >/dev/null
+  docker exec -i "$app" python - <<'PY'
+import json,time,urllib.request
+req=urllib.request.Request("http://127.0.0.1:8000/journal/api/status",
+                           headers={"Cookie":"argus_session=smoke-root-token"})
+for _ in range(35):
+    with urllib.request.urlopen(req,timeout=4) as response:
+        source=json.load(response)["source_metrics"]
+    if not source["connected"]:
+        break
+    time.sleep(1)
+else:
+    raise RuntimeError("Signal loss not detected")
+PY
+  docker start "$sender" >/dev/null
+  docker exec -i "$app" python - <<'PY'
+import json,time,urllib.request
+req=urllib.request.Request("http://127.0.0.1:8000/journal/api/status",
+                           headers={"Cookie":"argus_session=smoke-root-token"})
+last = None
+for _ in range(60):
+    with urllib.request.urlopen(req,timeout=4) as response:
+        source=json.load(response)["source_metrics"]
+    if source["connected"] and source["age_ms"] is not None and source["age_ms"] < 2000:
+        if last is not None and source["seq"] > last:
+            print("RTSP restored",source)
+            break
+        last=source["seq"]
+    time.sleep(1)
+else:
+    raise RuntimeError("Stream not restored")
+PY
+  seconds=20
+  if [[ ${ARGUS_VISION_HOUR:-0} == 1 ]] || {
+    [[ ${GITHUB_EVENT_NAME:-} == pull_request ]] && git log -1 --format=%s HEAD^2 | grep -Fq '[vision-soak]'
+  }; then
+    seconds=3610
+  fi
+  sql -c "UPDATE public.argus_sessions SET expires_at=now()+interval '90 minutes' WHERE username='smoke-root'"
+  docker run --pull never --rm --name "$app-load" --network "$network" --entrypoint python -i \
+    "$image" - "$app" "$seconds" <"$script_dir/vision-soak.py" | tee -a "$ARGUS_GAME_REPORT"
+  test "$(docker inspect --format '{{.State.OOMKilled}}' "$app")" = false
 fi

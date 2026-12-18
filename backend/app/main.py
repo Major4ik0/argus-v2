@@ -112,9 +112,9 @@ async def lifespan(app: FastAPI):
                             actor_role="system",
                             action_type=event_type,
                             entity_type="camera",
-                            entity_id=str(face_recognition_service.camera_source),
+                            entity_id="Vision",
                             level="error",
-                            details={"message": detail, "camera_source": str(face_recognition_service.camera_source)},
+                            details={"message": detail, "camera_source": "Vision"},
                         )
             except Exception as exc:
                 logger.debug("Ошибка записи сбоя камеры в аудит: %s", exc)
@@ -163,6 +163,10 @@ async def lifespan(app: FastAPI):
 
     try:
         async with game_metrics.lifespan(), tavern_lifespan(app), cs_lifespan(app), session_maintenance(), network_maintenance():
+            if vision_mode == "embedded":
+                from .journal.main import cam as journal_cam
+                if journal_cam.known_face_names:
+                    await asyncio.to_thread(journal_cam.ensure_started)
             yield
     finally:
         if pending_vision is not None:
@@ -174,10 +178,10 @@ async def lifespan(app: FastAPI):
     if vision_mode == "embedded":
         try:
             from .journal.main import cam as journal_cam
-            journal_cam.stop_threads()
+            await asyncio.to_thread(journal_cam.stop_threads)
         except Exception:
             pass
-        face_recognition_service.stop()
+        await asyncio.to_thread(face_recognition_service.stop)
     await close_db_pool()
 
 
@@ -393,6 +397,7 @@ except Exception as e:
     logger.warning(f"Модуль электронного журнала не подключен: {e}")
 
 
+app.add_middleware(game_metrics.PortalPriority)
 app.add_middleware(NetworkMiddleware)
 
 # Монтирование статики React для офлайн Docker-образа

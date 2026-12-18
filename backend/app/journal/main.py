@@ -1,4 +1,5 @@
 from ..core.time_format import local_today
+from ..services.camera import camera_service
 # -*- coding: utf-8 -*-
 import os
 import json
@@ -302,12 +303,22 @@ async def recognition_status(request: Request):
     if not user:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     cam.touch_viewer()
+    fresh = time.time() - cam.cached_boxes_time < 3
     return {
-        "recognized_names": cam.active_recognized_names,
-        "display_name": cam.display_name,
-        "unknown_present": cam.unknown_present,
+        "recognized_names": cam.active_recognized_names if fresh else [],
+        "display_name": cam.display_name if fresh else "Unknown",
+        "unknown_present": cam.unknown_present if fresh else False,
         "capture_fps": round(cam.capture_fps, 1),
         "process_fps": round(cam.process_fps, 1),
+        "source_metrics": camera_service.capture_metrics(),
+        "reader_alive": bool(cam.capture_thread and cam.capture_thread.is_alive()),
+        "vision_subscribers": getattr(camera_service, "subscribers", 0),
+        "vision_jpeg": getattr(camera_service, "jpeg_count", 0),
+        "vision_inferences": getattr(camera_service, "inference_count", 0),
+        "vision_ms": getattr(camera_service, "inference_ms", 0),
+        "queue_depth": cam.frame_queue.qsize(), "dropped": cam.dropped,
+        "subscribers": cam.subscribers, "jpeg_count": cam.jpeg_count,
+        "inferences": cam.infer_count, "infer_ms": round(cam.infer_ms, 1),
         "shared_camera": cam.uses_shared_camera(),
     }
 
@@ -321,14 +332,28 @@ async def video_feed(request: Request):
     if not account["permissions"].get("can_view_journal"):
         return JSONResponse({"error": "forbidden"}, status_code=403)
 
-    cam.ensure_started()
+    await asyncio.to_thread(cam.ensure_started)
     cam.touch_viewer()
 
     async def generate():
+        cam.subscribers += 1
+        try:
+            async for chunk in frames():
+                yield chunk
+        finally:
+            cam.subscribers -= 1
+
+    async def frames():
+        previous = None
         with watch(account["username"], account["session_id"]) as signal:
             authorize = stream_authorizer(token, account["username"], "can_view_journal", signal)
             while not await request.is_disconnected() and await authorize():
-                frame_bytes = cam.get_jpeg_frame()
+                cam.touch_viewer()
+                frame_bytes = await asyncio.to_thread(cam.get_jpeg_frame)
+                if previous is frame_bytes:
+                    await asyncio.sleep(.066)
+                    continue
+                previous = frame_bytes
                 yield (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
@@ -357,7 +382,7 @@ async def index(request: Request, selected_date: Optional[str] = None, token: Op
                             secure=request.url.scheme == "https", path="/")
         return response
 
-    cam.ensure_started()
+    await asyncio.to_thread(cam.ensure_started)
     cam.touch_viewer()
 
     if not selected_date:
@@ -488,7 +513,7 @@ async def upload_page(request: Request):
     if not _is_journal_admin(user):
         return _redirect(request, "/")
 
-    cam.ensure_started()
+    await asyncio.to_thread(cam.ensure_started)
     cam.touch_viewer()
 
     base = _base_prefix(request)
@@ -533,7 +558,7 @@ async def capture_student(request: Request, name: str = Form(...)):
     if forbidden or not _is_journal_admin(user):
         return _redirect(request, "/")
 
-    cam.ensure_started()
+    await asyncio.to_thread(cam.ensure_started)
     clean_name = name.strip().replace("/", "_").replace("\\", "_")
     student_dir = os.path.join(UPLOAD_DIR, clean_name)
     os.makedirs(student_dir, exist_ok=True)

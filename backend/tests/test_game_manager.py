@@ -6,7 +6,7 @@ from datetime import datetime
 
 import httpx
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from fastapi import FastAPI
@@ -61,6 +61,10 @@ class GameManagerTests(unittest.TestCase):
     def test_revision(self):
         app = FastAPI()
         app.include_router(gm.router)
+        db = AsyncMock()
+        db.fetchval.return_value = 7
+        db.fetch.return_value = []
+        app.dependency_overrides[gm.get_db_connection] = lambda: db
         app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
             "owner", role="root"
         )
@@ -140,6 +144,15 @@ class GameManagerTests(unittest.TestCase):
             g.check(dict(cpu=60, ram=50), t)
         assert not gm.limited
 
+    def test_loop_latency(self):
+        guard = Protection()
+        for t in (1, 33):
+            guard.check(dict(cpu=10, ram=20, loop_ms=220), t)
+        self.assertIn("cs", gm.limited)
+        for t in (40, 102):
+            guard.check(dict(cpu=10, ram=20, loop_ms=5), t)
+        self.assertFalse(gm.limited)
+
     def test_legacy_config(self):
         old = gm.Settings().model_dump()
         old.pop("revision")
@@ -177,6 +190,10 @@ class GameManagerTests(unittest.TestCase):
     def test_permissions(self):
         app = FastAPI()
         app.include_router(gm.router)
+        db = AsyncMock()
+        db.fetchval.return_value = 7
+        db.fetch.return_value = []
+        app.dependency_overrides[gm.get_db_connection] = lambda: db
         actor = AuthenticatedUser("test", role="root")
         app.dependency_overrides[get_current_user] = lambda: actor
 
@@ -187,6 +204,10 @@ class GameManagerTests(unittest.TestCase):
             ) as c:
                 r = await c.get("games")
                 assert r.status_code == 200
+                db.fetchval.return_value = None
+                for path in ("games", "games/profiles", "games/profiles/1"):
+                    self.assertEqual((await c.get(path)).status_code, 403)
+                db.fetchval.return_value = 7
                 actor.is_active = False
                 self.assertEqual((await c.get("games")).status_code, 403)
                 actor.is_active = True

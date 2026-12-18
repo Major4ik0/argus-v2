@@ -110,6 +110,19 @@ jobs:
           ARGUS_SMOKE_CHECK_RECOVERY: '1'
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
+      - name: Check upgrade and rollback using the previous release
+        if: github.event_name == 'pull_request' && steps.version.outputs.tag == 'v2.2.6.9.7'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARGUS_PREVIOUS_IMAGE: argus-v2:v2.2.6.9.6
+        run: |
+          gh release download v2.2.6.9.6 --pattern argus_v2.2.6.9.6.tar.gz --dir "$RUNNER_TEMP"
+          unset GH_TOKEN
+          archive="$RUNNER_TEMP/argus_v2.2.6.9.6.tar.gz"
+          echo "cc00bff75a5230c6472276134c655ca27eed2f91a52cc9f45545cf1d6b46042a  $archive" | sha256sum -c -
+          docker load -i "$archive"
+          bash scripts/smoke-docker-release.sh "argus-v2:${{ steps.version.outputs.tag }}"
+
       - name: Save and checksum the tested image
         shell: bash
         env:
