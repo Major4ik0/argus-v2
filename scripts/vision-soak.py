@@ -42,6 +42,7 @@ async def main():
                 else:
                     raise RuntimeError("No fresh frames during warmup")
                 start = time.monotonic()
+                initial = min(counts)
                 assert first["shared_camera"] and first["subscribers"] == n
                 while time.monotonic()-start < runtime:
                     await asyncio.sleep(min(15, runtime))
@@ -55,7 +56,11 @@ async def main():
                           jpeg=row["jpeg_count"]-first["jpeg_count"],min_frames=min(counts),
                           source=row["source_metrics"],fps=row["capture_fps"],drops=row["dropped"],inferences=row["inferences"],
                           **{k:metrics.get(k) for k in ("cpu","used","loop_ms")})),flush=True)
-                assert min(counts) >= 3 and row["jpeg_count"]>first["jpeg_count"]
+                # A placeholder or a decoder that only drains its probe buffer must fail.
+                elapsed = time.monotonic() - start
+                assert row["source_metrics"]["seq"]-first["source_metrics"]["seq"] >= 3*elapsed
+                assert min(counts)-initial >= 2.5*elapsed
+                assert 2.5*elapsed <= row["jpeg_count"]-first["jpeg_count"] <= 6*elapsed
             finally:
                 for t in tasks:
                     t.cancel()

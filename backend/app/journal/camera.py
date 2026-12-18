@@ -176,14 +176,7 @@ class JournalFaceRecognitionCamera:
     def _open_dedicated_camera(self):
         is_rtsp = isinstance(self.video_source, str) and self.video_source.startswith(("rtsp://", "http://", "https://"))
         if is_rtsp:
-            cap = cv2.VideoCapture(self.video_source, cv2.CAP_FFMPEG, [
-                cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500,
-                cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2500,
-            ])
-            if cap.isOpened():
-                return cap
-            cap.release()
-            return None
+            return camera_service._open_capture_device(self.video_source)
 
         backend = cv2.CAP_AVFOUNDATION if platform.system() == "Darwin" else cv2.CAP_ANY
         cap = cv2.VideoCapture(self.video_source, backend)

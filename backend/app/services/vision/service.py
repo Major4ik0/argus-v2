@@ -524,10 +524,11 @@ class FaceRecognitionCamera:
             try:
                 if "OPENCV_FFMPEG_CAPTURE_OPTIONS" not in os.environ:
                     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                        "rtsp_transport;tcp|rw_timeout;5000000"
+                        "rtsp_transport;tcp|analyzeduration;500000|probesize;32768|rw_timeout;5000000"
                     )
                 cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
-                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500,
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+                    cv2.CAP_PROP_N_THREADS, 1,
                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
                 ])
                 if cap and cap.isOpened():
