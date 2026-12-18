@@ -42,10 +42,10 @@
         const list = await api("rooms");
         el("rooms").replaceChildren();
         if (!list.length)
-            el("rooms").textContent = "Открытых комнат пока нет.";
+            el("rooms").textContent = "Комнат пока нет.";
         for (const r of list) {
             const row = document.createElement("p");
-            row.textContent = r.name + " · " + r.players + "/20 ";
+            row.textContent = r.name + " · " + r.players + "/" + r.seats + " ";
             row.append(button(r.private ? "Войти по коду" : "Войти", () => { var _a; const code = (_a = codes.get(r.id)) !== null && _a !== void 0 ? _a : (r.private ? prompt("Код комнаты") : ""); if (code !== null)
                 join(r.id, code); }));
             el("rooms").append(row);

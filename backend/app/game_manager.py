@@ -92,6 +92,8 @@ class CS(Policy):
 
 
 class Arena(Policy):
+    rooms: int = Field(default=4, ge=1, le=8)
+    seats: int = Field(default=20, ge=1, le=20)
     players: int = Field(default=20, ge=1, le=64)
     bots: int = Field(default=3, ge=0, le=8)
     idle: int = Field(default=30, ge=5, le=600)
@@ -150,18 +152,20 @@ categories = critical + [
 
 class Alerts(Model):
     enabled: bool = True
+    arena: bool = True
     cs: bool = True
     tavern: bool = True
     only: bool = False
     repeat: int = Field(default=300, ge=1, le=86400)
     start: str = Field(default="00:00", pattern=clock)
     end: str = Field(default="00:00", pattern=clock)
+    arenaEvents: list[str] = Field(default=critical, max_length=len(categories))
     csEvents: list[str] = Field(default=critical, max_length=len(categories))
     tavernEvents: list[str] = Field(default=critical, max_length=len(categories))
 
     @model_validator(mode="after")
     def known(self):
-        if set(self.csEvents + self.tavernEvents) - set(categories):
+        if set(self.csEvents + self.tavernEvents + self.arenaEvents) - set(categories):
             raise ValueError("events")
         return self
 
@@ -182,19 +186,37 @@ read_errors = []
 def load():
     for name in ("settings.json", "backup.json"):
         try:
-            return Settings.model_validate_json((directory / name).read_bytes())
+            common=json.loads((directory / name).read_bytes())
+            # Older versions reject unknown policy fields. Keep their file format.
+            extra=directory / ("arena-" + name)
+            if extra.exists():
+                extension=json.loads(extra.read_bytes())
+                common["arena"]=extension["arena"]
+                common.setdefault("alerts",{}).update(extension["alerts"])
+            return Settings.model_validate(common)
         except FileNotFoundError:
             continue
-        except (ValueError, OSError) as exc:
+        except (ValueError, TypeError, KeyError, OSError) as exc:
             read_errors.append((name, type(exc).__name__))
     return Settings()
 
 
 def write(name, value):
     directory.mkdir(exist_ok=True, parents=True)
+    if isinstance(value, Settings):
+        # The arena settings file is independent of the legacy games' configuration.
+        extra=value.model_dump(include={"arena":True,"alerts":{"arena","arenaEvents"}})
+        write_json("arena-"+name,json.dumps(extra).encode())
+        payload=value.model_dump_json(exclude={"arena":True,"alerts":{"arena","arenaEvents"}})
+    else:
+        payload=value.model_dump_json()
+    write_json(name,payload.encode())
+
+
+def write_json(name, data):
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
         try:
-            f.write(value.model_dump_json().encode())
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
             os.replace(f.name, directory / name)
@@ -207,7 +229,7 @@ lock = asyncio.Lock()
 
 
 class Notice(Model):
-    game: Game
+    game: Literal["cs", "tavern", "arena"]
     time: str = Field(max_length=40)
     title: str = Field(max_length=64)
     count: int = Field(default=1, gt=0)
@@ -524,6 +546,8 @@ async def save(body: Settings, actor=Depends(require_root)):
         for g in games:
             if getattr(body, g).enabled != getattr(settings, g).enabled:
                 raise HTTPException(409, "Состояние изменилось. Обновите настройки")
+        if "arena" not in body.model_fields_set:
+            body=body.model_copy(update={"arena":settings.arena})
         await persist(body, actor)
     for g in games:
         if g in clients:

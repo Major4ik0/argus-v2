@@ -47,6 +47,7 @@ WORKDIR /app
 
 # Системные библиотеки для OpenCV
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    libseccomp2 \
     libgl1 \
     libglib2.0-0 \
     tini \

@@ -124,7 +124,16 @@ impl World {
                     }
                 }
             }
+            let anchor = self.bodies.values().find(|b| b.owner == owner).copied();
             for b in self.bodies.values_mut().filter(|b| b.owner == owner) {
+                if let Some(first) = anchor {
+                    if first.id != b.id && self.tick >= b.merge_at.max(first.merge_at) {
+                        let distance = b.distance(first).max(1.);
+                        let fraction = (4. / distance).min(1.);
+                        b.x += (first.x - b.x) * fraction;
+                        b.y += (first.y - b.y) * fraction;
+                    }
+                }
                 let speed = 12. / (b.mass as f32 / 45.).max(1.).powf(0.22);
                 b.x = (b.x + p.dx * speed).clamp(0., EDGE);
                 b.y = (b.y + p.dy * speed).clamp(0., EDGE);

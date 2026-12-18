@@ -24,6 +24,8 @@ struct Arena {
     tickets: HashMap<String, Ticket>,
     bots: u32,
     total: usize,
+    room_cap: usize,
+    seat_cap: usize,
 }
 struct Room {
     name: String,
@@ -71,14 +73,14 @@ fn token() -> String {
 }
 async fn rooms(State(state): State<Shared>) -> Json<Value> {
     let a = state.lock().unwrap();
-    Json(json!(a.rooms.iter().map(|(id,r)|json!({"id":id,"name":r.name,"private":!r.code.is_empty(),"players":r.users.len()})).collect::<Vec<_>>()))
+    Json(json!(a.rooms.iter().map(|(id,r)|json!({"id":id,"name":r.name,"private":!r.code.is_empty(),"players":r.users.len(),"seats":a.seat_cap})).collect::<Vec<_>>()))
 }
 async fn create(
     State(state): State<Shared>,
     Json(req): Json<Create>,
 ) -> Result<Json<Value>, StatusCode> {
     let mut a = state.lock().unwrap();
-    if a.rooms.len() >= 4 {
+    if a.rooms.len() >= a.room_cap {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     if req.name.trim().is_empty() || req.name.chars().count() > 40 {
@@ -114,6 +116,9 @@ async fn issue(
 ) -> Result<Json<Value>, StatusCode> {
     let mut a = state.lock().unwrap();
     let r = a.rooms.get(&req.room).ok_or(StatusCode::NOT_FOUND)?;
+    if r.world.tick >= DURATION {
+        return Err(StatusCode::CONFLICT);
+    }
     if r.code != req.code {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -154,6 +159,7 @@ async fn session(mut sock: WebSocket, state: Shared, t: Ticket) {
         let mut a = state.lock().unwrap();
         let used: usize = a.rooms.values().map(|r| r.users.len()).sum();
         let total = a.total;
+        let seats = a.seat_cap;
         if a.rooms
             .iter()
             .any(|(id, r)| id != &t.room && r.users.contains_key(&t.user))
@@ -170,7 +176,7 @@ async fn session(mut sock: WebSocket, state: Shared, t: Ticket) {
             s.online = true;
             s.id
         } else {
-            if used >= total || r.users.len() >= 20 {
+            if used >= total || r.users.len() >= seats {
                 return;
             }
             let id = r.next;
@@ -240,10 +246,10 @@ fn maintain(a: &mut Arena) {
                 false
             }
         });
+        if r.world.tick == DURATION {
+            return r.empty.elapsed() < Duration::from_secs(3);
+        }
         if r.users.values().any(|s| s.online) {
-            if r.world.tick == DURATION {
-                return r.empty.elapsed() < Duration::from_secs(3);
-            }
             r.empty = Instant::now();
             r.world.step();
                     if r.world.tick==DURATION {
@@ -278,6 +284,8 @@ async fn main() -> std::io::Result<()> {
         rooms: BTreeMap::new(),
         tickets: HashMap::new(),
         bots: limit("ARENA_BOTS", 3, 8) as u32,
+        room_cap: limit("ARENA_ROOMS", 4, 8),
+        seat_cap: limit("ARENA_SEATS", 20, 20),
         total: limit("ARENA_PLAYERS", 20, 64),
     }));
     let clock = state.clone();

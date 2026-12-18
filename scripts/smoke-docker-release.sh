@@ -146,7 +146,7 @@ if [[ -n ${ARGUS_PREVIOUS_IMAGE:-} ]]; then
   docker exec -i "$app" python - <<'PY'
 import sqlite3
 from pathlib import Path
-assert Path("/app/VERSION").read_text().strip() == "2.2.6.9.6"
+assert Path("/app/VERSION").read_text().strip() == "2.2.6.9.7"
 data = Path("/app/backend/data")
 with sqlite3.connect(data/"journal/attendance.db") as db:
     db.execute("INSERT INTO attendance(student_name,date,time,status,reason) VALUES ('Fixture','2026-01-03','09:00:00','absent','manual')")
@@ -154,6 +154,7 @@ folder = data/"game-manager"
 folder.mkdir(exist_ok=True)
 (folder/"settings.json").write_text('{"version":1,"revision":17}')
 PY
+  upgraded=0
   for image in "$candidate" "$previous" "$candidate"; do
     docker stop "$app" >/dev/null
     docker rm "$app" >/dev/null
@@ -170,13 +171,31 @@ with sqlite3.connect("/app/backend/data/journal/attendance.db") as db:
 if Path("/app/VERSION").read_text().strip() != "2.2.6.9.6":
     from app import game_profiles
     uid = int(sys.argv[1])
-    if not game_profiles.DB.exists():
+    if not game_profiles.identity(uid):
         game_profiles.change(uid,uid,"choose",0,"Fixture")
         game_profiles.change(uid,uid,"request",1,reason="Trial")
     profile = game_profiles.get(uid,True)
     assert profile["nick"]=="Fixture" and profile["request"]["status"]=="pending"
     assert len(profile["audit"])==2 and profile["changes"]==0
 PY
+    if [[ $image == "$candidate" ]]; then
+      docker exec -i "$app" python - "$upgraded" "$player" <<'PYCODE'
+import sys
+from app.cell_arena import skins
+uid=int(sys.argv[2])
+with skins.connection(True) as db:
+    if sys.argv[1]=="0":
+        assert len(skins.listing(db))==5
+        texture,thumb=db.execute("SELECT texture,thumb FROM images LIMIT 1").fetchone()
+        skins.put(db,"fixture","Fixture",texture,thumb)
+        skins.choose(db,uid,"fixture")
+        skins.delete(db,"starter-space")
+    else:
+        assert skins.selected(db,uid)["id"]=="fixture"
+        assert {s["id"] for s in skins.listing(db)}=={"fixture","starter-lava","starter-ice","starter-carbon","starter-earth"}
+PYCODE
+      upgraded=1
+    fi
   done
   echo 'Upgrade, rollback and second upgrade preserved account, settings, profile and attendance.'
   exit 0
@@ -514,5 +533,10 @@ PY
   sql -c "UPDATE public.argus_sessions SET expires_at=now()+interval '90 minutes' WHERE username='smoke-root'"
   docker run --pull never --rm --name "$app-load" --network "$network" --entrypoint python -i \
     "$image" - "$app" "$seconds" <"$script_dir/vision-soak.py" | tee -a "$ARGUS_GAME_REPORT"
+  if [[ ${ARGUS_ARENA_SECONDS:-0} -gt 0 ]]; then
+    sql -c "UPDATE public.argus_sessions SET expires_at=now()+interval '90 minutes' WHERE username='smoke-root' OR username LIKE 'pressure-%'"
+    docker run --pull never --rm --name "$app-load" --network "$network" --entrypoint python -i \
+      -e DB_HOST=argus-db "$image" - "$app" "$ARGUS_ARENA_SECONDS" <"$script_dir/cell-arena/portal_load.py" | tee -a "$ARGUS_GAME_REPORT"
+  fi
   test "$(docker inspect --format '{{.State.OOMKilled}}' "$app")" = false
 fi

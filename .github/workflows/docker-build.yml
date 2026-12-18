@@ -12,6 +12,8 @@ on:
       - install.sh
       - scripts/package-offline.sh
       - compose.cs.yaml
+      - cell-arena/**
+      - scripts/cell-arena/**
       - cs/**
       - scripts/smoke-docker-release.sh
       - scripts/measure-docker-smoke.py
@@ -85,6 +87,7 @@ jobs:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ARGUS_SMOKE_METRICS_FILE: ${{ runner.temp }}/argus-smoke-metrics.json
           ARGUS_GAME_SCALE: ${{ steps.experiments.outputs.scale }}
+          ARGUS_ARENA_SECONDS: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/cell-arena-rust' && '3600' || '0' }}
           ARGUS_GAME_REPORT: ${{ runner.temp }}/game-pressure.log
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
@@ -111,15 +114,15 @@ jobs:
         run: bash scripts/smoke-docker-release.sh "argus-v2:$RELEASE_TAG"
 
       - name: Check upgrade and rollback using the previous release
-        if: github.event_name == 'pull_request' && steps.version.outputs.tag == 'v2.2.6.9.7'
+        if: github.event_name == 'pull_request' && steps.version.outputs.tag == 'v2.2.6.9.8'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARGUS_PREVIOUS_IMAGE: argus-v2:v2.2.6.9.6
+          ARGUS_PREVIOUS_IMAGE: argus-v2:v2.2.6.9.7
         run: |
-          gh release download v2.2.6.9.6 --pattern argus_v2.2.6.9.6.tar.gz --dir "$RUNNER_TEMP"
+          gh release download v2.2.6.9.7 --pattern argus_v2.2.6.9.7.tar.gz --dir "$RUNNER_TEMP"
           unset GH_TOKEN
-          archive="$RUNNER_TEMP/argus_v2.2.6.9.6.tar.gz"
-          echo "cc00bff75a5230c6472276134c655ca27eed2f91a52cc9f45545cf1d6b46042a  $archive" | sha256sum -c -
+          archive="$RUNNER_TEMP/argus_v2.2.6.9.7.tar.gz"
+          echo "c8e21c861548f1622e6b4148a8ed95ee1091669792f308c22bed1677f4b471f4  $archive" | sha256sum -c -
           docker load -i "$archive"
           bash scripts/smoke-docker-release.sh "argus-v2:${{ steps.version.outputs.tag }}"
 

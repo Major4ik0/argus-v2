@@ -28,8 +28,8 @@ async function gallery(){
 const codes=new Map<string,string>()
 async function rooms(){
     const list=await api("rooms");el("rooms").replaceChildren()
-    if(!list.length)el("rooms").textContent="Открытых комнат пока нет."
-    for(const r of list){const row=document.createElement("p");row.textContent=r.name+" · "+r.players+"/20 ";
+    if(!list.length)el("rooms").textContent="Комнат пока нет."
+    for(const r of list){const row=document.createElement("p");row.textContent=r.name+" · "+r.players+"/"+r.seats+" ";
         row.append(button(r.private?"Войти по коду":"Войти",()=>{const code=codes.get(r.id)??(r.private?prompt("Код комнаты"):"");if(code!==null)join(r.id,code)}));el("rooms").append(row)}
 }
 el("create").onsubmit=e=>{e.preventDefault();guard(async()=>{

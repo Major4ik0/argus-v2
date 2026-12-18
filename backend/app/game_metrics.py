@@ -148,12 +148,13 @@ async def measure_loop():
 
 
 async def monitor():
+    from .cell_arena import gateway
     guard = Protection()
     while True:
         try:
             m = await asyncio.to_thread(
                 sample,
-                dict(app=os.getpid(), **{g: s.get("pid") for g, s in gm.state.items()}),
+                dict(app=os.getpid(), arena=gateway.process_pid, **{g: s.get("pid") for g, s in gm.state.items()}),
             )
             if len(lag) >= 20:
                 m["loop_ms"] = sorted(lag)[(95*len(lag)-1)//100]
