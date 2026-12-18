@@ -23,4 +23,3 @@ class Ratios(unittest.TestCase):
         self.assertIsNone(totals(civ)["AI34"])
         self.assertEqual(totals(civ)["AH97"], 0)
         self.assertEqual(totals(mil, civ)["AH97"], 50)
-

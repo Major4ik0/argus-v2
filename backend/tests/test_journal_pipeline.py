@@ -64,4 +64,3 @@ class Journal(unittest.TestCase):
         self.assertEqual((cam.infer_count,cam.dropped),(1,1))
         self.assertGreater(cam.cached_boxes_time,0)
         service.vision.detect_and_align.assert_called_once()
-

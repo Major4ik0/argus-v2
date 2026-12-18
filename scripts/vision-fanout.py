@@ -34,4 +34,3 @@ for count in (1, 4, 8):
         for viewer in range(count):
             assert get_jpeg_frame(camera) == b"jpeg"
     print(count, "viewers", frame.encodes, "encodes")
-

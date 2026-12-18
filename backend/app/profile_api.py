@@ -54,4 +54,3 @@ async def act(uid,actor,body,root=False):
         raise HTTPException(409,"Ник занят или заявка уже существует")
     except ValueError as exc:
         raise HTTPException(409,str(exc))
-

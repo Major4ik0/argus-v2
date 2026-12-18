@@ -74,4 +74,3 @@ def migrate(approved):
 
 if __name__ == "__main__":
     print(migrate(json.loads(Path(sys.argv[1]).read_text("utf-8-sig")) if len(sys.argv)>1 else {}))
-

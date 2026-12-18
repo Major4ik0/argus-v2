@@ -137,4 +137,3 @@ def directory():
 def names():
     with connection() as db:
         return dict(db.execute("SELECT public,nick FROM profiles"))
-

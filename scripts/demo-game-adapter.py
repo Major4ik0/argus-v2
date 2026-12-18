@@ -41,4 +41,3 @@ def demo():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home, patch.object(store,"DB",Path(home)/"demo.sqlite"):
         demo()
-

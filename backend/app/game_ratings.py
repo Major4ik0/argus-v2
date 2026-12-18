@@ -85,4 +85,3 @@ def boards(uid, catalog, admin=False):
     for g in catalog:
         board.setdefault(str(g["id"]),dict(title=g["title"],players=None))
     return dict(games=board,unresolved=unknown)
-

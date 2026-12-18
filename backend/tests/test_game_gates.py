@@ -60,4 +60,3 @@ class Gates(unittest.IsolatedAsyncioTestCase):
             rename = await client.post(route,json=dict(action="choose",revision=2,name="PlayerTwo"))
             self.assertEqual(rename.status_code,200)
             self.assertEqual(await game_hub.profile_api.identity(request),(original[0],"PlayerTwo"))
-

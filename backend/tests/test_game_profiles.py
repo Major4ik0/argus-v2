@@ -112,4 +112,3 @@ class Profiles(unittest.TestCase):
         self.assertEqual(result["games"]["cs"]["players"][0]["points"],1016)
         self.assertEqual(result["unresolved"],[dict(game="cs",legacy="unknown")])
         self.assertNotIn("unknown",str(ratings.boards(1,[])))
-
