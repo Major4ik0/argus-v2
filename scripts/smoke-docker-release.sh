@@ -20,6 +20,7 @@ app="$prefix-app"
 cleanup() {
   result=$?
   if ((result)); then
+    docker logs "$app" 2>&1 | grep -E 'Exception in thread|Error:|Видеопоток активен|Потерян сигнал' | tail -15 || true
     for container in "$app" "$db" "$camera" "$sender"; do
       docker logs --tail 100 "$container" 2>&1 || true
     done
@@ -425,7 +426,9 @@ path.write_text(json.dumps(config))'
     fi' | tee -a "$ARGUS_GAME_REPORT"
   done
   seconds=20
-  if [[ ${ARGUS_VISION_HOUR:-0} == 1 ]]; then
+  if [[ ${ARGUS_VISION_HOUR:-0} == 1 ]] || {
+    [[ ${GITHUB_EVENT_NAME:-} == pull_request ]] && git log -1 --format=%s HEAD^2 | grep -Fq '[vision-soak]'
+  }; then
     seconds=3610
   fi
   sql -c "UPDATE public.argus_sessions SET expires_at=now()+interval '90 minutes' WHERE username='smoke-root'"

@@ -524,11 +524,11 @@ class FaceRecognitionCamera:
             try:
                 if "OPENCV_FFMPEG_CAPTURE_OPTIONS" not in os.environ:
                     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                        "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|rw_timeout;5000000"
+                        "rtsp_transport;tcp|rw_timeout;5000000"
                     )
                 cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
                     cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500,
-                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2500,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
                 ])
                 if cap and cap.isOpened():
                     try:
@@ -687,7 +687,7 @@ class FaceRecognitionCamera:
         self._process_thread = None
 
         if cap_t and cap_t.is_alive():
-            cap_t.join(timeout=5)
+            cap_t.join(timeout=6)
         if proc_t and proc_t.is_alive():
             proc_t.join(timeout=2.5)
 
@@ -824,7 +824,7 @@ class FaceRecognitionCamera:
 
                     if not ret or frame is None or frame.size == 0:
                         consecutive_failures += 1
-                        fail_limit = 50 if has_received_first_frame else 100
+                        fail_limit = 2 if isinstance(source, str) and "://" in source else 50
                         if consecutive_failures >= fail_limit:
                             logger.warning(f"[Камера] Потерян сигнал источника 'Vision', переподключение...")
                             self._camera_connected = False
@@ -1217,6 +1217,11 @@ class FaceRecognitionCamera:
         write_shared_frames_to_disk(self.path_images, jpeg_bytes, is_live, raw)
         self._last_shared_write_key = key
         self._last_shared_write_ts = now
+
+    def capture_metrics(self):
+        with self.frame_lock:
+            return dict(seq=self._frame_seq, running=self._running, connected=self._camera_connected,
+                        age_ms=round((time.monotonic()-self._capture_at)*1000) if self._capture_at else None)
 
     def latest_for_journal(self, previous):
         # Published frames are replaced, never drawn onto. Consumers own overlays.

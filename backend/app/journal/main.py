@@ -310,6 +310,8 @@ async def recognition_status(request: Request):
         "unknown_present": cam.unknown_present if fresh else False,
         "capture_fps": round(cam.capture_fps, 1),
         "process_fps": round(cam.process_fps, 1),
+        "source_metrics": camera_service.capture_metrics(),
+        "reader_alive": bool(cam.capture_thread and cam.capture_thread.is_alive()),
         "vision_subscribers": getattr(camera_service, "subscribers", 0),
         "vision_jpeg": getattr(camera_service, "jpeg_count", 0),
         "vision_inferences": getattr(camera_service, "inference_count", 0),

@@ -32,11 +32,19 @@ async def main():
             runtime = duration if n==8 else 10
             tasks = [asyncio.create_task(viewer(i)) for i in range(n)]
             try:
-                await asyncio.sleep(2)
-                first = await sample("/journal/api/status")
+                for attempt in range(45):
+                    await asyncio.sleep(1)
+                    first = await sample("/journal/api/status")
+                    if min(counts) >= 3 and first["subscribers"] == n:
+                        break
+                    if attempt % 5 == 0:
+                        print("warming", first["source_metrics"], first["reader_alive"], counts, flush=True)
+                else:
+                    raise RuntimeError("No fresh frames during warmup")
+                start = time.monotonic()
                 assert first["shared_camera"] and first["subscribers"] == n
                 while time.monotonic()-start < runtime:
-                    await asyncio.sleep(min(15, runtime-2))
+                    await asyncio.sleep(min(15, runtime))
                     for task in tasks:
                         if task.done():
                             task.result()
@@ -45,7 +53,7 @@ async def main():
                     metrics = (await sample("/api/v1/admin/games"))["metrics"]
                     print(json.dumps(dict(seconds=round(time.monotonic()-start),viewers=n,
                           jpeg=row["jpeg_count"]-first["jpeg_count"],min_frames=min(counts),
-                          fps=row["capture_fps"],drops=row["dropped"],inferences=row["inferences"],
+                          source=row["source_metrics"],fps=row["capture_fps"],drops=row["dropped"],inferences=row["inferences"],
                           **{k:metrics.get(k) for k in ("cpu","used","loop_ms")})),flush=True)
                 assert min(counts) >= 3 and row["jpeg_count"]>first["jpeg_count"]
             finally:
