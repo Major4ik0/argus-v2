@@ -29,6 +29,7 @@ from . import game_manager as gm
 from .api.v1.live_access import active_account
 from .core import database
 from .core.security import ARGUS_SESSION_COOKIE, extract_argus_token
+from .game_permissions import GAME_SUPERVISOR, game_role, can_manage_games
 from .game_hub_ui import ASSETS as STATUS_ASSETS
 from .game_hub_ui import game_page
 from .services.admin_service import token_digest
@@ -285,9 +286,10 @@ async def game_session(
             FROM public.argus_sessions AS session
             JOIN public.argus_users AS account ON LOWER(account.username) = LOWER(session.username)
             WHERE session.token_hash = $1 AND session.expires_at > NOW()
-              AND account.is_active AND account.tavern_access;
+              AND account.is_active AND (account.tavern_access OR LOWER(account.username) = $2);
             """,
             session_hash,
+            GAME_SUPERVISOR,
         )
         if account is None:
             raise HTTPException(404, headers=STATUS_HEADERS)
@@ -297,7 +299,7 @@ async def game_session(
             if check_restrictions
             else None
         )
-        return account["role"], restriction
+        return game_role(account["role"], account["username"]), restriction
 
 
 def _signature(token: str, expires: str) -> str:
@@ -325,7 +327,7 @@ async def require_tavern_manager_session(request: Request) -> None:
     role, _ = await game_session(
         request, _validated_grant_hash(request), check_restrictions=False
     )
-    if role != "root":
+    if not can_manage_games(role):
         raise HTTPException(
             403, "Недостаточно прав для управления играми", headers=STATUS_HEADERS
         )
@@ -359,7 +361,7 @@ async def require_tavern_access(request: Request) -> str:
 async def access_status(request: Request):
     role, restriction = await game_session(request, _validated_grant_hash(request))
     return JSONResponse(
-        {**(restriction or {"blocked": False}), "can_manage": role == "root"},
+        {**(restriction or {"blocked": False}), "can_manage": can_manage_games(role)},
         headers=STATUS_HEADERS,
     )
 
@@ -369,7 +371,7 @@ async def restriction_page(request: Request):
     role, restriction = await game_session(request, _validated_grant_hash(request))
     if not restriction:
         return RedirectResponse("/tavern/hub/", headers=STATUS_HEADERS)
-    return game_page("restricted.html", STATUS_HEADERS, manager=role == "root")
+    return game_page("restricted.html", STATUS_HEADERS, manager=can_manage_games(role))
 
 
 @router.get("/access-ui/{asset}")

@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .api.v1.game_restrictions import same_origin
-from .core.security import require_root
+from .game_permissions import GAME_SUPERVISOR, require_game_supervisor
 from .core.database import get_db_connection
 from . import profile_api, game_profiles, game_ratings
 from .core.time_format import ARGUS_TIMEZONE, local_now
@@ -25,15 +25,9 @@ from .core.time_format import ARGUS_TIMEZONE, local_now
 directory = Path(__file__).resolve().parents[1] / "data/game-manager"
 
 
-def active_root(user=Depends(require_root)):
-    if user.role != "root" or not user.is_active:
-        raise HTTPException(403)
-    return user
-
-
 router = APIRouter(
     prefix="/api/v1/admin/games",
-    dependencies=[Depends(active_root)],
+    dependencies=[Depends(require_game_supervisor)],
     include_in_schema=False,
 )
 games = ("cs", "tavern")
@@ -436,10 +430,11 @@ async def _sync(g, command):
     return True
 
 
-async def profile_admin(actor=Depends(active_root), conn=Depends(get_db_connection)):
+async def profile_admin(actor=Depends(require_game_supervisor), conn=Depends(get_db_connection)):
     uid = await conn.fetchval(
-        "SELECT id FROM public.argus_users WHERE lower(username)=lower($1) AND role='root' AND is_active",
+        "SELECT id FROM public.argus_users WHERE lower(username)=lower($1) AND (role='root' OR lower(username)=$2) AND is_active",
         actor.username,
+        GAME_SUPERVISOR,
     )
     if uid is None:
         raise HTTPException(403)
@@ -504,7 +499,7 @@ async def snapshot(response: Response, actor=Depends(profile_admin), conn=Depend
 
 
 @router.put("", dependencies=[Depends(same_origin)])
-async def save(body: Settings, actor=Depends(require_root)):
+async def save(body: Settings, actor=Depends(require_game_supervisor)):
     async with lock:
         if (
             "revision" not in body.model_fields_set
@@ -566,7 +561,7 @@ class Command(Model):
 
 
 @router.post("/{game}", dependencies=[Depends(same_origin)])
-async def execute(game: Game, body: Command, actor=Depends(require_root)):
+async def execute(game: Game, body: Command, actor=Depends(require_game_supervisor)):
     action = body.action
     if action == "test":
         reason = event(game, "Тест")

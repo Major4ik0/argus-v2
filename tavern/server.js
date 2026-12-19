@@ -35,6 +35,7 @@ function removeRoom(room){
   for(const client of clients)if(client.room===room)client.res.end();
 }
 let policy={rooms:100,seats:8,players:800,matches:100,create:true,join:true};
+const social=proxyKey?require('./social').createSocial({rooms,connected:id=>[...clients].some(c=>!c.res.destroyed&&c.player?.ratingId===id&&!c.player.bot),file:path.join(process.env.TAVERN_DATA_DIR||path.join(__dirname,'data','leaderboard'),'social.json'),policy:()=>policy}):null;
 const active=r=>!['finished','lobby'].includes(r.phase);
 const people=()=>[...rooms.values()].flatMap(r=>r.players).filter(p=>!p.bot).length;
 function manage({policy:next,command:c,ack}){
@@ -184,6 +185,18 @@ function localRequest(req){
   return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)&&['localhost','127.0.0.1','[::1]'].includes(host);
 }
 function endFolderSession(data){for(const c of [...clients])if(c.kind==='folder'&&c.data.code===data.code&&c.data.token===data.token){c.res.end();clients.delete(c);}}
+function leaveRoom(room,player){
+  if(room.phase==='lobby'){
+    room.players=room.players.filter(p=>p.id!==player.id);
+    if(room.host===player.id)room.host=room.players[0]?.id||null;
+    if(!room.players.length)removeRoom(room);
+  }else{
+    player.bot=true;player.name=player.name.replace(/ · бот$/,'')+' · бот';
+    if(room.phase==='recruit'&&player.health>0)engine.botTurn(room,player);
+  }
+  for(const c of [...clients])if(c.player?.id===player.id){c.res.end();clients.delete(c);}
+  if(rooms.has(room.code)){engine.tick(room);broadcast(room);}
+}
 async function changeSettings(data,browse=false){
   if(settingsBusy)throw new Error('Выбор папки уже выполняется.');if(clients.size)throw new Error('Сначала выйдите из комнаты, чтобы сменить способ подключения.');settingsBusy=true;
   try{
@@ -236,6 +249,10 @@ const server=http.createServer(async(req,res)=>{
     if(url.pathname.startsWith('/api/')&&req.method==='POST') {
       const data=await readBody(req);
       if(proxyKey&&(!data.playerId||data.playerId!==req.headers["x-argus-player"]))return respond(res,403,{error:"Профиль недоступен"});
+      if(url.pathname==='/api/social'){
+        if(!social)return respond(res,404,{error:'Доступно через АРГУС.'});
+        respond(res,200,social.handle(data.playerId,validName(data.name),data));return;
+      }
       if(isFolder){
         if(url.pathname==='/api/create'){const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;respond(res,200,await folder.create(validName(data.name),seconds,data.features,data.playerId));return;}
         if(url.pathname==='/api/join'){respond(res,200,await folder.request('join',{code:String(data.code||'').trim().toUpperCase(),name:validName(data.name),playerId:data.playerId}));return;}
@@ -255,8 +272,11 @@ const server=http.createServer(async(req,res)=>{
       }
       if(url.pathname==='/api/join') {
         const room=rooms.get(String(data.code||'').trim().toUpperCase());if(!room)throw new Error('Комната не найдена. Проверьте код.');
-        if(!policy.join||people()>=policy.players||room.players.length>=policy.seats)throw Error("Нет мест");
+        const previous=data.switchFrom?credentials(data.switchFrom,req):null;
+        if(previous?.room===room)throw Error('Вы уже в этой комнате.');
+        if(!policy.join||(!previous&&people()>=policy.players)||room.players.length>=policy.seats)throw Error("Нет мест");
         const player=engine.addPlayer(room,validName(data.name),data.playerId);broadcast(room);
+        if(previous)leaveRoom(previous.room,previous.player);
         if(people()===policy.players)notice("Лимит игроков");
         respond(res,200,{code:room.code,token:player.token,state:engine.view(room,player)});return;
       }
@@ -270,12 +290,7 @@ const server=http.createServer(async(req,res)=>{
         engine.tick(room);broadcast(room);respond(res,200,{ok:true});return;
       }
       if(url.pathname==='/api/leave') {
-        if(room.phase==='lobby') {
-          room.players=room.players.filter(p=>p.id!==player.id);if(room.host===player.id)room.host=room.players[0]?.id||null;
-          if(!room.players.length)removeRoom(room);
-        } else {player.bot=true;player.name=player.name.replace(/ · бот$/,'')+' · бот';if(room.phase==='recruit'&&player.health>0)engine.botTurn(room,player);}
-        for(const c of [...clients])if(c.player.id===player.id){c.res.end();clients.delete(c);}
-        if(rooms.has(room.code)){engine.tick(room);broadcast(room);}respond(res,200,{ok:true});return;
+        leaveRoom(room,player);respond(res,200,{ok:true});return;
       }
       respond(res,404,{error:'Нет такого действия.'});return;
     }
