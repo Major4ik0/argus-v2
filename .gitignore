@@ -25,3 +25,4 @@ test_venv/
 .env
 .env.*
 !.env.example
+cell-arena/target/

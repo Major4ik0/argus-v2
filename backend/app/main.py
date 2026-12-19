@@ -28,6 +28,7 @@ from .api.v1.admin import (
 from .services.admin_service import AdminService
 from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
+from .cell_arena import gateway as cell_arena
 from .game_hub import router as game_hub_router
 from .services.session_manager import session_maintenance
 from .services.network_policy import NetworkMiddleware, network_maintenance, policy as network_policy
@@ -162,7 +163,7 @@ async def lifespan(app: FastAPI):
         await start_vision_when_ready(db_module.pool)
 
     try:
-        async with game_metrics.lifespan(), tavern_lifespan(app), cs_lifespan(app), session_maintenance(), network_maintenance():
+        async with cell_arena.lifespan(), game_metrics.lifespan(), tavern_lifespan(app), cs_lifespan(app), session_maintenance(), network_maintenance():
             if vision_mode == "embedded":
                 from .journal.main import cam as journal_cam
                 if journal_cam.known_face_names:
@@ -273,6 +274,7 @@ async def server_time():
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(game_hub_router)
+app.include_router(cell_arena.router)
 app.include_router(game_manager.router)
 app.include_router(cs_router)
 app.include_router(tavern_router)

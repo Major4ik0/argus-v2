@@ -267,6 +267,7 @@ export default function GameManager() {
   ) as (Row & { g: Game })[]
   return (
     <div className="grid gap-4 text-sm min-w-0">
+      <a className="admin-button" href="/tavern/cell-arena/manage/">Cell Arena · Скины и настройки</a>
       <div className={line}>
         {tabs.map((t, i) => {
           const Icon = icons[i]

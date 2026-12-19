@@ -1,0 +1,13 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cell Arena · Управление</title><link rel="stylesheet" href="../asset/arena.css"><script defer src="../asset/skins.js"></script></head><body><main>
+<nav><a href="/tavern/hub/">← Игры</a><button id="theme">Сменить тему</button></nav>
+<h1>Cell Arena</h1><p role="status" id="status"></p><section><h2>Параметры игры</h2><form id="policy">
+<label><input type="checkbox" id="enabled">Приём игроков</label><label><input type="checkbox" id="visible">Показывать в каталоге</label>
+<label><input type="checkbox" id="force">Завершать активные партии при закрытии</label>
+<label>Комнат <input id="rooms" type="number" min="1" max="8" required></label><label>Мест в комнате <input id="seats" type="number" min="1" max="20" required></label><label>Игроков всего <input id="players" type="number" min="1" max="64" required></label><label>Ботов на комнату <input id="bots" type="number" min="0" max="8" required></label>
+<label>Остановка после выхода, с <input id="idle" type="number" min="5" max="600" required></label>
+<label><input type="checkbox" id="scheduled">Расписание (Москва)</label><label>Окна, по одному в строке: день 0–6, начало, конец <textarea id="windows" placeholder="0 09:00 18:00"></textarea></label><button>Сохранить</button></form></section>
+<section><h2>Скины</h2><p id="usage"></p><label>Поиск <input id="search" type="search"></label><div id="catalog"></div>
+<label>Заводской комплект <select id="starter"><option value="all">Все пять скинов</option></select></label> <button id="restore">Восстановить</button></section>
+<section><h2>Загрузка</h2><p>PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, AVIF и HEIC/HEIF. До 10 МиБ на файл, до 8 файлов за раз. Поддерживается статический SVG с геометрией и градиентами. Текст, стили CSS и внешние ресурсы недоступны.</p>
+<div id="drop"><label>Перетащите или выберите изображения <input id="files" type="file" multiple></label></div><div id="queue"></div><button id="upload">Загрузить очередь</button></section>
+<section><h2>Назначение аккаунту</h2><form id="assign"><label>ID аккаунта <input id="uid" type="number" min="1" required></label><select aria-label="Скин" id="choice"></select><button>Применить</button></form></section></main></body></html>
