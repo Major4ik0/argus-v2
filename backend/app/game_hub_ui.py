@@ -11,8 +11,10 @@ def game_page(
     *,
     manager: bool = True,
     cs_available: bool = False,
+    tavern_editor: bool = False,
 ) -> HTMLResponse:
     page = (ASSETS / filename).read_text(encoding="utf-8")
+    page = page.replace("<!-- tavern-editor -->", '<a class="button secondary" href="/tavern/editor.html">Редактор карт</a>' if tavern_editor else "")
     if filename == "index.html":
         from . import game_manager as gm
 

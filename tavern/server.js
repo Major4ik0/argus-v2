@@ -20,6 +20,7 @@ const clients = new Set();
 const publicDir = path.join(__dirname, 'public');
 const port = Number(process.env.PORT || 3210);
 const proxyKey = process.env.TAVERN_ARGUS_PROXY_KEY;
+const editor = proxyKey && process.env.TAVERN_EDITOR_DIR ? require('./editor').create(process.env.TAVERN_EDITOR_DIR) : null;
 const roomDir=proxyKey && process.env.TAVERN_ROOM_DIR;
 const savedActivity=new WeakMap();
 const outbox = proxyKey ? new (require('../game-runtime/outbox.cjs').Outbox)(
@@ -174,9 +175,10 @@ function broadcast(room) {
 function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter(i=>i&&i.family==='IPv4'&&!i.internal).map(i=>'http://'+i.address+':'+port);
 }
-async function readBody(req) {
-  let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new Error('Слишком большой запрос.');}
-  try{return JSON.parse(body||'{}');}catch{throw new Error('Некорректный запрос.');}
+async function readBody(req,limit=8192) {
+  const chunks=[];let length=0;
+  for await(const chunk of req){length+=chunk.length;if(length>limit)throw new Error('Слишком большой запрос.');chunks.push(chunk);}
+  try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('Некорректный запрос.');}
 }
 function validName(name) {const value=String(name||'').trim().replace(/[\x00-\x1f]/g,'').slice(0,20);if(!value)throw new Error('Введите имя игрока.');return value;}
 function localRequest(req){
@@ -224,6 +226,21 @@ const server=http.createServer(async(req,res)=>{
     if(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`){respond(res,403,{error:'Используйте адрес самой игры.'});return;}
     if(url.pathname.startsWith('/api/'))await ready;
     const local=localRequest(req),isFolder=folder?.info.mode==='folder';
+    const managedPath=url.pathname.startsWith('/api/editor/')||['/editor.html','/editor.css'].includes(decodeURIComponent(url.pathname));
+    if(managedPath&&(!editor||req.headers['x-tavern-manager']!=='1')){
+      respond(res,404,{error:'Страница не найдена.'});return;
+    }
+    if(url.pathname==='/api/editor/catalog'&&req.method==='POST'){
+      const request=await readBody(req,1410000);
+      if(request.save===true&&([...rooms.values()].some(room=>room.phase!=='finished')||isFolder)){
+        respond(res,409,{error:'Дождитесь окончания матчей и закройте открытые комнаты перед сохранением.'});return;
+      }
+      respond(res,200,request.save===true?editor.save(request):editor.read(request.group));return;
+    }
+    if(url.pathname==='/game-config.js'&&req.method==='GET'){
+      res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      res.end('globalThis.TAVERN_GAME_OVERRIDES='+JSON.stringify(editor?.configuration()||{})+';');return;
+    }
     if(url.pathname==='/api/info'){respond(res,200,{addresses:proxyKey?[]:lanAddresses(),version:VERSION,local,canBrowse:local&&process.platform==='win32',...(local?folder.info:{mode:isFolder?'folder':'lan',folderReady:false,folder:''})});return;}
     if(url.pathname.startsWith('/api/folder/')&&req.method==='POST'){
       if(!local){respond(res,403,{error:'Выбирайте папку через Start.cmd на своём компьютере.'});return;}
@@ -263,7 +280,8 @@ const server=http.createServer(async(req,res)=>{
       }
       if(url.pathname==='/api/create') {
         if(!policy.create||!policy.join||people()>=policy.players||rooms.size>=policy.rooms)throw new Error('Слишком много комнат. Создание временно недоступно.');
-        const name=validName(data.name);const seconds=[45,75,120].includes(Number(data.seconds))?Number(data.seconds):75;
+        const name=validName(data.name);const defaultSeconds=engine.rules.seconds;
+        const seconds=[45,75,120,defaultSeconds].includes(Number(data.seconds))?Number(data.seconds):defaultSeconds;
         let code;do{code=crypto.randomBytes(3).toString('hex').slice(0,5).toUpperCase();}while(rooms.has(code));
         const room=engine.room(code,seconds,Math.random,data.features);const player=engine.addPlayer(room,name,data.playerId);room.created=Date.now();checkpoint(room);rooms.set(code,room);notice("Создание комнаты");
         if(rooms.size===policy.rooms)notice("Лимит комнат");
@@ -296,15 +314,18 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.method!=='GET'&&req.method!=='HEAD'){respond(res,405,{error:'Метод не поддерживается.'});return;}
     const name=url.pathname==='/'?'index.html':decodeURIComponent(url.pathname).replace(/^\//,'');
-    const target=path.resolve(publicDir,name);
-    if(!target.startsWith(publicDir+path.sep)||!mime[path.extname(target)]){respond(res,404,{error:'Страница не найдена.'});return;}
+    const customArt=editor?.artPath(name),target=customArt||path.resolve(publicDir,name);
+    if(['editor.html','editor.css'].includes(path.relative(publicDir,target).toLowerCase())&&(!editor||req.headers['x-tavern-manager']!=='1')){
+      respond(res,404,{error:'Страница не найдена.'});return;
+    }
+    if((!customArt&&!target.startsWith(publicDir+path.sep))||!mime[path.extname(target)]){respond(res,404,{error:'Страница не найдена.'});return;}
     let stat;try{stat=await fs.promises.stat(target);}catch(error){if(error.code==='ENOENT'){respond(res,404,{error:'Файл не найден.'});return;}throw error;}
     if(!stat.isFile()){respond(res,404,{error:'Файл не найден.'});return;}
     res.writeHead(200,{'Content-Type':mime[path.extname(target)],'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"});
     if(req.method==='HEAD')res.end();else require('node:stream').pipeline(fs.createReadStream(target),res,error=>{
       if(error&&error.code!=='ERR_STREAM_PREMATURE_CLOSE')console.error('Tavern file stream',error.code);
     });
-  } catch(error){if(!res.headersSent)respond(res,400,{error:error.message});else res.end();}
+  } catch(error){if(!res.headersSent)respond(res,error.status||400,{error:error.message});else res.end();}
 });
 server.requestTimeout=15000;
 if(proxyKey)setInterval(()=>{

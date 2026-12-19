@@ -27,7 +27,7 @@ exports.create=(H,clone)=>{
  }
  function cost(r,p){const h=definition(r,p),s=S(p);let value=h.cost||0;if(h.id==='elise-starseeker')value+=s.totalUses||0;if(h.id==='patches-the-pirate')value=Math.max(0,value-(s.piratesDiscount||0));if(['farseer-nobundo','heistbaron-togwaggle','kerrigan-queen-of-blades'].includes(h.id))value=Math.max(0,value-(s.discount||0));return H.season().powerCost(r,p,value,h.effect);}
  function available(r,p){const h=definition(r,p),s=S(p);return !(h.id==='the-great-akazamzarak'&&(H.season().bonus(p,'betterSecrets','discoverCount')>0?content().pools.betterSecrets:content().pools.secrets).every(n=>(s.secrets||[]).includes(n)))&&!h.duosOnly&&!h.passive&&!(h.minTier&&p.tier<h.minTier)&&!(h.minRound&&r.round<h.minRound)&&!(s.nextPowerRound>r.round)&&!(h.once&&s.totalUses)&&!(h.maxTotal&&s.totalUses>=h.maxTotal)&&(p.powerUses||0)<((h.uses||1)+H.season().bonus(p,'extraPowerUsesPerTurn','extra'))&&!(h.id==='galewing'&&s.flight)&&!(p.decisions||[]).some(d=>d.kind==='heroChoice'&&d.slotKey===p._activePower);}
- function initialize(r,p){const h=heroOf(p),s=S(p);p.health=h.id==='patchwerk'?60:h.health||30;p.heroMaxHealth=p.health;p.armor=h.armor||0;s.acquiredRound=r.round||1;
+ function initialize(r,p){const h=heroOf(p),s=S(p);p.health=h.health||30;p.heroMaxHealth=p.health;p.armor=h.armor||0;s.acquiredRound=r.round||1;
   if(h.id==='millhouse-manastorm')p.upgrade++;
   const starter={ 'the-curator':59202,'nzoth':67213,'sneed':123014,'jim-raynor':118684,'kerrigan-queen-of-blades':120359 }[h.id];
   if(starter){const u=make(r,starter);if(p.board.length<7)p.board.push(u);else give(r,p,u);H.own(p,u);if(h.id==='jim-raynor')s.shipUid=u.uid;}
@@ -106,7 +106,7 @@ exports.create=(H,clone)=>{
   let pair;if(h.id==='zephrys-the-great'){const list=[...p.board,...p.hand].filter(u=>!u.golden&&H.catalog[u.id]);pair=list.find(u=>list.filter(t=>t.id===u.id).length===2);if(!pair)fail('Нужны две одинаковые обычные карты.');}
   if(h.id==='lord-barov'&&!H.pairings(r).some(([a,b])=>a.id!==p.id&&b.id!==p.id&&b.id!=='ghost'))fail('Нет доступного боя для ставки.');
   p.gold-=price;p.stats.spent+=price;p.powerUses++;s.totalUses=(s.totalUses||0)+1;p.powerUsed=p.powerUses>=((h.uses||1)+H.season().bonus(p,'extraPowerUsesPerTurn','extra'));
-  const remove=(destroy=false)=>{const at=p.board.indexOf(target);p.board.splice(at,1);release(r,target);if(destroy)H.minions().recruitDeath(r,p,target);};
+  const remove=()=>{const at=p.board.indexOf(target);p.board.splice(at,1);release(r,target);};
   switch(h.id){
    case 'george-the-fallen':key(target,'shield');break;
    case 'the-lich-king':key(target,'reborn');target.tempReborn=true;break;
@@ -141,7 +141,7 @@ exports.create=(H,clone)=>{
    case 'teron-gorefiend':s.teronUid=target.uid;s.teronRound=r.round;break;
    case 'tavish-stormpike':s.tavishCard=copy(target);s.tavishRound=r.round;p.shop[p.shop.indexOf(target)]=null;release(r,target);break;
    case 'yshaarj':s.yshaarjRound=r.round;break;
-   case 'the-jailer':remove(true);give(r,p,ordinary(r,p,'undead'));break;
+   case 'the-jailer':H.minions().destroyRecruitMinion(r,p,target);give(r,p,ordinary(r,p,'undead'));break;
    case 'millificent-manastorm':{const a=H.discoverOptions(r,p.tier,false,'mech',c=>c.keywords.includes('magnetic'));if(a.length){p.discoveries.push(a);p.discoveryModes.push({zone:'hand'});}break;}
    case 'alexstrasza':{const opts=H.discoverOptions(r,p.tier,false,'dragon');if(opts.length){p.discoveries.push(opts);p.discoveryModes.push({zone:'hand'});}break;}
    case 'queen-azshara':{const opts=H.discoverOptions(r,p.tier,false,'naga');if(opts.length){p.discoveries.push(opts);p.discoveryModes.push({zone:'hand'});}break;}

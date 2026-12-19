@@ -96,10 +96,10 @@ class GameDetails(BaseModel):
 
 @protected.get("")
 @protected.get("/")
-async def hub_page(request: Request):
+async def hub_page(request: Request, role: str = Depends(require_tavern_access)):
     cs = getattr(request.app.state, "cs", None)
     return game_page("index.html", {**PRIVATE_HEADERS, "Content-Security-Policy": HUB_CSP},
-                     cs_available=bool(cs and cs[2].returncode is None))
+                     cs_available=bool(cs and cs[2].returncode is None), tavern_editor=can_manage_games(role))
 
 
 @protected.get("/assets/{name}")

@@ -15,9 +15,9 @@
   function own(u){
     const text=u.text||'';
     return {
-      deathrattle:/предсмертный\s+хрип\s*:/iu.test(text)||u.effect==='fish'||!!u.deathEffects?.length||!!u.deathrattle,
+      deathrattle:/предсмертный\s+хрип\s*:/iu.test(text)||u.effect==='fish'||!!u.deathEffects?.length||!!u.deathrattle||u.editorAbility?.trigger==='death',
       rally:!!u.rally||/боевой\s+раж\s*:/iu.test(text),
-      endTurn:!!u.endTurn||/в\s+конце\s+(?:вашего\s+)?хода(?=\s|[.,:!?]|$)/iu.test(text)||/^end(?:Attack|Self|Tribe|TribeBig|Consume|Coin)$/.test(u.effect||'')
+      endTurn:!!u.endTurn||/в\s+конце\s+(?:вашего\s+)?хода(?=\s|[.,:!?]|$)/iu.test(text)||/^end(?:Attack|Self|Tribe|TribeBig|Consume|Coin)$/.test(u.effect||'')||u.editorAbility?.trigger==='end'
     };
   }
   function create(data){

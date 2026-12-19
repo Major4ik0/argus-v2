@@ -25,7 +25,7 @@ exports.create=H=>{
  const give=(r,p,u)=>H.give(r,p,u);
  const clone=(r,u,plain=false)=>H.powers().clone(r,u,plain,!plain);
  const perm=(p,u,a,h)=>{buff(u,a,h);const original=p.board.find(t=>t.uid===u.uid);if(u.inCombat&&original&&original!==u){buff(original,a,h);}};
- function golden(r,p,u){if(!u||u.golden)return;const c=H.catalog[u.id];buff(u,u.creationBaseAttack??c?.attack??0,u.creationBaseHealth??c?.health??0);u.golden=true;u.rewarded=true;H.minions().stateBonus(u,p);}
+ function golden(r,p,u,{rewarded=!p.shop.includes(u)}={}){if(!u||u.golden)return;const c=H.catalog[u.id];buff(u,u.creationBaseAttack??c?.attack??0,u.creationBaseHealth??c?.health??0);u.golden=true;u.rewarded=rewarded;H.minions().stateBonus(u,p);}
  function spell(r,p,predicate=()=>true){const list=H.spells.filter(s=>s.shopEligible!==false&&s.tier<=p.tier&&(!s.requiresTribe||r.activeTribes.includes(s.requiresTribe))&&predicate(s));const s=pick(r,list);return s?H.spell(r,s.id):null;}
  const spellcraft=(r,p)=>{const a=H.spells.filter(s=>s.subtype==='spellcraft');const c=pick(r,a);return c?H.spell(r,c.id):null;};
  function giveSpells(r,p,count=1,predicate=()=>true){for(let i=0;i<count;i++)give(r,p,spell(r,p,predicate));}
@@ -89,7 +89,7 @@ exports.create=H=>{
    }
    case 'destroyUndeadForGold':{
     const t=team.find(c=>c.uid===data.args.target);
-    team.splice(team.indexOf(t),1);release(r,t);H.minions().recruitDeath(r,p,t);p.gold+=q.gold;break;
+    H.minions().destroyRecruitMinion(r,p,t);p.gold+=q.gold;break;
    }
    case 'strikeHealthiestEnemy':forCount(amount,()=>{const t=alive(ctx.enemy||[]).sort((a,b)=>b.health-a.health)[0];if(t)ctx.hit?.(t,u.attack,u);});break;
    case 'recruitCat':{
@@ -464,7 +464,7 @@ exports.create=H=>{
   }
   if(mode.disableMorph)u.disableMorph=true;if(mode.reborn)key(u,'reborn');
   if(mode.setStats){u.attack=mode.setStats.attack;u.health=mode.setStats.health;}
-  if(mode.zone==='transform'){const list=mode.location==='hand'?p.hand:mode.location==='shop'?p.shop:p.board,target=list.find(t=>t?.uid===mode.targetUid);if(target){const uid=target.uid,a=target.attack,h=target.health;release(r,target);if(mode.golden)golden(r,p,u);Object.assign(target,u,{uid});if(mode.keepStats){target.attack=a;target.health=h;}}else release(r,u);return true;}
+  if(mode.zone==='transform'){const list=mode.location==='hand'?p.hand:mode.location==='shop'?p.shop:p.board,target=list.find(t=>t?.uid===mode.targetUid);if(target){const uid=target.uid,a=target.attack,h=target.health;release(r,target);if(mode.golden)golden(r,p,u,{rewarded:list!==p.shop});Object.assign(target,u,{uid});if(mode.keepStats){target.attack=a;target.health=h;}}else release(r,u);return true;}
   if(mode.zone==='crew'){const ship=p.board.find(t=>t.uid===mode.targetUid);release(r,u);u.copies=0;u.poolCopies={};if(ship)S(ship).crew=u;return true;}return false;
  }
  function activate(r,p,u,args={}){

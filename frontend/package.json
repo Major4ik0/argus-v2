@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "tavern:build": "vite build --config vite.tavern.config.mjs",
     "lint": "oxlint",
     "preview": "vite preview",
     "sandbox:test": "npm run sandbox:unit && npm run sandbox:headless && npm run sandbox:browser",

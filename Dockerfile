@@ -6,7 +6,7 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+RUN npm run build && npm run tavern:build
 
 # -------------------------------------------------------------
 # Этап 1б: Интерфейс приложения 12 кафедры (папка kafedra/), адрес /kafedra/
@@ -66,6 +66,7 @@ COPY backend/ /app/backend/
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
 COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY tavern/ /app/tavern/
+COPY --from=frontend-builder /app/tavern/public/react-client.js /app/tavern/public/react-client.js
 COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=cs-runtime /app/cs/ /app/cs/
 RUN ln -s /cs-assets/vendor /app/cs/vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset /app/cs/public/$asset; done

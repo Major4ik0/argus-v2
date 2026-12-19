@@ -33,12 +33,19 @@ from .game_permissions import GAME_SUPERVISOR, game_role, can_manage_games
 from .game_hub_ui import ASSETS as STATUS_ASSETS
 from .game_hub_ui import game_page
 from .services.admin_service import token_digest
+from .services.ad_auth import authenticate_ad
 from .services.game_restrictions import active_restriction
 from .services.live_access import watch
 
 router = APIRouter(prefix="/tavern", include_in_schema=False)
 GRANT_COOKIE = "argus_tavern"
 GRANT_SECONDS = 12 * 60 * 60
+EDITOR_COOKIE = "argus_tavern_editor"
+EDITOR_SECONDS = 30 * 60
+EDITOR_ATTEMPT_WINDOW = 5 * 60
+EDITOR_ATTEMPT_LIMIT = 5
+EDITOR_ATTEMPTS: dict[str, tuple[float, int]] = {}
+
 ENTRY_PHRASE = b"Hearstone top 123"
 GRANT_KEY = secrets.token_bytes(32)
 GAME_PORT = 3210
@@ -231,6 +238,7 @@ async def _node_lifespan(app):
         "TAVERN_PROFILE_DIR": str(data / "profile"),
         "TAVERN_DATA_DIR": str(data / "leaderboard"),
         "TAVERN_ROOM_DIR": str(data / "rooms"),
+        "TAVERN_EDITOR_DIR": str(data / "editor"),
         "TAVERN_OPEN_BROWSER": "0",
         "TAVERN_ARGUS_PROXY_KEY": proxy_key,
     }
@@ -376,7 +384,7 @@ async def restriction_page(request: Request):
 
 @router.get("/access-ui/{asset}")
 async def access_ui(request: Request, asset: str):
-    if asset in ("hub.css", "hub.js"):
+    if asset in ("hub.css", "hub.js", "editor-login.js"):
         await require_tavern_manager_session(request)
     elif asset in ("restricted.css", "restricted.js", "access-watch.js"):
         await game_session(
@@ -395,6 +403,64 @@ def _check_post(request: Request) -> None:
         != "application/json"
     ):
         raise HTTPException(415)
+
+
+class EditorLogin(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _editor_signature(request: Request, expires: str) -> str:
+    token = request.cookies.get(ARGUS_SESSION_COOKIE, "")
+    return hmac.new(GRANT_KEY, f"editor:{expires}:{token}".encode(), hashlib.sha256).hexdigest()
+
+
+def _editor_unlocked(request: Request) -> bool:
+    expires, _, signature = request.cookies.get(EDITOR_COOKIE, "").partition(".")
+    return bool(
+        expires.isascii() and expires.isdecimal() and len(expires) <= 12
+        and int(expires) > time.time()
+        and hmac.compare_digest(_editor_signature(request, expires).encode(), signature.encode())
+    )
+
+
+@router.get("/editor-login")
+async def editor_login_page(request: Request):
+    await require_tavern_manager_session(request)
+    if _editor_unlocked(request):
+        return RedirectResponse("/tavern/editor.html", headers=STATUS_HEADERS)
+    return FileResponse(STATUS_ASSETS / "editor-login.html", headers=STATUS_HEADERS)
+
+
+@router.post("/editor-login", status_code=204)
+async def editor_login(body: EditorLogin, request: Request):
+    _check_post(request)
+    origin = request.headers.get("origin")
+    if origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}":
+        raise HTTPException(403, headers=STATUS_HEADERS)
+    await require_tavern_manager_session(request)
+    username = request.state.game_account["username"]
+    now = time.monotonic()
+    for login, (until, _) in list(EDITOR_ATTEMPTS.items()):
+        if until <= now:
+            del EDITOR_ATTEMPTS[login]
+    until, attempts = EDITOR_ATTEMPTS.get(username, (now + EDITOR_ATTEMPT_WINDOW, 0))
+    if attempts >= EDITOR_ATTEMPT_LIMIT:
+        raise HTTPException(
+            429, "Слишком много попыток. Попробуйте позже.",
+            headers={**STATUS_HEADERS, "Retry-After": str(max(1, int(until - now)))},
+        )
+    EDITOR_ATTEMPTS[username] = (until, attempts + 1)
+    if not await authenticate_ad(username, body.password):
+        raise HTTPException(401, "Неверный пароль АРГУСа.", headers=STATUS_HEADERS)
+    EDITOR_ATTEMPTS.pop(username, None)
+    expires = str(int(time.time()) + EDITOR_SECONDS)
+    response = Response(status_code=204, headers=STATUS_HEADERS)
+    response.set_cookie(
+        EDITOR_COOKIE, f"{expires}.{_editor_signature(request, expires)}",
+        max_age=EDITOR_SECONDS, path="/tavern", httponly=True,
+        secure=request.url.scheme == "https", samesite="strict",
+    )
+    return response
 
 
 @router.post(
@@ -450,7 +516,16 @@ async def redirect_to_hub(request: Request):
 
 @router.api_route("/{resource:path}", methods=["GET", "POST"])
 async def game(request: Request, resource: str):
-    await require_tavern_access(request)
+    manages_tavern = resource in ("editor.html", "editor.css") or resource.startswith("api/editor/")
+    editor_asset = _editor_unlocked(request) and (resource in ("react-client.js", "game-settings.js") or resource.startswith("assets/"))
+    if manages_tavern or editor_asset:
+        await require_tavern_manager_session(request)
+        if resource != "editor.css" and not _editor_unlocked(request):
+            if resource == "editor.html" and request.method == "GET":
+                return RedirectResponse("/tavern/editor-login", headers=STATUS_HEADERS)
+            raise HTTPException(401, headers=STATUS_HEADERS)
+    else:
+        await require_tavern_access(request)
     if (
         request.method == "GET"
         and not resource
@@ -461,17 +536,17 @@ async def game(request: Request, resource: str):
         raise HTTPException(404)
     if resource in ("_health", "_manager") or resource.startswith("api/folder/"):
         raise HTTPException(404)
-    public, nick = await profile_api.identity(request)
+    public, nick = ("", "") if manages_tavern or editor_asset else await profile_api.identity(request)
     body = None
-    headers = {"x-argus-player": public}
+    headers = {"x-tavern-manager": "1"} if manages_tavern else {"x-argus-player": public}
     if request.method == "POST":
         _check_post(request)
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > 8192:
+            if len(body) > (1410000 if manages_tavern else 8192):
                 raise HTTPException(413)
-        if resource.startswith("api/"):
+        if resource.startswith("api/") and not manages_tavern:
             try:
                 payload = json.loads(body or b"{}")
                 if not isinstance(payload, dict):
@@ -528,7 +603,7 @@ async def game(request: Request, resource: str):
         return unavailable()
 
     outgoing = {"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"}
-    for name in ("content-type", "x-accel-buffering"):
+    for name in ("content-type", "x-accel-buffering", "x-content-type-options", "content-security-policy"):
         if name in result.headers:
             outgoing[name] = result.headers[name]
 

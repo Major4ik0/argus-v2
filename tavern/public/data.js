@@ -66,7 +66,12 @@
   }
   const spellArt=Object.fromEntries(spells.filter(spell=>artwork[spell.id]).map(spell=>[spell.id,artwork[spell.id]]));
   const deityArt=Object.fromEntries(generatedMinions.filter(card=>card.deity&&creatureArt[card.id]).map(card=>[card.ruleId,creatureArt[card.id]]));
-  const data = { creatureArt, spellArt, deityArt, version: '0.32.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary };
-  if (typeof module !== 'undefined') module.exports = data;
-  else root.GAME_DATA = data;
+  const server = typeof module !== 'undefined';
+  const settings = server ? require('./game-settings') : root.TAVERN_GAME_SETTINGS;
+  const data = { creatureArt, spellArt, deityArt, version: '0.32.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary, rules: {...settings.rules} };
+  if (server) module.exports = data;
+  else {
+    settings.apply(data, root.TAVERN_GAME_OVERRIDES);
+    root.GAME_DATA = data;
+  }
 })(typeof globalThis !== 'undefined' ? globalThis : this);
