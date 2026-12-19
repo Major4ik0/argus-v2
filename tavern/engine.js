@@ -2,7 +2,7 @@
 const MinionInfo=require('./public/minion-info');
 const { randomUUID } = require('node:crypto');
 const tokenArt=require('./token-art.json').tokens;
-const { cards, heroes, tribes, spells,generatedMinions } = require('./public/data');
+const { cards, heroes, tribes, spells,generatedMinions,rules } = require('./public/data');
 const CombatPlayback=require('./public/combat-playback');
 const Scouting=require('./scouting').create({shuffle,tribes});
 const ownership=new WeakMap();
@@ -11,6 +11,7 @@ function give(r,p,u){if(u?.sourceUid&&p.board.find(t=>t.uid===u.sourceUid)?.perm
 const poolCopies=u=>u.copies?(u.poolCopies||{[u.id]:u.copies}):{};
 const catalog = Object.fromEntries([...cards,...generatedMinions].map(c => [c.id, c]));
 const tavernStock = new Set(cards.map(card=>card.id));
+const skeleton = {id:'token_undead',name:'Скелет',attack:1,health:1};
 const copy = value => structuredClone(value);
 const identityHero = p => heroes.find(h => h.id === p.hero) || {};
 const heroOf = p => heroes.find(h => h.id === (p._powerHero || (p.powerOwner===p.hero&&p.heroPowers?.[0]?.heroId) || p.hero)) || {};
@@ -21,7 +22,7 @@ function fail(message) { throw new Error(message); }
 function player(name, bot = false) {
   return { id: randomUUID(), token: randomUUID(), name, bot, hero: null, heroOffers:[], health: 30, armor: 0, tier: 1, upgrade: 5, gold: 3, board: [], hand: [], shop: [], shopSpells:[], freeRefreshes:0, shopBuff:0, frozen: false, ready: false, powerUsed: false, powerUses:0, freeRoll: true, discoveries: [], discoveryModes:[], lastOpponent: null, combat: null, place: null, stats:{buys:0,sells:0,spent:0,attacks:0,deaths:0,damage:0,battlecryBuys:0,boughtTiers:0,spellsBought:0,spellsCast:0}, heroState:{}, maxGold:10, extraGold:0, boughtThisRound:0 };
 }
-function room(code, seconds=75, rng=Math.random,features=null) {
+function room(code, seconds=rules.seconds, rng=Math.random,features=null) {
   const r={ matchId:randomUUID(), code, rng, seconds, players: [], phase: 'lobby', round: 0, host: null, seq: 0, revision: 0, deadline: null, created: Date.now(), lastActive: Date.now(), eliminated: [], messages: [], winner: null };
   r.activeTribes=shuffle(r,Object.keys(tribes)).slice(0,5);
   r.features=require('./match-modes').normalize(features);Ab.setup(r);
@@ -65,18 +66,37 @@ function fillShop(r,p) { p.spellOnlyShop=false;p.shop=Array.from({length:shopSiz
 function notify(r,msg) { r.messages.push(msg); if(r.messages.length>12)r.messages.shift(); }
 function buff(u,a,h) { if(u&&u.kind!=='spell'&&!u.cannotGainStats){if(u.inCombat&&u.ruleId===72062&&u.golden){a*=2;h*=2;}u.attack+=a;u.health+=h;if(Number.isFinite(u.maxHealth))u.maxHealth+=h;if(u.inCombat){u.maxAttack=Math.max(u.maxAttack??u.attack,u.attack);u.peakHealth=Math.max(u.peakHealth??u.health,u.maxHealth??u.health,u.health);}const p=ownership.get(u);if(p&&u.inCombat)Minions.recordCombatBuff(p,u,a,h);if((a>0||h>0)&&p&&(u.inCombat||p.board.includes(u)||p.hand.includes(u))){p.stats.buffEvents=(p.stats.buffEvents||0)+1;Season.onBuff(p,u,a,h);}return [a,h];}return [0,0]; }
 function tribeBuff(p,tribe,a,h,except) { p.board.filter(u=>hasTribe(u,tribe)&&u.uid!==except).forEach(u=>buff(u,a,h)); }
+function editorEffect(trigger,p,u,team=p.board) {
+  const ability=u.editorAbility;
+  if(ability?.trigger!==trigger)return;
+  const multiplier=u.golden?2:1;
+  if(ability.action==='gold'){
+    const field=trigger==='end'?'extraGold':'gold';
+    p[field]+=ability.amount*multiplier;
+    return;
+  }
+  const targets=ability.action==='self'?[u]:team;
+  for(const target of targets)if(target.health>0)buff(target,ability.attack*multiplier,ability.health*multiplier);
+}
 function mergeTriples(r,p) {
-  for (const c of [...cards,...generatedMinions.filter(c=>c.seasonCard)]) {
-    let matches=[...p.board,...p.hand].filter(u=>u.id===c.id&&!u.golden&&!u.cannotTriple&&!(u.lockedUntil>r.round));
+  for (const c of [...cards,...generatedMinions.filter(c=>c.seasonCard),skeleton]) {
+    const isSkeleton=c===skeleton;
+    let matches=[...p.board,...p.hand].filter(u=>u.id===c.id&&(!isSkeleton||u.name===skeleton.name)&&!u.golden&&!u.cannotTriple&&!(u.lockedUntil>r.round));
     if(c.tribe==='elemental'&&c.ruleId!==101280&&matches.length>=1){const wild=[...p.board,...p.hand].filter(u=>u.ruleId===101280&&!u.golden&&!u.cannotTriple&&!(u.lockedUntil>r.round));if(matches.length+wild.length>=3)matches=matches.concat(wild);}
     const count=Powers.has(p,'pairTriples')?2:3;
     while(matches.length>=count) {
-      const three=matches.slice(0,count); const ids=new Set(three.map(u=>u.uid));
+      const three=matches.slice(0,count);
+      if(p.hand.length>=10&&!three.some(u=>p.hand.includes(u))){
+        const fromHand=matches.find(u=>p.hand.includes(u));
+        if(!fromHand)break;
+        three[count-1]=fromHand;
+      }
+      const ids=new Set(three.map(u=>u.uid));
       p.board=p.board.filter(u=>!ids.has(u.uid)); p.hand=p.hand.filter(u=>!ids.has(u.uid));
-      const gold=unit(r,c.id,true);
+      const gold=isSkeleton?{...token(r,'undead',c.attack*2,c.health*2),golden:true,image:three[0].image}:unit(r,c.id,true);
       if(c.ruleId===97604)gold.scoutTier=Math.max(...three.map(u=>u.scoutTier||1));
-      gold.attack+=three.reduce((n,u)=>n+u.attack-(catalog[u.id]?.attack||0)-(u.passiveScaledA||0)-(u.abPassiveA||0),0);
-      gold.health+=three.reduce((n,u)=>n+u.health-(catalog[u.id]?.health||0)-(u.passiveScaledH||0)-(u.abPassiveH||0),0);
+      gold.attack+=three.reduce((n,u)=>n+u.attack-(isSkeleton?c.attack+(u.hsScaled?.undeadA||0):catalog[u.id]?.attack||0)-(u.passiveScaledA||0)-(u.abPassiveA||0),0);
+      gold.health+=three.reduce((n,u)=>n+u.health-(isSkeleton?c.health:catalog[u.id]?.health||0)-(u.passiveScaledH||0)-(u.abPassiveH||0),0);
       gold.copies=three.reduce((n,u)=>n+u.copies,0);gold.poolCopies={};for(const u of three)for(const [id,n] of Object.entries(poolCopies(u)))gold.poolCopies[id]=(gold.poolCopies[id]||0)+n;gold.attachments=three.flatMap(u=>u.attachments||[]);gold.magneticCount=three.reduce((n,u)=>n+(u.magneticCount||0),0);
       gold.emberGrowth=three.reduce((sum,u)=>sum+(u.emberGrowth||0),0);
       gold.skeletonRituals=three.reduce((sum,u)=>sum+(u.skeletonRituals||0),0);
@@ -90,7 +110,7 @@ function mergeTriples(r,p) {
       if(magneticParts.length){gold.returningMagneticParts=magneticParts;gold.deathrattle=true;}
       MinionInfo.mergeGems(gold,three);
       gold.darkGifts=three.flatMap(u=>u.darkGifts||[]);gold.giftState={};gold.discardGroups=[...new Set(three.flatMap(u=>u.discardGroups||[]))];gold.aphProgress=Math.max(...three.map(u=>u.aphProgress||0));gold.keywords=[...new Set(three.flatMap(u=>u.keywords))];if(three.some(u=>u.spellTemp)){gold.spellTemp={a:three.reduce((n,u)=>n+(u.spellTemp?.a||0),0),h:three.reduce((n,u)=>n+(u.spellTemp?.h||0),0),keywords:[...new Set(three.flatMap(u=>u.spellTemp?.keywords||[]))].filter(k=>!three.some(u=>u.keywords.includes(k)&&!u.spellTemp?.keywords.includes(k)))};}
-      Minions.stateBonus(gold,p);Ab.sync(r,p,[gold]);give(r,p,gold); notify(r,p.name+' собрал золотую карту: '+c.name); matches=matches.slice(count);
+      Minions.stateBonus(gold,p);Ab.sync(r,p,[gold]);give(r,p,gold); notify(r,p.name+' собрал золотую карту: '+c.name); matches=matches.filter(u=>!ids.has(u.uid));
     }
   }
 }
@@ -105,13 +125,13 @@ function consume(r,p,recipient,count=1) {
   }
 }
 function token(r,tribe,attack=1,health=1) {
-  const u={ id:'token_'+tribe, uid:'u'+(++r.seq),name:{beast:'Лесной котёнок',demon:'Бес разлома',mech:'Запасной бот',murloc:'Мурлочонок',dragon:'Искра',elemental:'Искра стихии',pirate:'Матрос',naga:'Морской дух',quilboar:'Колючий дух',undead:'Скелет',aberration:'Порождение Бездны',all:'Слияние'}[tribe],tribe,tier:1,attack,health,icon:tribes[tribe]?.icon||'💠',image:tribe==='aberration'?null:'assets/cards/'+(tribes[tribe]?tribe:r.activeTribes[0])+'-0.png',keywords:[],effect:'',text:'Призванное существо.',golden:false,copies:0 };
+  const u={ id:'token_'+tribe, uid:'u'+(++r.seq),name:{beast:'Лесной котёнок',demon:'Бес разлома',mech:'Запасной бот',murloc:'Мурлочонок',dragon:'Искра',elemental:'Искра стихии',pirate:'Матрос',naga:'Морской дух',quilboar:'Колючий дух',undead:skeleton.name,aberration:'Порождение Бездны',all:'Слияние'}[tribe],tribe,tier:1,attack,health,icon:tribes[tribe]?.icon||'💠',image:tribe==='aberration'?null:'assets/cards/'+(tribes[tribe]?tribe:r.activeTribes[0])+'-0.png',keywords:[],effect:'',text:'Призванное существо.',golden:false,copies:0 };
   return tribe==='all'?Object.assign(u,tokenArt.amalgam.art):u;
 }
 const battlecries=['token','selfDamage','consume','consumeAll','battleTribe','battleTribe2','battleTribeBig','discover','coin',...cards.filter(c=>c.battlecry&&!c.seasonCard).map(c=>c.effect)];
 function battlecry(r,p,u,args={}) {
-  const repeat=u.battlecry||u.learnedSpell||battlecries.includes(u.effect)?Math.max(Minions.strongestRepeat(p.board,96786),1)+(Season.state(p).extraBattlecryRound===r.round?1:0):1;
-  for(let i=0;i<repeat;i++)battlecryOnce(r,p,u,args);
+  const repeat=u.battlecry||u.editorAbility?.trigger==='play'||u.learnedSpell||battlecries.includes(u.effect)?Math.max(Minions.strongestRepeat(p.board,96786),1)+(Season.state(p).extraBattlecryRound===r.round?1:0):1;
+  for(let i=0;i<repeat;i++){battlecryOnce(r,p,u,args);editorEffect('play',p,u);}
 }
 function battlecryOnce(r,p,u,args={}) {
   if(u.official||u.learnedSpell||u.seasonCard&&u.battlecry){Minions.battlecry(r,p,u,args);Ab.battlecry(r,p,u);Ab.onBattlecry(r,p,u);return;}
@@ -165,6 +185,7 @@ function eliminate(r,p) {
   p.decisions=[];
   notify(r,p.name+' занимает '+p.place+' место.');if(r.phase==='recruit')Scouting.plan(r);
 }
+const buyCost=(r,p)=>Season.buyCost(r,p,Modes.buyCost(r,p,Powers.buyCost(r,p)));
 function action(r,p,type,args={}) {
   [...p.board,...p.hand].forEach(u=>own(p,u));
   if(type==='matchSettings'){if(r.phase!=='lobby'||r.host!==p.id)fail('Настройки меняет ведущий до начала партии.');const hadBuddies=r.features.buddies;r.features=require('./match-modes').normalize(args.features);if(r.features.buddies&&!hadBuddies)Buddies.redraft(r);return;}
@@ -188,7 +209,7 @@ function action(r,p,type,args={}) {
   const spentBefore=p.stats.spent;
   if(type==='buy') {
     const index=p.shop.findIndex(u=>u&&u.uid===args.uid);
-    const cost=Season.buyCost(r,p,Modes.buyCost(r,p,Powers.buyCost(r,p)));if(index<0)fail('Это существо уже недоступно.');if(p.gold<cost)fail('Недостаточно золота для покупки.');if(p.hand.length>=10)fail('В руке максимум 10 карт.');
+    const cost=buyCost(r,p);if(index<0)fail('Это существо уже недоступно.');if(p.gold<cost)fail('Недостаточно золота для покупки.');if(p.hand.length>=10)fail('В руке максимум 10 карт.');
     const u=p.shop[index];u.paidCost=cost;p.gold-=cost;p.stats.spent+=cost;give(r,p,u);p.shop[index]=null;p.stats.buys++;p.stats.boughtTiers+=u.tier;p.boughtThisRound++;if(u.battlecry||battlecries.includes(u.effect))p.stats.battlecryBuys++;Minions.stateBonus(u,p);
     Minions.onBuy(r,p,u);Powers.onBuy(r,p,u);Modes.onBuy(r,p,u);mergeTriples(r,p);
   } else if(type==='buySpell')Spells.buy(r,p,args.uid);
@@ -226,8 +247,12 @@ function start(r) {
   if(r.players.some(p=>!p.bot&&!p.hero))fail('Все игроки должны выбрать одного из четырёх героев.');
   while(r.players.length<8){const p=player('Постоялец '+(r.players.length+1),true);dealHeroes(r,p);p.hero=pick(r,p.heroOffers);p.armor=heroOf(p).armor;p.health=heroOf(p).health;r.players.push(p);}
   Modes.initialize(r);
-  r.players.forEach(p=>Powers.initialize(r,p));
+  r.players.forEach(p=>{p.maxGold=rules.maxGold;Powers.initialize(r,p);});
   r.phase='recruit';nextRecruit(r);
+}
+function roundGold(r,p) {
+  const base=Math.min(rules.maxGold,rules.startingGold+Math.max(0,r.round-1)*rules.goldPerRound);
+  return Math.max(0,base+p.maxGold-rules.maxGold);
 }
 function nextRecruit(r) {
   const alive=r.players.filter(p=>p.health>0);
@@ -235,7 +260,7 @@ function nextRecruit(r) {
   r.phase='recruit';r.round++;r.deadline=Date.now()+r.seconds*1000;
   Scouting.plan(r);
   for(const p of alive) {
-    p.gold=Math.min(p.maxGold,r.round+2)+p.extraGold;p.extraGold=0;p.ready=false;p.powerUsed=false;p.powerUses=0;p.freeRoll=true;p.boughtThisRound=0;Minions.onRound(r,p);
+    p.gold=roundGold(r,p)+p.extraGold;p.extraGold=0;p.ready=false;p.powerUsed=false;p.powerUses=0;p.freeRoll=true;p.boughtThisRound=0;Minions.onRound(r,p);
     [...p.board,...p.hand,...p.shop.filter(Boolean)].forEach(u=>{if(u.invocationKeywords){u.keywords=u.keywords.filter(k=>!u.invocationKeywords.includes(k));delete u.invocationKeywords;}if(u.tempAttack){u.attack-=u.tempAttack;delete u.tempAttack;}if(u.tempReborn){u.keywords=u.keywords.filter(k=>k!=='reborn');delete u.tempReborn;}});
     if(r.round>1&&p.tier<6)p.upgrade=Math.max(0,p.upgrade-1);
     if(p.frozen){p.shop=p.shop.filter(Boolean);if(p.spellOnlyShop){while(p.shopSpells.length<Spells.slots(p))p.shopSpells.push(Spells.drawSpell(r,p));}else{while(p.shop.length<shopSize(p)){const u=drawShop(r,p);if(p.shopBuff)buff(u,p.shopBuff,p.shopBuff);p.shop.push(u);}while(p.shopSpells.length<Spells.slots(p))p.shopSpells.push(Spells.drawSpell(r,p));}p.frozen=false;}
@@ -251,6 +276,7 @@ function endTurn(r,p) {
   const repeats=Minions.strongestRepeat(p.board,101314)+Modes.extraEnd(p)+Season.bonus(p,'extraEndTurnTriggers','extra');
   for(let repeat=0;repeat<repeats;repeat++){
   for(const u of [...p.board]) {
+    editorEffect('end',p,u);
     const n=u.golden?2:1;
     if(u.emberGrowth)buff(u,u.emberGrowth,u.emberGrowth);
     if(u.effect==='endAttack')buff(u,n,0);
@@ -301,12 +327,13 @@ function botTurn(r,p) {
   if(p.discoveries.length||p.health<=0){p.ready=true;return;}
   if(p.tier<6&&r.round>1&&p.gold>=p.upgrade&&(p.board.length>=Math.min(5,r.round)||p.upgrade<=1)){action(r,p,'upgrade');}
   let rolls=0;
-  while(p.gold>=3&&guard++<100&&p.health>0) {
+  while(p.gold>=Math.max(rules.buyCost,buyCost(r,p))&&guard++<100&&p.health>0) {
     if(p.discoveries.length){settle();if(p.discoveries.length)break;}
     const best=[...p.shop].filter(Boolean).sort((a,b)=>score(b)-score(a))[0];
-    if(!best){if(p.gold<4)break;action(r,p,'roll');continue;}
+    const rollBudget=rules.buyCost+Powers.rollCost(r,p);
+    if(!best){if(p.gold<rollBudget||rolls>=2)break;action(r,p,'roll');rolls++;continue;}
     if(p.hand.length>=9)break;
-    if(p.board.length>=7){const weak=[...p.board].sort((a,b)=>score(a)-score(b))[0];if(score(best)<=score(weak)&&rolls<2&&p.gold>=4){action(r,p,'roll');rolls++;continue;}if(score(best)<=score(weak))break;}
+    if(p.board.length>=7){const weak=[...p.board].sort((a,b)=>score(a)-score(b))[0];if(score(best)<=score(weak)&&rolls<2&&p.gold>=rollBudget){action(r,p,'roll');rolls++;continue;}if(score(best)<=score(weak))break;}
     action(r,p,'buy',{uid:best.uid});settle();
   }
   for(const s of [...p.shopSpells]){if(p.gold>=Spells.price(r,p,s)&&p.hand.length<10&&!p.discoveries.length){try{Spells.validate(r,p,s,Spells.autoArgs(r,p,s));action(r,p,'buySpell',{uid:s.uid});settle();}catch{}}}
@@ -348,11 +375,13 @@ function combat(r, left, right) {
       if(u.effect==='shieldReset'&&unit.tribe==='mech'){if(!u.keywords.includes('shield'))u.keywords.push('shield');buff(u,amount(u),0);}
     }
     teams[side].splice(Math.min(index,teams[side].length),0,unit);if(unit.immediateAttack)immediate.push({side,uid:unit.uid});
+    return true;
   }
   function minionContext(side,index=0){return {r,p:people[side],team:teams[side],enemy:teams[1-side],index,summon:(u,i)=>summon(side,u,i),hit:(target,damage,source)=>hit(target,damage,false,side,source),triggerDeath:u=>{for(let i=0,n=Minions.deathRepeats(teams[side].filter(t=>t.health>0));i<n;i++)deathrattle(side,u,Math.max(0,teams[side].indexOf(u)),true);}};}
   function deathrattle(side,u,index,triggered){
     const n=amount(u),enemy=1-side;
     Minions.death(minionContext(side,index),u,triggered);
+    editorEffect('death',people[side],u,teams[side]);
     const val={deathTribe:2,deathTribeBig:5}[u.effect];
     if(val)teams[side].filter(x=>x.tribe===u.tribe).forEach(x=>buff(x,val*n,val*n));
     if(u.effect==='deathBolt')hit(pick(r,teams[enemy]),4*n,false,side,u);
@@ -361,12 +390,13 @@ function combat(r, left, right) {
     if(spawns)for(let i=0;i<spawns[0]*n;i++)summon(side,token(r,u.tribe,spawns[1],spawns[2]),index+i);
     if(u.effect==='handSummon'){const card=people[side].hand?.find(x=>x.kind!=='spell'&&!(x.lockedUntil>r.round));if(card){const v=Powers.clone(r,card);if(!v.keywords.includes('shield'))v.keywords.push('shield');summon(side,v,index);}}
     
-    for(const saved of u.deathEffects||[]){if(saved.ruleId)Minions.death(minionContext(side,index),saved,true);const val={deathTribe:2,deathTribeBig:5}[saved.effect];if(val)teams[side].filter(x=>hasTribe(x,u.tribe)).forEach(x=>buff(x,val*saved.n,val*saved.n));if(saved.effect==='deathBolt')hit(pick(r,teams[enemy]),4*saved.n,false,side,u);if(saved.effect==='deathBoltBig')teams[enemy].forEach(x=>hit(x,5*saved.n,false,side,u));const sp={spawn1:[1,1,1],spawn2:[2,1,1],spawnBig:[1,6,6],spawnDemon:[2,3,3],spawnMech:[2,4,4]}[saved.effect];if(sp)for(let i=0;i<sp[0]*saved.n;i++)summon(side,token(r,u.tribe,sp[1],sp[2]),index+i);}
+    for(const saved of u.deathEffects||[]){if(saved.ruleId)Minions.death(minionContext(side,index),saved,true);editorEffect('death',people[side],saved,teams[side]);const val={deathTribe:2,deathTribeBig:5}[saved.effect];if(val)teams[side].filter(x=>hasTribe(x,u.tribe)).forEach(x=>buff(x,val*saved.n,val*saved.n));if(saved.effect==='deathBolt')hit(pick(r,teams[enemy]),4*saved.n,false,side,u);if(saved.effect==='deathBoltBig')teams[enemy].forEach(x=>hit(x,5*saved.n,false,side,u));const sp={spawn1:[1,1,1],spawn2:[2,1,1],spawnBig:[1,6,6],spawnDemon:[2,3,3],spawnMech:[2,4,4]}[saved.effect];if(sp)for(let i=0;i<sp[0]*saved.n;i++)summon(side,token(r,u.tribe,sp[1],sp[2]),index+i);}
   }
   function deaths() {
     let cycles=0;
     while(teams.some(t=>t.some(u=>u.health<=0))&&cycles++<100) {
       const dead=[];
+      let reappeared=false,deathrattles=false;
       for(let side=0;side<2;side++) {
         teams[side].forEach((u,i)=>{if(u.health<=0)dead.push({u,side,index:i});});
         teams[side]=teams[side].filter(u=>u.health>0);
@@ -376,14 +406,21 @@ function combat(r, left, right) {
         people[side].lastDeaths.push(copy(u));
         people[side].stats.deaths=(people[side].stats.deaths||0)+1;people[enemy].stats.kills=(people[enemy].stats.kills||0)+1;Season.friendlyDeath(minionContext(side,index),u);
         const repeats=Minions.deathRepeats(teams[side].filter(t=>t.health>0));for(let i=0;i<repeats;i++)deathrattle(side,u,index,i>0);
-        teams[side].filter(x=>x.effect==='fish').forEach(x=>{x.deathEffects=(x.deathEffects||[]).concat({...copy(u),copies:0,effect:u.effect,n,attack:u.attack,health:Math.max(1,catalog[u.id]?.health||1)},...(u.deathEffects||[]));});
+        if(Minions.hasDeathrattle(u)){
+          deathrattles=true;
+          teams[side].filter(x=>x.effect==='fish').forEach(x=>{x.deathEffects=(x.deathEffects||[]).concat({...copy(u),copies:0,effect:u.effect,n,attack:u.attack,health:Math.max(1,catalog[u.id]?.health||1)},...(u.deathEffects||[]));});
+        }
         if(u.tribe==='beast')teams[side].filter(x=>x.effect==='hyena').forEach(x=>buff(x,2*amount(x),amount(x)));
-        if(u.keywords.includes('reborn')) { const reb=u.creationParts?Creations.fresh(r,u):catalog[u.id]?unit(r,u.id,u.golden):copy(u);reb.uid='u'+(++r.seq);reb.health=1;reb.keywords=reb.keywords.filter(k=>k!=='reborn');summon(side,reb,index);if(u.fullReborn){Object.assign(reb,copy(u),{uid:reb.uid,health:u.peakHealth||u.maxHealth||1});reb.keywords=reb.keywords.filter(k=>k!=='reborn');}Minions.reborn(minionContext(side),reb); }
+        if(u.keywords.includes('reborn')){
+          const reborn=Minions.rebornCopy(r,u);
+          if(summon(side,reborn,index)){Minions.reborn(minionContext(side,index),reborn);reappeared=true;}
+        }
         for(const v of Powers.onDeath(r,people[side],u,teams[side],contexts[side],false))summon(side,v,index);
         Ab.onDeath(minionContext(side,index),u);Modes.check(r,people[side],teams[side]);Modes.check(r,people[enemy],teams[enemy]);
       }
       if(startEffectsResolved)for(let side=0;side<2;side++)fillCombatSpace(side);
-      push('Предсмертные хрипы и возрождение');
+      const effects=[deathrattles?'Предсмертные хрипы':null,reappeared?'Перерождение':null].filter(Boolean);
+      push(effects.join(' · ')||'Существа погибают');
     }
   }
   let startEffectsResolved=false;
@@ -489,16 +526,17 @@ function view(r,p) {
   visible.deity=Ab.view(r,p,r.phase==='combat');delete visible.aberrationState;
   visible.board.forEach(u=>u.sellPrice=Minions.sellValue(r,p,u));
   visible.spellContext={conflagrationPerElemental:require('./RULE_SETTINGS.json').conflagrationPerElemental};
+  visible.roundGold=roundGold(r,p);
   visible.rollHealthCost=Minions.healthRoller(p)&&Powers.rollCost(r,p)>0?Powers.rollCost(r,p):0;
   visible.shopSpells=visible.shopSpells.map(s=>({...s,buyPrice:Spells.price(r,p,s)}));
-  visible.powers=Powers.view(r,p);visible.buddy=Buddies.view(r,p);visible.powerCost=Powers.cost(r,p);visible.canPower=Powers.available(r,p);visible.buyCost=Modes.buyCost(r,p,Powers.buyCost(r,p));visible.rollCost=Powers.rollCost(r,p);
-  return {code:r.code,phase:r.phase,round:r.round,host:r.host,seconds:r.seconds,deadline:r.deadline,serverNow:Date.now(),combatStarted:r.combatStarted,winner:r.winner,messages:r.messages,activeTribes:r.activeTribes,totalHeroes:heroes.length,features:r.features,anomaly:r.anomaly,canReady:r.players.filter(x=>!x.bot&&x.health>0).length<=1,nextOpponent:Scouting.next(r,p),me:visible,players:r.players.map(x=>({id:x.id,name:x.name,hero:x.hero,bot:x.bot,health:x.health,armor:x.armor,tier:x.tier,ready:x.ready,place:x.place,scouting:Scouting.info(p,x)})),heroOptions:p.heroOffers.map(id=>({...heroes.find(h=>h.id===id),taken:false}))};
+  visible.powers=Powers.view(r,p);visible.buddy=Buddies.view(r,p);visible.powerCost=Powers.cost(r,p);visible.canPower=Powers.available(r,p);visible.buyCost=buyCost(r,p);visible.rollCost=Powers.rollCost(r,p);
+  return {code:r.code,ranked:r.players.filter(x=>x.ratingId).length>=2,phase:r.phase,round:r.round,host:r.host,seconds:r.seconds,deadline:r.deadline,serverNow:Date.now(),combatStarted:r.combatStarted,winner:r.winner,messages:r.messages,activeTribes:r.activeTribes,totalHeroes:heroes.length,features:r.features,anomaly:r.anomaly,canReady:r.players.filter(x=>!x.bot&&x.health>0).length<=1,nextOpponent:Scouting.next(r,p),me:visible,players:r.players.map(x=>({id:x.id,name:x.name,hero:x.hero,bot:x.bot,health:x.health,armor:x.armor,tier:x.tier,ready:x.ready,place:x.place,scouting:Scouting.info(p,x)})),heroOptions:p.heroOffers.map(id=>({...heroes.find(h=>h.id===id),taken:false}))};
 }
 function rehydrate(r){for(const p of r.players){Powers.slots(p);for(const u of [...p.board,...p.hand,...p.shop.filter(Boolean),...(p.discoveries||[]).flat()])own(p,u);}return r;}
-module.exports={gifts:()=>Gifts,heroCards:()=>HeroCards,creations:()=>Creations,rehydrate,aberrations:()=>Ab,modes:()=>Modes,season:()=>Season,powers:()=>Powers,timewarp:()=>Timewarp,buddies:()=>Buddies,discoverOptions,room,player,addPlayer,action,start,tick,view,combat,nextRecruit,beginCombat,unit,token,mergeTriples,release,draw,botTurn,catalog,heroOf,hasTribe,damageHero,poolCopies,minionRules:()=>Minions,spellUnit:(r,id)=>Spells.make(r,id)};
+module.exports={rules,gifts:()=>Gifts,heroCards:()=>HeroCards,creations:()=>Creations,rehydrate,aberrations:()=>Ab,modes:()=>Modes,season:()=>Season,powers:()=>Powers,timewarp:()=>Timewarp,buddies:()=>Buddies,discoverOptions,room,player,addPlayer,action,start,tick,view,combat,nextRecruit,beginCombat,unit,token,mergeTriples,release,draw,botTurn,catalog,heroOf,hasTribe,damageHero,poolCopies,minionRules:()=>Minions,spellUnit:(r,id)=>Spells.make(r,id)};
 const Powers=require('./powers').create({heroes,timewarp:()=>Timewarp,season:()=>Season,give,discoverOptions,heroOf,content:()=>require('./public/hero-content'),powers:()=>Powers,own,cards,nextOpponent:Scouting.next,pairings:Scouting.pairs,spellDefinitions:()=>spells,makeSpell:(r,id)=>Spells.make(r,id),minions:()=>Minions,modes:()=>Modes,gifts:()=>Gifts,creations:()=>Creations,heroCards:()=>HeroCards,onRemoved:()=>{},randomSpell:(r,p)=>Spells.drawSpell(r,p),applySpell:(r,p,id,target)=>Spells.apply(r,p,id,{uid:target}),pick,shuffle,buff,tribeBuff,hasTribe,draw,unit,token,release,releaseShop,fillShop,discover,mergeTriples,battlecry,battlecries,catalog,fail,damageHero,spellGive:(r,p)=>give(r,p,Spells.drawSpell(r,p)),spellCopy:(r,p)=>Spells.make(r,p.lastSpell),spellRefresh:(r,p)=>{releaseShop(r,p);p.spellOnlyShop=true;Spells.fill(r,p);}});
 const Spells=require('./spells').create({Powers:()=>Powers,HeroCards:()=>HeroCards,Gifts:()=>Gifts,Season:()=>Season,Ab:()=>Ab,Modes:()=>Modes,give,discoverOptions,tribes,spells,cards,pick,shuffle,draw,buff,hasTribe,catalog,unit,release,releaseShop,shopSize,fail,heroOf,battlecries,mergeTriples,clone:(r,u,...args)=>Powers.clone(r,u,...args),Minions:()=>Minions});
-const Minions=require('./minions').create({ownerOf:u=>ownership.get(u),creations:()=>Creations,refresh:(r,p)=>{releaseShop(r,p);fillShop(r,p);},tribes,battlecry,Ab:()=>Ab,own,give,discoverOptions,cards,generatedMinions,catalog,buff,hasTribe,pick,draw,unit,token,release,fail,damageHero,clone:(r,u,...args)=>Powers.clone(r,u,...args),spellDefinitions:()=>spells,makeSpell:(r,id)=>Spells.make(r,id),applySpell:(r,p,id,target,board)=>Spells.apply(r,p,id,{uid:target,board})});
+const Minions=require('./minions').create({ownerOf:u=>ownership.get(u),creations:()=>Creations,refresh:(r,p)=>{releaseShop(r,p);fillShop(r,p);},tribes,battlecry,Ab:()=>Ab,own,give,discoverOptions,cards,generatedMinions,catalog,buff,hasTribe,pick,draw,unit,token,release,fail,damageHero,editorEffect,clone:(r,u,...args)=>Powers.clone(r,u,...args),spellDefinitions:()=>spells,makeSpell:(r,id)=>Spells.make(r,id),applySpell:(r,p,id,target,board)=>Spells.apply(r,p,id,{uid:target,board})});
 
 const Modes=require('./match-modes').create({powers:()=>Powers,creations:()=>Creations,season:()=>Season,mergeTriples,onSpent:(r,p,n)=>Minions.onSpent(r,p,n),give,own,fail,tribes,spells,pick,shuffle,buff,hasTribe,catalog,draw,discover,discoverOptions,unit,clone:(r,u,...args)=>Powers.clone(r,u,...args),spellUnit:(r,id)=>Spells.make(r,id),randomSpell:(r,p)=>Spells.drawSpell(r,p),minions:()=>Minions,prepareShop:(p,u)=>Minions.prepareShop(p,u),gem:(p,u,n)=>Minions.gem(p,u,n)});
 
@@ -528,7 +566,9 @@ const powerSpent=Minions.onSpent;Minions.onSpent=(r,p,n)=>{powerSpent(r,p,n);Pow
 
 for(const name of ['battlecry','death','rally','onAttack','afterAttack','damaged','reborn']){const original=Minions[name];Minions[name]=(...args)=>{const u=name==='battlecry'?args[2]:args[1];const result=original(...args);Creations.extra(u,()=>original(...args));return result;};}
 
-const originalRecruitDeath=Minions.recruitDeath;Minions.recruitDeath=(r,p,u)=>{originalRecruitDeath(r,p,u);Powers.recruitDeath(r,p);};
+const destroyRecruitMinion=Minions.destroyRecruitMinion;Minions.destroyRecruitMinion=(r,p,u)=>{
+  if(destroyRecruitMinion(r,p,u))Powers.recruitDeath(r,p);
+};
 
 const giftSync=Minions.sync;Minions.sync=(p,...args)=>{giftSync(p,...args);for(const u of [...p.board,...p.hand.filter(u=>u.kind!=='spell')])Gifts.sync(p,u);};
 

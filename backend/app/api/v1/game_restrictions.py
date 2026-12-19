@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ...core.database import get_db_connection
-from ...core.security import require_root
+from ...game_permissions import require_game_supervisor
 from ...services.ad_auth import _extract_short_username
 from ...services.game_restrictions import parse_ip_target
 
-router = APIRouter(dependencies=[Depends(require_root)], include_in_schema=False)
+router = APIRouter(dependencies=[Depends(require_game_supervisor)], include_in_schema=False)
 
 
 class RuleInput(BaseModel):

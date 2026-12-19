@@ -59,7 +59,7 @@ exports.create=H=>{
    case 120223:spellBonus(p,args.choice==='first'?2*n:0,args.choice==='second'?2*n:0);break;
    case 132895:spell(r,p,'spell_133711',n);break;
    case 103666:spell(r,p,'spell_103791',2*n);break;
-   case 104610:if(target&&p.board.includes(target)){p.board=p.board.filter(t=>t!==target);release(r,target);recruitDeath(r,p,target);for(let i=0;i<n;i++)give(r,p,create(r,id(target))||H.clone(r,target,true,false));}break;
+   case 104610:if(target&&p.board.includes(target)){api.destroyRecruitMinion(r,p,target);for(let i=0;i<n;i++)give(r,p,create(r,id(target))||H.clone(r,target,true,false));}break;
    case 104466:for(let i=0;i<n;i++){const definitions=H.spellDefinitions().filter(t=>t.shopEligible!==false&&t.tier<=p.tier&&(!t.requiresTribe||r.activeTribes.includes(t.requiresTribe)));const remaining=[...definitions],options=[];while(options.length<3&&remaining.length){const t=pick(r,remaining);remaining.splice(remaining.indexOf(t),1);options.push(H.makeSpell(r,t.id));}if(options.length){p.discoveries.push(options);p.discoveryModes.push({zone:'hand'});}}break;
    case 126717:p.board.filter(t=>t!==u&&hasTribe(t,'dragon')).forEach(t=>buff(t,3*n,n));break;
    case 126715:p.board.filter(t=>t!==u&&hasTribe(t,'dragon')).forEach(t=>buff(t,n,3*n));break;
@@ -88,7 +88,7 @@ exports.create=H=>{
    case 116182:if(args.choice==='first')spell(r,p,'blood_gem',2*n);else spell(r,p,'gem_day',n);break;
    case 132929:if(args.choice==='first')p.board.forEach(t=>gem(p,t,3*n));else for(let i=0;i<3*n;i++)H.applySpell(r,p,'spell_126676');break;
    case 80755:gemBonus(p,2*n,n);break;
-   case 121508:if(target&&p.board.includes(target)){p.board=p.board.filter(t=>t!==target);release(r,target);recruitDeath(r,p,target);for(let i=0;i<n;i++)discover(r,p,'undead');}break;
+   case 121508:if(target&&p.board.includes(target)){api.destroyRecruitMinion(r,p,target);for(let i=0;i<n;i++)discover(r,p,'undead');}break;
    case 80740:spell(r,p,'spell_104436',n);break;
    case 120213:spell(r,p,'spell_109230',n);break;
   }
@@ -158,7 +158,7 @@ exports.create=H=>{
   if(id(u)===132312)u.extraMagnetic=(u.extraMagnetic||0)+num(u);
   if(id(u)===132951)chromadrake(r,p,num(u));
   if(id(u)===132794)api.attackBait(r,p,beast,num(u),baitIndex);
-  if(id(u)===132957)for(let i=0;i<num(u);i++)rally({r,p,team:p.board,summon:(t,index)=>{if(p.board.length<7)p.board.splice(index,0,t);},triggerDeath:t=>recruitDeath(r,p,t)},target);
+  if(id(u)===132957)for(let i=0;i<num(u);i++)rally(recruitContext(r,p,p.board.indexOf(target)),target);
  }
  function beetle(r,p){const u=generated(r,'beast','Жук',2,2);Object.assign(u,tokenArt.beetle.art);u.beetle=true;stateBonus(u,p);return u;}
  function beetleBonus(p,a,h,team){const s=hs(p);s.beetleA=(s.beetleA||0)+a;s.beetleH=(s.beetleH||0)+h;sync(p,team);}
@@ -189,6 +189,20 @@ exports.create=H=>{
  function afterAttack(ctx,u){H.Ab().afterAttack(ctx,u);const {p,team}=ctx;for(const t of [...team]){if(t.health<=0)continue;if(id(t)===132949)beetleBonus(p,5*num(t),5*num(t),team);if(id(t)===132808&&u.rally){const v=team.find(t=>t.deathrattle&&t.health>0);if(v)for(let i=0;i<num(t);i++)ctx.triggerDeath(v);}}}
  function damaged(ctx,u){if(id(u)===109879){const v=pick(ctx.r,(ctx.p.hand||[]).filter(t=>t.kind!=='spell'));buff(v,2*num(u),num(u));}}
  function reborn(ctx,u){for(const t of of(ctx.team,133081)){key(t,'shield');buff(t,7*num(t),7*num(t));}}
+ function rebornCopy(r,u){
+  const fresh=!u.fullReborn&&(u.creationParts?H.creations().fresh(r,u):catalog[u.id]?unit(r,u.id,u.golden):null);
+  const revived=fresh||{...structuredClone(u),uid:'u'+(++r.seq)};
+  revived.health=u.fullReborn?(u.peakHealth||u.maxHealth||1):1;
+  revived.keywords=revived.keywords.filter(k=>k!=='reborn');
+  delete revived.tempReborn;
+  delete revived.fullReborn;
+  delete revived.lastDamager;
+  return revived;
+ }
+ function hasDeathrattle(u){
+  return Boolean(u.deathrattle||u.deathEffects?.length||u.editorAbility?.trigger==='death'||
+   /^(deathTribe(Big)?|deathBolt(Big)?|spawn(1|2|Big|Demon|Mech)|handSummon)$/.test(u.effect||''));
+ }
  function death(ctx,u,triggered=false){Extra?.death(ctx,u,triggered);H.Ab().deathrattle(ctx,u);const {r,p,team,summon}=ctx,n=num(u),s=hs(p),index=Math.max(0,ctx.index||0);if(u.deathrattle){s.deathrattles=(s.deathrattles||0)+1;}
   for(let i=0;i<(u.skeletonRituals||0)*2;i++)summon(H.token(r,'undead',1,1),index+i);
   if(!triggered&&id(u)===95261)s.knightsDead=(s.knightsDead||0)+1;
@@ -223,12 +237,50 @@ exports.create=H=>{
   if(!triggered)for(const t of [...team])if(t.avenge){t.avengeDeaths=(t.avengeDeaths||0)+1;if(t.avengeDeaths%t.avenge===0){if(id(t)===115610){for(let i=0;i<num(t);i++){const v=draw(r,p.tier,false,'undead');if(v&&give(r,p,v)){t.avengeCard=v.uid;(t.avengeCards||=[]).push(v.uid);}}}if(id(t)===120104)spell(r,p,'spell_110412',num(t));}}
   sync(p,team);
  }
- function recruitDeath(r,p,u){p.stats.deaths=(p.stats.deaths||0)+1;const ctx={r,p,team:p.board,enemy:[],summon:(v,i)=>{if(v&&p.board.length<7){p.board.splice(i,0,v);p.stats.summoned=(p.stats.summoned||0)+1;H.own?.(p,v);}},triggerDeath:t=>{for(let i=0,n=deathRepeats(p.board);i<n;i++)death(ctx,t,true);}};for(let i=0,n=deathRepeats(p.board);i<n;i++)death(ctx,u,i>0);}
+ function recruitContext(r,p,index=0){
+  const ctx={r,p,team:p.board,enemy:[],index,
+   summon:(u,at=index)=>{
+    if(!u||p.board.length>=7)return false;
+    p.board.splice(Math.max(0,at),0,u);
+    p.stats.summoned=(p.stats.summoned||0)+1;
+    H.own(p,u);
+    api.onSummon(ctx,u);
+    return true;
+   },
+   triggerDeath:u=>triggerRecruitDeathrattle(r,p,u),
+  };
+  return ctx;
+ }
+ function resolveRecruitDeathrattles(ctx,u,triggered){
+  for(let i=0,n=deathRepeats(ctx.team);i<n;i++){
+   api.death(ctx,u,triggered||i>0);
+   H.editorEffect('death',ctx.p,u,ctx.team);
+  }
+ }
+ function triggerRecruitDeathrattle(r,p,u){
+  resolveRecruitDeathrattles(recruitContext(r,p,p.board.indexOf(u)),u,true);
+ }
+ function destroyRecruitMinion(r,p,u){
+  const index=p.board.indexOf(u);
+  if(index<0)return false;
+  p.board.splice(index,1);
+  release(r,u);
+  p.stats.deaths=(p.stats.deaths||0)+1;
+  const ctx=recruitContext(r,p,index);
+  resolveRecruitDeathrattles(ctx,u,false);
+  if(u.keywords.includes('reborn')&&p.board.length<7){
+   const revived=rebornCopy(r,u);
+   revived.copies=0;
+   revived.poolCopies={};
+   if(ctx.summon(revived))api.reborn(ctx,revived);
+  }
+  return true;
+ }
  function finishCombat(p,team,initial){for(const u of [...team,...(p.lastDeaths||[])])if(id(u)===72062){const original=p.board.find(t=>t.uid===u.uid),start=initial.find(t=>t.uid===u.uid);if(original&&start&&!u.savedPersistence){buff(original,Math.max(0,u.attack-start.attack),Math.max(0,(u.maxHealth||u.health)-start.health));u.keywords.forEach(k=>key(original,k));u.savedPersistence=true;}}hs(p).beastCombatA=0;sync(p);}
  function healthRoller(p){return of(p.board||[],99199).find(u=>(u.malchezaarUses||0)<2*num(u));}
  function autoPlayArgs(p,u){const magnetic=u.keywords.includes('magnetic')?[...p.board].filter(t=>hasTribe(t,'mech')).sort((a,b)=>b.attack+b.health-a.attack-a.health)[0]:null;const target=magnetic||(bcTarget.has(id(u))?[...p.board,u].find(t=>hasTribe(t,bcTarget.get(id(u)))):null);return {target:target?.uid,magnetize:Boolean(magnetic),choice:choices.has(id(u))?'first':undefined};}
  function canAutoPlay(p,u){return !u.pendingRule&&(!bcTarget.has(id(u))||Boolean(autoPlayArgs(p,u).target));}
- const api={prepareShop,create,beetle,beetleBonus,give,generated,hs,id,num,strongestRepeat,deathRepeats,sellValue,stateBonus,sync,onRoll,shopBuff,spellBonus,gem,gemBonus,reward,discover,validatePlay,battlecry,onPlay,onSell,onRound,onEnd,onCast,onBuySpell,onSpent,preventDamage,onHeroDamage,activate,spellcraft,magnetize,consume,beginCombat,fillCombatSpace,onSummon,onAttack,rally,afterAttack,damaged,reborn,death,recruitDeath,finishCombat,bcTarget,choices,healthRoller,autoPlayArgs,canAutoPlay,feedFodder,lockbox};
+ const api={prepareShop,create,beetle,beetleBonus,give,generated,hs,id,num,strongestRepeat,deathRepeats,hasDeathrattle,sellValue,stateBonus,sync,onRoll,shopBuff,spellBonus,gem,gemBonus,reward,discover,validatePlay,battlecry,onPlay,onSell,onRound,onEnd,onCast,onBuySpell,onSpent,preventDamage,onHeroDamage,activate,spellcraft,magnetize,consume,beginCombat,fillCombatSpace,onSummon,onAttack,rally,afterAttack,damaged,reborn,rebornCopy,death,destroyRecruitMinion,finishCombat,bcTarget,choices,healthRoller,autoPlayArgs,canAutoPlay,feedFodder,lockbox};
  Extra=require('./catalog-effects').create(H,api);
  for(const name of ['validatePlay','battlecry','onPlay','onSell','onRoll','onRound','onEnd','onCast','onSpent','onHeroDamage','beginCombat','onAttack','rally','reborn','finishCombat']){
   const original=api[name];api[name]=(...args)=>{if(name==='validatePlay')Extra.validatePlay(...args);if(name==='battlecry')Extra.beforeBattlecry(...args);if(name==='onRound')Extra.onRound(...args);original(...args);if(name==='battlecry'&&hs(args[1]).combinedChoiceUid===args[2].uid&&[113154,116182,132929,120223].includes(id(args[2])))original(args[0],args[1],args[2],{...args[3],choice:args[3].choice==='first'?'second':'first'});if(!['validatePlay','onRound'].includes(name))Extra[name](...args);};
@@ -242,6 +294,6 @@ exports.create=H=>{
  for(const k of [132630,132634,108909])choices.add(k);
  const autoArgs=api.autoPlayArgs;api.autoPlayArgs=(p,u)=>{const args=autoArgs(p,u);if([97539,119986,108909].includes(id(u))){const target=p.board.find(t=>id(u)===108909?hasTribe(t,'beast'):!t.golden&&t.tier<=(id(u)===97539?6:4)&&(id(u)!==119986||hasTribe(t,'pirate')));args.target=target?.uid;}return args;};
  const autoCan=api.canAutoPlay;api.canAutoPlay=(p,u)=>autoCan(p,u)&&(![97539,119986,108909].includes(id(u))||Boolean(api.autoPlayArgs(p,u).target));
- api.attackBait=(r,p,beast,q,slot)=>{let at=slot??p.shop.findIndex(Boolean);if(at<0)at=0;release(r,p.shop[at]);const bait=generated(r,'beast','Наживка',0,q);bait.cannotGainStats=true;bait.ruleId=q===2?132803:132802;bait.image=q===2?'assets/catalog-related/132803-gold.png':'assets/catalog-related/132802.png';bait.text='Не может получать характеристики. Предсмертный хрип: уничтожившее наживку существо получает +'+(5*q)+'/+'+(5*q)+'.';p.shop[at]=bait;const ctx={r,p,team:p.board,enemy:[bait],target:bait,summon:(u,i)=>{if(u&&p.board.length<7){p.board.splice(i,0,u);ownUnit(u);}},triggerDeath:u=>recruitDeath(r,p,u)};function ownUnit(u){H.own?.(p,u);api.onSummon(ctx,u);}api.onAttack(ctx,beast);api.rally(ctx,beast);if(beast.attack>0){bait.health-=beast.attack;api.damageDealt(ctx,beast,beast.attack);if(bait.health<=0){p.shop[at]=null;buff(beast,5*q,5*q);}}api.afterAttack(ctx,beast);};
+ api.attackBait=(r,p,beast,q,slot)=>{let at=slot??p.shop.findIndex(Boolean);if(at<0)at=0;release(r,p.shop[at]);const bait=generated(r,'beast','Наживка',0,q);bait.cannotGainStats=true;bait.ruleId=q===2?132803:132802;bait.image=q===2?'assets/catalog-related/132803-gold.png':'assets/catalog-related/132802.png';bait.text='Не может получать характеристики. Предсмертный хрип: уничтожившее наживку существо получает +'+(5*q)+'/+'+(5*q)+'.';p.shop[at]=bait;const ctx={...recruitContext(r,p),enemy:[bait],target:bait};api.onAttack(ctx,beast);api.rally(ctx,beast);if(beast.attack>0){bait.health-=beast.attack;api.damageDealt(ctx,beast,beast.attack);if(bait.health<=0){p.shop[at]=null;buff(beast,5*q,5*q);}}api.afterAttack(ctx,beast);};
  return api;
 };

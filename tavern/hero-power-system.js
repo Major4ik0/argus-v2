@@ -1,4 +1,5 @@
 'use strict';
+const {rules}=require('./public/data');
 // A hero portrait is permanent. Each acquired power has independent state and
 // usage limits, including passive hooks and a temporary Nguyen replacement.
 exports.create=({H,raw})=>{
@@ -98,8 +99,8 @@ exports.create=({H,raw})=>{
   setThorim:(r,p,u,key)=>{const slot=selected(p,key);slot.state.thorimMinion=u;within(p,slot,()=>raw.checkThorim(r,p));},
   available:(r,p,key)=>slots(p).length&&!pending(p,selected(p,key))?one('available',r,p,[],key):false,
   apply:(r,p,args={})=>{if(pending(p,selected(p,args.powerId)))H.fail('Сначала выберите способность на этот ход.');const slot=selected(p,args.powerId),hero=heroes.find(h=>h.id===slot.heroId),target=[...p.board,...p.shop.filter(Boolean)].find(u=>u.uid===args.uid);const result=one('apply',r,p,[args],args.powerId);H.season().onPower(r,p,hero,args,target);return result;},
-  buyCost:(r,p)=>has(p,'attackFreeBuy')&&states(p,'attackFreeBuy').some(s=>s.attacks>=14)&&!p.boughtThisRound?0:has(p,'millhouse')||has(p,'sindragosa')?2:3,
-  rollCost:(r,p)=>H.season().rollCost(r,p,p.freeRefreshes>0?0:has(p,'millhouse')?2:1)};
+  buyCost:(r,p)=>has(p,'attackFreeBuy')&&states(p,'attackFreeBuy').some(s=>s.attacks>=14)&&!p.boughtThisRound?0:Math.max(0,rules.buyCost-(has(p,'millhouse')||has(p,'sindragosa')?1:0)),
+  rollCost:(r,p)=>H.season().rollCost(r,p,p.freeRefreshes>0?0:rules.rollCost+(has(p,'millhouse')?1:0))};
  for(const name of ['onRoll','onBuy','onBuySpell','onPlay','onSell','onUpgrade','onEnd','onSummon','afterCombat','onEliminated','checkThorim','startCombat','onDefend','onAttack','damageDealt','onSpent','updateProgress','recruitDeath'])api[name]=(r,p,...args)=>each(name,r,p,...args);
  return api;
 };

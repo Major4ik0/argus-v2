@@ -14,6 +14,7 @@ from zipfile import BadZipFile
 
 from . import game_library as library
 from .game_hub_ui import ASSETS as PUBLIC_DIR, game_page
+from .game_permissions import can_manage_games
 from .tavern import require_tavern_access, require_tavern_manager_session
 
 PREFIX = "/tavern/hub"
@@ -53,7 +54,7 @@ management = APIRouter(dependencies=[Depends(require_tavern_manager_session), De
 
 
 def require_game_manager(request: Request, role: str = Depends(require_tavern_access)) -> None:
-    if role != "root":
+    if not can_manage_games(role):
         raise HTTPException(403, "Недостаточно прав для управления играми")
     check_management_origin(request)
 
@@ -93,8 +94,8 @@ class GameDetails(BaseModel):
 
 @protected.get("")
 @protected.get("/")
-async def hub_page():
-    return game_page("index.html", {**PRIVATE_HEADERS, "Content-Security-Policy": HUB_CSP})
+async def hub_page(role: str = Depends(require_tavern_access)):
+    return game_page("index.html", {**PRIVATE_HEADERS, "Content-Security-Policy": HUB_CSP}, tavern_editor=can_manage_games(role))
 
 
 @protected.get("/assets/{name}")
@@ -110,7 +111,7 @@ async def catalog(response: Response, role: str = Depends(require_tavern_access)
     games = await run_in_threadpool(_manager_call, library.list_games)
     builtin_version = await run_in_threadpool(_builtin_version)
     response.headers.update(PRIVATE_HEADERS)
-    return {"can_manage": role == "root", "games": games, "builtin_version": builtin_version}
+    return {"can_manage": can_manage_games(role), "games": games, "builtin_version": builtin_version}
 
 
 @management.get("/catalog")

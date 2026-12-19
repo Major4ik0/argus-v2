@@ -289,6 +289,7 @@
     {
       "id": "amber_echo_charm",
       "name": "Амулет гулкой пещеры",
+      "image": "assets/match/amber_echo_charm.webp",
       "text": "При первой атаке вашего зверя в бою срабатывает предсмертный хрип первого другого союзника с этой способностью.",
       "requiresTribes": ["beast"],
       "stage": "lesser",

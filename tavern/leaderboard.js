@@ -16,12 +16,12 @@ function validate(value){
 function resultOf(room){
   if(room.phase!=='finished'||!room.finishedAt)return null;
   const entries=room.players.filter(p=>p.ratingId).map(p=>({id:p.ratingId,name:p.ratingName||p.name,hero:p.hero,place:p.place}));
-  if(!entries.length)return null;
+  if(entries.length<2)return null;
   return validate({version:1,id:room.matchId,endedAt:room.finishedAt,rounds:room.round,mode:room.features?.anomalies?'anomalies':room.features?.quests?'quests':'classic',trinkets:!!room.features?.trinkets,entries});
 }
 function standings(matches){
   const players=new Map();
-  for(const match of [...matches].sort((a,b)=>a.endedAt-b.endedAt||a.id.localeCompare(b.id)))for(const entry of match.entries){
+  for(const match of [...matches].filter(m=>m.entries.length>=2).sort((a,b)=>a.endedAt-b.endedAt||a.id.localeCompare(b.id)))for(const entry of match.entries){
     let p=players.get(entry.id);
     if(!p){p={id:entry.id,name:entry.name,rating:START_RATING,games:0,wins:0,top4:0,placeTotal:0,lastPlayed:0};players.set(p.id,p);}
     p.name=entry.name;p.rating+=DELTAS[entry.place-1];p.games++;p.wins+=Number(entry.place===1);p.top4+=Number(entry.place<=4);p.placeTotal+=entry.place;p.lastPlayed=match.endedAt;
@@ -51,7 +51,7 @@ class Leaderboard {
   }
   async mirror(directory,records){
     for(const [id,value] of this.matches)if(!records.has(id))await atomicWrite(path.join(directory,'matches',id+'.json'),value);
-    await atomicWrite(path.join(directory,'leaderboard.json'),{version:1,startRating:START_RATING,deltas:DELTAS,matches:this.matches.size,players:standings(this.matches.values())});
+    await atomicWrite(path.join(directory,'leaderboard.json'),{version:1,startRating:START_RATING,deltas:DELTAS,matches:[...this.matches.values()].filter(m=>m.entries.length>=2).length,players:standings(this.matches.values())});
   }
   async _sync(){
     this.status={...this.status,localSaved:false,sharedSaved:false,localError:'',sharedError:'',invalidFiles:0};
@@ -86,7 +86,7 @@ class Leaderboard {
       this.matches.set(result.id,result);return this._sync();
     });
   }
-  snapshot(){return {startRating:START_RATING,deltas:DELTAS,matches:this.matches.size,players:standings(this.matches.values()),status:{...this.status}};}
+  snapshot(){return {startRating:START_RATING,deltas:DELTAS,matches:[...this.matches.values()].filter(m=>m.entries.length>=2).length,players:standings(this.matches.values()),status:{...this.status}};}
   async stop(){await this.queue;}
 }
 module.exports={Leaderboard,DELTAS,START_RATING,resultOf,standings,validate};

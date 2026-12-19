@@ -152,7 +152,7 @@ exports.create=H=>{
       case 'armor':p.armor=5;break;
       case 'initiative':p.nextInitiative=(p.nextInitiative||0)+1;break;
       case 'doubleAttack':p.nextDouble=(p.nextDouble||0)+1;break;
-      case 'goldenShop':{const t=pick(r,p.shop.filter(t=>t&&!t.golden));t.attack+=catalog[t.id]?.attack||t.attack;t.health+=catalog[t.id]?.health||t.health;t.golden=true;t.rewarded=true;break;}
+      case 'goldenShop':H.Season().golden(r,p,pick(r,p.shop.filter(t=>t&&!t.golden)));break;
       case 'demonConsume':for(let i=0;i<3;i++){const t=pick(r,p.shop.filter(Boolean));if(t){buff(u,t.attack,t.health);release(r,t);p.shop[p.shop.indexOf(t)]=null;}}break;
       case 'spellShop':releaseShop(r,p);p.shop=[];p.spellOnlyShop=true;fill(r,p);break;
       case 'battlecryDiscover':discover(r,p,s,c=>c.battlecry||battlecries.includes(c.effect));break;
@@ -171,7 +171,7 @@ exports.create=H=>{
       case 'craft':{if(!u)break;const permanent=s.permanent||u.ruleId===80747&&!(u.vashjPermanent>= (u.golden?2:1));boost(u,s.a,s.h);const added=[];if(s.grant&&(s.grant!=='windfury'||hasTribe(u,'naga'))&&!u.keywords.includes(s.grant)){u.keywords.push(s.grant);added.push(s.grant);}if(permanent)u.vashjPermanent=(u.vashjPermanent||0)+1;else{u.spellTemp||={a:0,h:0,keywords:[]};u.spellTemp.a+=s.a;u.spellTemp.h+=s.h;u.spellTemp.keywords.push(...added);}break;}
       case 'consumeKeywords':if(u)M.consume(r,p,u,2,true);break;
       case 'naturalBlessing':if(u)board.filter(t=>hasTribe(t,u.tribe)||u.tribe==='all').forEach(t=>boost(t,2,1));break;
-      case 'butchery':if(u){p.board=p.board.filter(t=>t.uid!==u.uid);release(r,u);M.hs(p).undeadA=(M.hs(p).undeadA||0)+3;M.recruitDeath(r,p,u);M.sync(p);}break;
+      case 'butchery':if(u){M.hs(p).undeadA=(M.hs(p).undeadA||0)+3;M.destroyRecruitMinion(r,p,u);M.sync(p);}break;
       case 'stealGems':if(u){M.gem(p,u,2);const i=board.indexOf(u);for(const t of [board[i-1],board[i+1]].filter(Boolean)){buff(u,t.gemAttack||0,t.gemHealth||0);buff(t,-(t.gemAttack||0),-(t.gemHealth||0));MinionInfo.moveGems(u,t);}}break;
       case 'bountyBuff':shuffle(r,board).slice(0,4).forEach(t=>boost(t,s.a,s.h));break;
       case 'bountyLeft':boost(board[0],6,6);break;

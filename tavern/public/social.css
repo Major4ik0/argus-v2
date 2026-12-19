@@ -1,0 +1,21 @@
+.social-toggle{position:fixed;bottom:18px;right:18px;z-index:18;padding:12px 18px;border:2px solid #c29a58;border-radius:12px;background:#342419;color:#f8dfac;box-shadow:0 6px 24px #0007;font-weight:700;cursor:pointer}
+.social-panel{position:fixed;right:18px;bottom:74px;width:min(440px,calc(100vw - 36px));max-height:75vh;overflow:auto;z-index:19;padding:16px;background:#2c2018;border:2px solid #ad8954;border-radius:14px;color:#eddfca;box-shadow:0 10px 40px #0009}
+.social-panel[hidden],.social-toggle[hidden]{display:none}
+.social-panel header,.social-row,.social-panel nav{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.social-panel h2{margin:0;font:24px Georgia,serif}
+.social-panel nav{margin:14px 0;flex-wrap:wrap}
+.social-panel nav button{border:1px solid #92744c;background:#3d2c20;border-radius:7px;padding:7px;color:inherit;cursor:pointer}
+.social-panel nav button[aria-pressed=true]{background:#e2bb76;color:#281b11}
+.social-row{padding:10px 0;border-bottom:1px solid #75583a66;align-items:flex-start}
+.social-row small,.social-muted,.social-message small{display:block;color:#cbb799;font-size:12px}
+.social-row-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
+.social-panel .secondary{padding:5px 8px;font-size:12px}
+.social-panel select,.social-panel input{background:#1d1712;border:1px solid #947449;color:inherit;padding:9px;border-radius:6px;min-width:0}
+.social-panel label{display:grid;gap:4px}
+.social-messages{max-height:40vh;overflow:auto;display:grid;gap:7px;margin:12px 0}
+.social-message{background:#443124;padding:8px 11px;border-radius:8px;overflow-wrap:anywhere}
+.social-message.mine{margin-left:20px;background:#554024}
+.social-message p{margin:4px 0;white-space:pre-wrap}
+#social-form{display:flex;gap:6px}
+#social-form input{flex:1}
+#social-status{color:#f4bd87;font-size:12px}

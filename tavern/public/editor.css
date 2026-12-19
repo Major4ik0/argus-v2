@@ -1,0 +1,88 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #171310;
+  color: #f4ebdc;
+  --panel: #221c17;
+  --border: #554331;
+  --dim: #c8b49a;
+  --accent: #f5bb6a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.editor { width: min(1600px, calc(100% - 48px)); margin: 1.5rem auto; }
+.editor-login { max-width: 470px; }
+h1 { margin: .25rem 0 1rem; font: 2.45rem/1.12 Georgia, serif; }
+h2 { margin: 0 0 .75rem; }
+a { color: var(--accent); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, input:not([type="checkbox"]), select, textarea {
+  padding: .5rem .75rem; border: 1px solid var(--border); border-radius: .45rem;
+  background: #171310;
+}
+button { cursor: pointer; }
+:disabled { cursor: default; opacity: .6; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.editor-tabs, .editor-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-block: 1rem; }
+.editor-tabs button[aria-pressed="true"], .editor-actions button[type="submit"] { background: var(--accent); color: #23170d; border-color: var(--accent); font-weight: 700; }
+.editor-header { display:flex; align-items:end; justify-content:space-between; gap:1rem; border-bottom:1px solid var(--border); }
+.editor-header h1 { margin:.6rem 0 1rem; }
+.editor-grid { display: grid; grid-template-columns: minmax(265px, .9fr) minmax(350px, 1.6fr) minmax(230px, .8fr); gap: 1rem; align-items: start; }
+.editor-panel { background: var(--panel); border: 1px solid var(--border); padding: 1rem; border-radius: .75rem; }
+.editor-panel label { display: flex; flex-direction: column; gap: .25rem; }
+.editor-panel label:has(input[type="checkbox"]) { flex-direction: row; align-items: center; }
+.editor-panel input, .editor-panel textarea, .editor-panel select { min-width: 0; }
+.editor-panel textarea { resize: vertical; }
+.editor-list { list-style: none; padding: 0; max-height: 65vh; overflow: auto; margin: .75rem 0 0; }
+.editor-list button { width: 100%; min-height:60px; display:flex; align-items:center; gap:9px; text-align:left; margin-bottom:.3rem; padding:6px; background:transparent; }
+.editor-list button img { width:44px; height:48px; object-fit:cover; border-radius:5px; background:#171310; flex-shrink:0; }
+.editor-list button span { min-width:0; flex:1; }
+.editor-list button strong { display:block; font-size:13px; font-weight:600; }
+.editor-list button small { display:block; color:var(--dim); font-size:11px; }
+.editor-list button i { color:var(--accent); font-style:normal; }
+.catalog-panel { position:sticky; top:12px; }
+.catalog-panel>select { margin-top:.5rem; width:100%; }
+.catalog-count { font-size:12px; color:var(--dim); margin-top:.8rem; }
+.filter-fields { display:grid; grid-template-columns:1fr 1fr; gap:.4rem; margin-top:.6rem; }
+.filter-fields select { width:100%; font-size:13px; }
+.editor-list button[aria-pressed="true"] { border-color: var(--accent); background: #38281b; }
+.editor-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: .75rem; }
+.editor-panel fieldset { border: 1px solid var(--border); border-radius: .5rem; margin: 1rem 0; padding: .75rem; min-width: 0; }
+.editor-panel legend, .editor-note { color: var(--dim); }
+.editor-note { margin: .5rem 0; }
+.editor-portrait { display: block; width: min(10rem, 100%); height: 9rem; object-fit: contain; object-position: left center; margin-bottom: .6rem; }
+.editor-error { color: #ffb49a; }
+.editor-status { min-height: 1.5em; }
+.rotation-control { display:flex; justify-content:space-between; align-items:center; gap:.5rem; border-radius:6px; padding:.7rem; background:#33291f; font-size:13px; margin:1rem 0; }
+.edit-form h3 { font-size:15px; margin:1.2rem 0 .6rem; }
+.advanced-settings { margin:1rem 0; border:1px solid var(--border); padding:.75rem; border-radius:.5rem; }
+.advanced-settings summary { cursor:pointer; font-weight:600; color:var(--accent); }
+.draft-label { flex-basis:100%; color:var(--dim); font-size:12px; }
+.preview-panel { position:sticky; top:12px; }
+.preview-panel h2 { font-size:17px; }
+.preview-switch { display:flex; gap:.4rem; margin-bottom:1rem; }
+.preview-switch button { flex:1; padding:.4rem; font-size:12px; }
+.preview-switch button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.preview-card { max-width:260px; margin:0 auto 1rem; overflow:hidden; border:3px solid var(--card-accent); border-radius:16px; background:#d8c6a9; color:#281e15; box-shadow:0 10px 24px #0006; }
+.preview-card.golden { border-color:#ffdc76; box-shadow:0 0 20px #e6ac3355; background:#f0dc9f; }
+.preview-picture { height:195px; position:relative; background:#352a20; display:grid; place-items:center; color:var(--accent); }
+.preview-picture img { width:100%; height:100%; object-fit:cover; }
+.preview-level { position:absolute; top:7px; left:7px; background:#1d1714e8; color:#f6cb75; border:1px solid #e6c286; border-radius:6px; padding:4px 8px; }
+.preview-card h3 { margin:0; padding:10px 8px; background:var(--card-accent); color:#211915; text-align:center; font-size:17px; line-height:1.25; }
+.preview-description { padding:14px 12px; min-height:90px; font-size:13px; text-align:center; white-space:pre-wrap; overflow-wrap:anywhere; }
+.preview-description p { margin:.5rem 0 0; }
+.preview-type { text-align:center; font-size:12px; font-weight:700; }
+.preview-stats { display:flex; justify-content:space-between; padding:9px 12px; }
+.preview-stats b { border-radius:99px; padding:3px 8px; color:white; background:#795624; }
+.preview-stats b:last-child { background:#983b32; }
+.preview-keywords { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.65rem; }
+.preview-keywords span { font-size:11px; color:var(--accent); border:1px solid var(--border); border-radius:99px; padding:3px 7px; }
+@media (max-width: 1050px) {
+  .editor-grid { grid-template-columns:minmax(210px,.8fr) minmax(0,1.5fr); }
+  .preview-panel { grid-column:2; position:static; }
+}
+@media (max-width: 650px) {
+  .editor-grid { grid-template-columns: 1fr; }
+  .catalog-panel,.preview-panel { position:static; grid-column:auto; }
+  .editor-list { max-height: 14rem; }
+}

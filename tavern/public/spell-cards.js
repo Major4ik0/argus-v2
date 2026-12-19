@@ -803,7 +803,7 @@ const records={
     "name": "Награда за триплет"
   }
 };
-function localize(spell){if(spell?.kind!=='spell')return spell;const record=records[spell.id];return record?{...spell,...record}:spell;}
+function localize(spell){if(spell?.kind!=='spell')return spell;const record=records[spell.id];return record?{...spell,...record,name:spell.editorName||record.name||spell.name}:spell;}
 function enrich(spells){for(const spell of spells)Object.assign(spell,localize(spell));}
 function presentation(spell){
  const u=localize(spell),kind=u.subtype||'tavern',tavern=kind==='tavern',chronum=kind==='timewarp'&&Number.isFinite(u.chronumCost),gold=tavern||kind==='battlecruiserUpgrade';

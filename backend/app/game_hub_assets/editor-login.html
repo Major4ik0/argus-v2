@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход в редактор · Янтарная таверна</title>
+  <link rel="stylesheet" href="/tavern/editor.css">
+  <script defer src="/tavern/access-ui/editor-login.js"></script>
+</head>
+<body>
+  <main class="editor editor-login">
+    <a href="/tavern/hub/">← К играм</a>
+    <h1>Вход в редактор таверны</h1>
+    <form class="editor-panel" id="editor-login" method="post">
+      <label>Доменный пароль АРГУСа
+        <input type="password" id="password" autocomplete="current-password" maxlength="256" required autofocus>
+      </label>
+      <div class="editor-actions"><button type="submit" disabled>Открыть редактор</button></div>
+      <p class="editor-status editor-error" role="status" id="login-status"></p>
+    </form>
+  </main>
+</body>
+</html>

@@ -131,7 +131,7 @@ exports.create=(H,M)=>{
    case 132306:for(const t of p.board.filter(t=>hasTribe(t,'demon')))M.consume(r,p,t,1,false,q);break;
    case 133453:u.prisonArmed=true;break;
    case 133705:for(const t of p.shop.filter(Boolean)){buff(t,P(u,'a',8)*q,P(u,'h',8)*q);key(t,pick(r,['taunt','shield','windfury'].filter(k=>!t.keywords.includes(k))));}break;
-   case 132322:{const at=p.board.indexOf(target);key(target,'reborn');p.board=p.board.filter(t=>t!==target);release(r,target);M.recruitDeath(r,p,target);if(p.board.length<7){const reb=target.creationParts?H.creations().fresh(r,target):H.unit(r,target.id,target.golden);reb.health=1;reb.keywords=reb.keywords.filter(k=>k!=='reborn');reb.copies=0;reb.poolCopies={};p.board.splice(Math.min(at,p.board.length),0,reb);H.own(p,reb);M.stateBonus(reb,p);M.reborn({r,p,team:p.board},reb);onSummon({r,p,team:p.board},reb);}buff(u,P(u,'a',4)*q,P(u,'h',4)*q);break;}
+   case 132322:key(target,'reborn');M.destroyRecruitMinion(r,p,target);buff(u,P(u,'a',4)*q,P(u,'h',4)*q);break;
   }
  }
  function beginCombat(ctx){const {r,p,team}=ctx;S(p).combatDeaths=0;

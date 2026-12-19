@@ -6,7 +6,7 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm install
 COPY frontend/ ./
-RUN npm run build
+RUN npm run build && npm run tavern:build
 
 # -------------------------------------------------------------
 # Этап 1б: Интерфейс приложения 12 кафедры (папка kafedra/), адрес /kafedra/
@@ -49,6 +49,7 @@ RUN pip install --no-cache-dir -r kafedra-requirements.txt
 COPY backend/ /app/backend/
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
 COPY tavern/ /app/tavern/
+COPY --from=frontend-builder /app/tavern/public/react-client.js /app/tavern/public/react-client.js
 
 # Копирование собранного фронтенда в статику бэкенда
 COPY --from=frontend-builder /app/frontend/dist /app/backend/static_dist
