@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const data = require('./public/data');
-const {apply, catalogFields, abilityTriggers, abilityActions, rules} = require('./public/game-settings');
+const {apply, catalogFields, abilityTriggers, abilityActions, rules, effectDefinition} = require('./public/game-settings');
 
 const ruleLimits = {
   seconds: [10, 300], heroHealth: [1, 200], heroArmor: [0, 100],
@@ -57,7 +57,7 @@ function editedEntry(group, fields, initial) {
     if (!catalogFields[group].includes(key)) invalid('Неизвестное поле каталога.');
     if (value === null) {
       result[key] = null;
-    } else if (key === 'name' || key === 'editorText') {
+    } else if (key === 'name' || key === 'editorText' || key === 'editorGoldenText') {
       if (typeof value !== 'string' || value.length > (key === 'name' ? 100 : 600) || (key === 'name' && !value.trim())) invalid('Проверьте длину текста.');
       result[key] = value.trim();
     } else if (key === 'tribe') {
@@ -133,7 +133,7 @@ function create(directory) {
       for (const id of new Set([...Object.keys(previous[group] || {}), ...Object.keys(next[group] || {})])) {
         const entry = entries.get(id), initial = defaults[group].get(id);
         if (!entry || !initial) continue;
-        const fields = [...catalogFields[group], 'tribes', 'image', 'cardImage', 'editorName'];
+        const fields = [...catalogFields[group], 'tribes', 'image', 'cardImage', 'editorName', 'editorGeneratedText', 'editorGeneratedGoldenText'];
         for (const field of fields) {
           if (Object.hasOwn(initial, field)) entry[field] = structuredClone(initial[field]);
           else delete entry[field];
@@ -160,6 +160,7 @@ function create(directory) {
       const fields = Object.fromEntries(catalogFields[group].map(field => [field, entry[field]]));
       return {
         id: entry.id, ...fields, art: artwork(group, entry),
+        baseEffect: group === 'cards' ? effectDefinition(defaults[group].get(entry.id)) : undefined,
         goldenArt: group === 'cards' ? data.goldenCreatureArt[entry.id] : undefined,
         originalGoldenArt: group === 'cards' ? defaultArt.goldenCreatureArt[entry.id] : undefined,
         text: entry.text, active: group !== 'cards' || stock.has(entry.id) && !entry.season15Rotated && !entry.pendingRule,

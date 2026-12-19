@@ -63,22 +63,9 @@ function renderLobby(){
   TavernReact.mount($('#app'),'Lobby',{match:state,tribes:D.tribes,hero});
 }
 
-function conciseRules(u){const short={95261:'Везде: +4/+2 за каждого вашего Вечного рыцаря, погибшего в этом матче.',130798:'Божественный щит. Везде: +4/+2 за каждый ваш сработавший предсмертный хрип.',122277:'Раз за ход: купив заклинание таверны, получите мурлока 1/1 с этим заклинанием в боевом кличе.',108922:'Начало боя: на свободное место призывает мурлока с наибольшей атакой из вашей руки.',98509:'В руке: после розыгрыша мурлока получает +6/+6.',133026:'Заклинание на мурлока: другим вашим мурлокам в руке и на поле +3/+3.',115610:'Месть (4): получите нежить. Хрип: призовите полученную нежить из руки до конца боя.',132929:'Выберите: по 3 самоцвета всей армии или Кровавый обстрел 3 раза.'};return short[u.ruleId]||u.text;}
 function rulesText(u){
-  if(u.creationParts?.length)return u.creationParts.map(part=>rulesText({...part,golden:u.golden,creationParts:undefined})).join(' ');
-  if(u.ruleId===134706)return u.keywords?.includes('shield')?'Божественный щит. Осталось попаданий до разрушения: '+(u.shieldHits??(u.golden?4:3))+'.':'Божественный щит разрушен.';
-  if(u.kind==='spell')return TAVERN_SPELL_VALUES.description(SpellCards.localize(u),state?.me);
-  if(u.ruleText)return u.ruleText;
-  if(u.golden&&u.goldenText)return u.goldenText;
-  if(u.official){if(!u.golden)return conciseRules(u);const cases={59670:'Когда вы разыгрываете демона, наносит 1 урон вашему герою и получает +4/+4.',72062:'Удваивает и навсегда сохраняет свойства и усиления, полученные в бою.',119996:u.text,129749:u.text,110101:'Божественный щит. Предсмертный хрип: призывает микробота 2/2.',95263:'Перерождение. Предсмертный хрип: призывает золотого вечного рыцаря.',93321:'Боевой клич: выбранный демон поглощает существо таверны и получает его удвоенные характеристики.',132893:'Заклинание на механизм: дважды примагничивает к нему спутник 4/4.',99199:'Четыре обновления на каждом ходу расходуют здоровье вместо золота.'};const text=cases[u.ruleId]||conciseRules(u).replace(/\d+/g,n=>String(Number(n)*2));return u.activationCost!==null&&u.activationCost!==undefined?text.replace(/Активация \(\d+\)/,'Активация ('+u.activationCost+')'):text;}
-  if(!u.golden)return u.text;
-  const spawn={spawn1:[2,1,1],spawn2:[4,1,1],spawnBig:[2,6,6],spawnDemon:[4,3,3],spawnMech:[4,4,4]}[u.effect];
-  if(spawn)return 'Предсмертный хрип: призовите '+spawn[0]+' существ '+spawn[1]+'/'+spawn[2]+'.';
-  if(u.effect==='consume')return 'Боевой клич: поглотите 2 существа таверны и получите их характеристики.';
-  if(u.effect==='consumeAll')return 'Боевой клич: поглотите 4 существа таверны и получите их характеристики.';
-  if(u.effect==='endConsume')return 'В конце хода дважды поглотите существо таверны и дайте его характеристики случайному вашему демону.';
-  if(u.effect==='discover'||!u.effect)return u.text;
-  return u.text.replace(/\d+/g,n=>String(Number(n)*2));
+  if(u.kind==='spell')return u.editorText??TAVERN_SPELL_VALUES.description(SpellCards.localize(u),state?.me);
+  return TAVERN_GAME_SETTINGS.minionText(u);
 }
 function fitCardRules(){
   document.querySelectorAll('.card-description').forEach(el=>{
@@ -101,7 +88,7 @@ function creatureTypeLabel(u){
 }
 function card(u,zone='',index=0,extra=''){
   const spell=u.kind==='spell';if(spell)u=SpellCards.localize(u);const spellView=spell?SpellCards.presentation(u):null;cardRefs.set(u.uid||u.id,u);
-  const text=[u.editorText??rulesText(u),TAVERN_GAME_SETTINGS.abilityText(u.editorAbility,u.golden)].filter(Boolean).join(' ');
+  const text=[rulesText(u),TAVERN_GAME_SETTINGS.abilityText(u.editorAbility,u.golden)].filter(Boolean).join(' ');
   const keys=(u.keywords||[]).map(k=>D.keywords[k]).filter(k=>k&&!text.toLowerCase().includes(k.toLowerCase()));
   const description=[text,...keys,u.discardGroups?.length?'Связанная карта: после розыгрыша части набора остальные карты будут сброшены.':'',u.unlockSpent?'Откроется после траты '+u.unlockSpent+' золота за матч.':u.lockedUntil>state?.round?'Доступно с раунда '+u.lockedUntil:''].filter(Boolean).join(' ');
   const typeLabel=spell?'':creatureTypeLabel(u);

@@ -91,23 +91,29 @@ function statusFromError(error) {
 
 const tribeName = (id, data) => data.tribes?.[id]?.name || ({neutral:'Нейтральное',all:'Все типы'}[id] ?? id);
 const parameterNames = {a:'Атака',h:'Здоровье',attack:'Атака',health:'Здоровье',amount:'Количество',count:'Количество',gold:'Золото',maxGold:'Максимум золота',targets:'Цели',repeats:'Повторы',cost:'Стоимость',multiplier:'Множитель',tier:'Уровень',damage:'Урон'};
+function parameterLabel(key) {
+  if (key.startsWith('gold') && key.length > 4) {
+    const name=key[4].toLowerCase()+key.slice(5);
+    return (parameterNames[name] || name)+' · золотая';
+  }
+  return parameterNames[key] || key;
+}
 
 function NativeParameters({ value, change }) {
   const groups = [['params','Общие параметры'],['normalParams','Обычная карта'],['goldParams','Золотая карта']]
     .filter(([id]) => Object.values(value[id] || {}).some(Number.isInteger));
   if (!groups.length) return null;
   return <div className="native-parameters"><h3>Числовые параметры способности</h3>
-    <p className="editor-note">Значения используются игровым движком. Проверьте соответствие текста карты эффекту.</p>
+    <p className="editor-note">Значения обновляют эффект карты. Переключите предпросмотр, чтобы проверить обычную и золотую версии.</p>
     {groups.map(([id,label]) => <fieldset key={id}><legend>{label}</legend><div className="editor-fields">
       {Object.entries(value[id]).filter(([,n])=>Number.isInteger(n)).map(([key,n])=>
-        <NumberField key={key} label={parameterNames[key] || key} value={n} min={Math.min(0,n)} max={Math.max(99,n)}
+        <NumberField key={key} label={parameterLabel(key)} value={n} min={Math.min(0,n)} max={Math.max(99,n)}
           onChange={next=>change(id,{...value[id],[key]:next})} />)}
     </div></fieldset>)}
   </div>;
 }
 
-function Preview({ group, entry, fields, art, data }) {
-  const [golden,setGolden] = useState(false);
+function Preview({ group, entry, fields, art, data, golden, setGolden }) {
   const value={...entry,...fields};
   const portrait=art===null?(golden?entry.originalGoldenArt||entry.originalArt:entry.originalArt):art??(golden?entry.goldenArt||entry.art:entry.art);
   const multiplier=golden&&group==='cards'?2:1;
@@ -121,7 +127,7 @@ function Preview({ group, entry, fields, art, data }) {
         {group==='spells'&&<b className="preview-level">🪙 {value.cost}</b>}
       </div>
       <h3>{value.name||'Название карты'}</h3>
-      <div className="preview-description">{value.editorText??(golden&&group==='cards'&&entry.goldenText?entry.goldenText:entry.text)}{ability&&<p>{ability}</p>}</div>
+      <div className="preview-description">{group==='cards' ? TAVERN_GAME_SETTINGS.effectDescription(entry.baseEffect,value,golden) : value.editorText??entry.text}{ability&&<p>{ability}</p>}</div>
       {group==='cards'&&<><div className="preview-type">{tribeName(value.tribe,data)}</div><div className="preview-stats"><b>⚔ {value.attack*multiplier}</b><b>♥ {value.health*multiplier}</b></div></>}
       {group==='heroes'&&<div className="preview-stats"><b>◇ {value.armor}</b><b>♥ {value.health}</b></div>}
     </article>
@@ -130,11 +136,13 @@ function Preview({ group, entry, fields, art, data }) {
   </aside>;
 }
 
-function ItemFields({ group, section, entry, fields, change, catalogData, art, changeArt, report }) {
+function ItemFields({ group, section, entry, fields, change, catalogData, art, changeArt, report, golden }) {
   const value = {...entry, ...fields};
   const number = (id, label, min, max) => <NumberField label={label} min={min} max={max}
     value={value[id]} onChange={next => change(id, next)} />;
   const keywords = value.keywords || [];
+  const textField = group==='cards'&&golden?'editorGoldenText':'editorText';
+  const defaultText = group==='cards' ? TAVERN_GAME_SETTINGS.effectDescription(entry.baseEffect,{...value,[textField]:null},golden) : entry.text;
   return <>
     {section === 'basic' && <>
     {group==='cards'&&<div className="rotation-control"><span>{entry.canRotate?'Участие в ротации таверны':'Специальная карта вне обычного пула'}</span>
@@ -160,9 +168,9 @@ function ItemFields({ group, section, entry, fields, change, catalogData, art, c
       {group === 'spells'&&[['a','Прибавка к атаке'],['h','Прибавка к здоровью'],['amount','Количество']].filter(([id])=>Number.isInteger(entry[id])).map(([id,label])=><NumberField key={id} label={label} min={Math.min(0,entry[id])} max={Math.max(99,entry[id])} value={value[id]} onChange={next=>change(id,next)}/>)}
     </div>
     {group !== 'heroes' && <fieldset>
-      <legend>Описание на карте</legend>
-      <label>Свой текст<textarea rows={2} maxLength={600} value={value.editorText ?? ''} placeholder={entry.text}
-        onChange={event => change('editorText', event.target.value || null)} /></label>
+      <legend>{group==='cards'?(golden?'Описание золотой карты':'Описание обычной карты'):'Описание на карте'}</legend>
+      <label>Свой текст<textarea rows={2} maxLength={600} value={value[textField] ?? ''} placeholder={defaultText}
+        onChange={event => change(textField, event.target.value || null)} /></label>
     </fieldset>}
     </>}
     {section === 'abilities' && group === 'cards' && <>
@@ -205,6 +213,7 @@ export function Editor() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
   const [section, setSection] = useState('basic');
+  const [golden, setGolden] = useState(false);
   const [page, setPage] = useState(0);
   const [compact, setCompact] = useState(false);
   const [pageSize, setPageSize] = useState(() => Math.max(2, Math.min(9, Math.floor((window.innerHeight - 340) / 55))));
@@ -239,7 +248,7 @@ export function Editor() {
   useEffect(()=>{
     if (!response || group === 'rules' || hasDraft || results.some(item => item.id === selected)) return;
     const next = results[0]?.id || '';
-    if (next !== selected) { setSelected(next); setSection('basic'); }
+    if (next !== selected) { setSelected(next); setSection('basic'); setGolden(false); }
   },[response,group,selected,query,tribe,tier,availability,hasDraft]);
   useEffect(()=>{
     if(!hasDraft)return;
@@ -251,7 +260,7 @@ export function Editor() {
     if (next === group || busy || !allowNavigation()) return;
     setResponse(null); setSelected(''); setQuery(''); setStatus(null); discardDraft();
     setTribe('');setTier('');setAvailability('all');
-    setGroup(next); setSection('basic'); setCompact(false);
+    setGroup(next); setSection('basic'); setGolden(false); setCompact(false);
   }
 
   async function save(reset) {
@@ -289,7 +298,7 @@ export function Editor() {
         <div className="catalog-count">{results.length} / {entries.length} карт</div>
         <ul className="editor-list">
           {visible.map(item => <li key={item.id}><button type="button" disabled={busy} aria-pressed={selected === item.id}
-            onClick={() => {if(selected===item.id){setCompact(true);return;}if(allowNavigation()){setSelected(item.id); setSection('basic'); discardDraft(); setStatus(null);setCompact(true);}}}>
+            onClick={() => {if(selected===item.id){setCompact(true);return;}if(allowNavigation()){setSelected(item.id); setSection('basic'); setGolden(false); discardDraft(); setStatus(null);setCompact(true);}}}>
               {item.art&&<img src={item.art} alt="" loading="lazy"/>}<span><strong>{item.name}</strong><small>{group==='cards'?tribeName(item.tribe,response)+' · '+item.tier:group==='heroes'?item.powerTitle:item.subtype||'Заклинание'}</small></span>{Object.keys(item.overrides).length>0&&<i title="Изменена">●</i>}</button></li>)}
         </ul>
         {!results.length && <p>Совпадений нет.</p>}
@@ -305,7 +314,7 @@ export function Editor() {
             {ruleFields.map(([id, label, min, max, optional]) => <NumberField key={id} label={label} min={min} max={max}
               optional={optional} value={Object.hasOwn(fields, id) ? fields[id] : response.rules[id]} onChange={next => change(id, next)} />)}
           </div>
-        </> : <ItemFields group={group} section={section} entry={entry} fields={fields} change={change}
+        </> : <ItemFields group={group} section={section} entry={entry} fields={fields} change={change} golden={golden}
           catalogData={response} art={art} changeArt={setArt} report={message => setStatus({message, error: true})} />}
         </div>
         <div className="editor-actions">
@@ -315,7 +324,7 @@ export function Editor() {
           <button type="button" disabled={busy} onClick={() => save(true)}>Сбросить к исходным</button>
         </div>
       </form> : <p className="editor-panel">Выберите запись из списка.</p>}
-      {group!=='rules'&&entry&&<Preview key={`preview:${group}:${entry.id}`} group={group} entry={entry} fields={fields} art={art} data={response}/>}
+      {group!=='rules'&&entry&&<Preview key={`preview:${group}:${entry.id}`} group={group} entry={entry} fields={fields} art={art} data={response} golden={golden} setGolden={setGolden}/>}
     </div>}
   </>;
 }
