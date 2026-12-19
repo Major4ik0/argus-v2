@@ -109,7 +109,7 @@ function NativeParameters({ value, change }) {
 function Preview({ group, entry, fields, art, data }) {
   const [golden,setGolden] = useState(false);
   const value={...entry,...fields};
-  const portrait=art===null?entry.originalArt:art??entry.art;
+  const portrait=art===null?(golden?entry.originalGoldenArt||entry.originalArt:entry.originalArt):art??(golden?entry.goldenArt||entry.art:entry.art);
   const multiplier=golden&&group==='cards'?2:1;
   const ability=TAVERN_GAME_SETTINGS.abilityText(value.editorAbility,golden);
   return <aside className="editor-panel preview-panel">

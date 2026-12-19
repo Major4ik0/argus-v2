@@ -105,7 +105,7 @@ function card(u,zone='',index=0,extra=''){
   const keys=(u.keywords||[]).map(k=>D.keywords[k]).filter(k=>k&&!text.toLowerCase().includes(k.toLowerCase()));
   const description=[text,...keys,u.discardGroups?.length?'Связанная карта: после розыгрыша части набора остальные карты будут сброшены.':'',u.unlockSpent?'Откроется после траты '+u.unlockSpent+' золота за матч.':u.lockedUntil>state?.round?'Доступно с раунда '+u.lockedUntil:''].filter(Boolean).join(' ');
   const typeLabel=spell?'':creatureTypeLabel(u);
-  const portrait=spell?(D.spellArt[u.id]||spellView.art):(D.creatureArt[u.id]||u.portraitImage);
+  const portrait=spell?(D.spellArt[u.id]||spellView.art):((u.golden&&D.goldenCreatureArt[u.id])||D.creatureArt[u.id]||u.portraitImage);
   const legacyImage=spell?'':(u.golden?u.goldenImage||u.image:u.image);
   const compactCombat=zone==='combat'&&!spell;
   const frameColors=spell?[]:[...new Set([u.tribe,...(u.tribes||[])])]

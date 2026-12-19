@@ -55,20 +55,27 @@
   ];
   const creatureArt = Object.fromEntries(illustratedCreatures.map(id=>[id,'assets/amber-creatures/'+id+'.jpg']));
   const artwork=typeof module!=='undefined'?require('./art-refresh'):root.AMBER_ARTWORK;
+  const suppliedArt=typeof module!=='undefined'?require('./supplied-artwork'):root.TAVERN_SUPPLIED_ARTWORK;
+  const goldenCreatureArt={...suppliedArt.golden};
   for(const card of [...cards,...generatedMinions]){
-    if(artwork[card.id])creatureArt[card.id]=artwork[card.id];
+    const portrait=suppliedArt.normal[card.id]||artwork[card.id];
+    if(portrait)creatureArt[card.id]=portrait;
   }
   for(const hero of heroes){
-    if(artwork[hero.id]){
-      hero.image=artwork[hero.id];
+    const portrait=suppliedArt.normal[hero.id]||artwork[hero.id];
+    if(portrait){
+      hero.image=portrait;
       hero.cardImage=hero.image;
     }
   }
-  const spellArt=Object.fromEntries(spells.filter(spell=>artwork[spell.id]).map(spell=>[spell.id,artwork[spell.id]]));
+  const spellArt=Object.fromEntries(spells.filter(spell=>suppliedArt.normal[spell.id]||artwork[spell.id]).map(spell=>[spell.id,suppliedArt.normal[spell.id]||artwork[spell.id]]));
+  for(const timewarp of season.timewarps){
+    if(suppliedArt.normal[timewarp.id])creatureArt[timewarp.id]=suppliedArt.normal[timewarp.id];
+  }
   const deityArt=Object.fromEntries(generatedMinions.filter(card=>card.deity&&creatureArt[card.id]).map(card=>[card.ruleId,creatureArt[card.id]]));
   const server = typeof module !== 'undefined';
   const settings = server ? require('./game-settings') : root.TAVERN_GAME_SETTINGS;
-  const data = { creatureArt, spellArt, deityArt, version: '0.32.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary, rules: {...settings.rules} };
+  const data = { creatureArt, goldenCreatureArt, spellArt, deityArt, version: '0.32.0', heroContent, aberrations, season, tribes, neutral, neutralCards, heroes, cards, spells, keywords, generatedMinions, matchLibrary, rules: {...settings.rules} };
   if (server) module.exports = data;
   else {
     settings.apply(data, root.TAVERN_GAME_OVERRIDES);

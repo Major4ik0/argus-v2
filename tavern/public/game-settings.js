@@ -31,6 +31,7 @@
         if (!change.art) continue;
         if (group === 'cards') {
           data.creatureArt[entry.id] = change.art;
+          data.goldenCreatureArt[entry.id] = change.art;
           if (entry.deity) data.deityArt[entry.ruleId] = change.art;
         }
         if (group === 'heroes') entry.image = entry.cardImage = change.art;

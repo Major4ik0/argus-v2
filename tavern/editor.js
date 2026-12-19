@@ -120,7 +120,7 @@ function create(directory) {
   const imagesPath = path.join(directory, 'images');
   const defaults = Object.fromEntries(Object.entries(groups).map(([group, entries]) =>
     [group, new Map([...entries].map(([id, entry]) => [id, structuredClone(entry)]))]));
-  const defaultArt = Object.fromEntries(['creatureArt', 'deityArt', 'spellArt'].map(key => [key, {...data[key]}]));
+  const defaultArt = Object.fromEntries(['creatureArt', 'goldenCreatureArt', 'deityArt', 'spellArt'].map(key => [key, {...data[key]}]));
   let config = {revision: 0};
   try {
     config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -160,6 +160,8 @@ function create(directory) {
       const fields = Object.fromEntries(catalogFields[group].map(field => [field, entry[field]]));
       return {
         id: entry.id, ...fields, art: artwork(group, entry),
+        goldenArt: group === 'cards' ? data.goldenCreatureArt[entry.id] : undefined,
+        originalGoldenArt: group === 'cards' ? defaultArt.goldenCreatureArt[entry.id] : undefined,
         text: entry.text, active: group !== 'cards' || stock.has(entry.id) && !entry.season15Rotated && !entry.pendingRule,
         canRotate: group === 'cards' && stock.has(entry.id) && !entry.pendingRule,
         subtype: entry.subtype, powerTitle: entry.title, passive: entry.passive, tribes: entry.tribes, goldenText: entry.goldenText,
