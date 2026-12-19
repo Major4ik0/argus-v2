@@ -77,12 +77,84 @@ button { cursor: pointer; }
 .preview-stats b:last-child { background:#983b32; }
 .preview-keywords { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.65rem; }
 .preview-keywords span { font-size:11px; color:var(--accent); border:1px solid var(--border); border-radius:99px; padding:3px 7px; }
-@media (max-width: 1050px) {
-  .editor-grid { grid-template-columns:minmax(210px,.8fr) minmax(0,1.5fr); }
-  .preview-panel { grid-column:2; position:static; }
+/* The catalog, editor and preview remain in place when switching cards. */
+#tavern-editor { width: min(1640px, calc(100% - 28px)); height: calc(100dvh - 24px); margin: 12px auto; display: flex; flex-direction: column; min-height: 0; font-size: 14px; }
+#tavern-editor .editor-header { flex-shrink: 0; align-items: center; padding-bottom: 9px; }
+#tavern-editor .editor-header > div { display: flex; align-items: center; gap: 18px; }
+#tavern-editor .editor-header h1 { margin: 0; font-size: clamp(20px, 2.4vw, 30px); }
+#tavern-editor .editor-tabs { margin: 10px 0 4px; flex-shrink: 0; }
+#tavern-editor .editor-tabs button { padding: 7px 16px; }
+#tavern-editor .editor-status { margin: 0 0 6px; min-height: 19px; font-size: 12px; color: var(--dim); }
+#tavern-editor .editor-status:empty { min-height:0; margin:0 0 6px; }
+#tavern-editor .editor-status.editor-error { color: #ffb49a; }
+.editor-grid { flex: 1; min-height: 0; grid-template-columns: minmax(190px, 1fr) minmax(280px, 1.65fr) minmax(175px, .84fr); gap: 10px; align-items: stretch; }
+.editor-grid > * { min-width: 0; min-height: 0; }
+#tavern-editor .editor-panel { padding: 12px; }
+.catalog-panel, .preview-panel { position: static; }
+.catalog-panel { display: flex; flex-direction: column; }
+.catalog-heading { display:flex; align-items:center; justify-content:space-between; gap: 6px; }
+.catalog-heading h2 { font-size: 17px; margin: 0 0 8px; }
+.catalog-panel input, .catalog-panel select { padding: 6px 8px; font-size: 12px; }
+.catalog-count { margin-top: 8px; }
+.editor-list { flex: 1; min-height: 0; max-height: none; margin: 5px 0; overflow: auto; }
+.editor-list button { min-height: 49px; height: auto; padding: 4px 6px; margin-bottom: 4px; gap: 7px; }
+.editor-list button img { width: 35px; height: 39px; }
+.editor-list button strong { line-height: 1.2; }
+.editor-list button small { line-height: 1.25; }
+.catalog-pagination { display:flex; align-items:center; justify-content:space-between; gap: 8px; color:var(--dim); flex-shrink:0; }
+.catalog-pagination button { min-width: 38px; padding: 4px 9px; }
+.edit-form { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+.selection-heading { display:flex; align-items:center; gap: 10px; flex-shrink:0; min-height: 48px; }
+.selection-heading small { display:block; font-size:11px; color:var(--accent); margin-bottom:2px; }
+.selection-heading h2 { font-size:19px; line-height:1.2; margin: 0 0 8px; overflow-wrap:anywhere; }
+.detail-tabs { display:flex; gap:4px; align-items:center; flex-wrap:wrap; flex-shrink:0; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+.detail-tabs button { padding:5px 8px; font-size:12px; }
+.detail-tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:#38281b; font-weight:700; }
+.form-content { flex:1; min-height:0; overflow:auto; padding: 0 4px 4px 0; }
+.form-content .editor-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.form-content .editor-fields > label:has(input[maxlength]) { grid-column: 1 / -1; }
+.form-content input, .form-content select, .form-content textarea { padding: 6px 8px; font-size: 13px; }
+.form-content .rotation-control { margin: 0 0 8px; padding: 6px 9px; }
+.form-content h3 { margin: 7px 0; }
+.form-content fieldset { margin: 8px 0; padding: 9px; }
+.form-content fieldset label:has(input[type=checkbox]) { min-height: 30px; border: 1px solid var(--border); border-radius: 5px; padding: 4px; font-size: 12px; }
+.edit-form .editor-actions { flex-shrink:0; margin: 0; padding-top: 10px; border-top: 1px solid var(--border); gap: 6px; }
+.edit-form .editor-actions button { padding: 6px 9px; font-size: 12px; }
+.edit-form .draft-label { line-height: 1.2; }
+.preview-panel { display:flex; flex-direction:column; align-items:stretch; overflow:auto; }
+.preview-panel h2 { font-size: 15px; margin-bottom: 8px; }
+.preview-switch { margin-bottom: 8px; }
+.preview-switch button { font-size:11px; padding: 5px 3px; }
+.preview-card { width:100%; flex-shrink:0; max-width: 250px; margin-bottom:8px; }
+.preview-picture { height: clamp(82px, 23vh, 185px); overflow:hidden; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.preview-picture img { min-width:0; min-height:0; display:block; }
+.preview-card h3 { padding: 6px; font-size: 14px; }
+.preview-description { padding:8px; min-height:56px; font-size:12px; }
+.preview-stats { padding: 5px 8px; }
+.preview-panel .editor-note { margin: 0; overflow-wrap:anywhere; font-size: 10px; }
+.rules-layout { flex: 1; min-height:0; max-width: 920px; width:100%; align-self:center; }
+.rules-layout .edit-form { height:100%; }
+.mobile-only { display:none; }
+@media (max-width: 800px) {
+  #tavern-editor { width:calc(100% - 16px); margin:8px auto; height:calc(100dvh - 16px); }
+  #tavern-editor .editor-panel { padding:8px; }
+  .editor-grid { grid-template-columns:minmax(165px, .9fr) minmax(230px, 1.5fr) minmax(150px, .8fr); gap:6px; }
+  .editor-header .editor-note { display:none; }
+  .editor-list button strong { font-size:12px; }
+  .editor-list button small { font-size:10px; }
+  .preview-description { font-size:11px; }
 }
-@media (max-width: 650px) {
-  .editor-grid { grid-template-columns: 1fr; }
-  .catalog-panel,.preview-panel { position:static; grid-column:auto; }
-  .editor-list { max-height: 14rem; }
+@media (max-width: 580px) {
+  .editor-grid { grid-template-columns:minmax(0,1fr) minmax(112px,.65fr); }
+  .catalog-panel { grid-column:1 / -1; }
+  .editor-grid:not(.catalog-hidden) .edit-form, .editor-grid:not(.catalog-hidden) .preview-panel { display:none; }
+  .editor-grid.catalog-hidden .catalog-panel { display:none; }
+  .mobile-only { display:inline-block; padding:4px 6px; font-size:11px; }
+  #tavern-editor .editor-tabs button { padding:5px 8px; font-size:12px; }
+  #tavern-editor .editor-header > div { gap:8px; }
+  .form-content .editor-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .preview-picture { height: 105px; }
+  .preview-card h3 { font-size:12px; }
+  .preview-description { padding:6px; }
+  .selection-heading h2 { font-size:15px; }
 }
