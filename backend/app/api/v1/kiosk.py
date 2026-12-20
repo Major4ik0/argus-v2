@@ -35,7 +35,10 @@ from .live_access import active_account, run_protected_socket, same_origin, stre
 
 logger = logging.getLogger("argus.kiosk")
 
+from . import kiosk_devices
+
 router = APIRouter()
+router.include_router(kiosk_devices.router)
 
 
 async def frame_generator(request: Request, authorize=None):
@@ -433,8 +436,13 @@ async def public_settings(response: Response, conn: asyncpg.Connection = Depends
 
 
 @router.get("/media-access")
-async def media_access(response: Response, user: Optional[AuthenticatedUser] = Depends(get_optional_user)):
+async def media_access(request: Request, response: Response,
+                       user: Optional[AuthenticatedUser] = Depends(get_optional_user),
+                       conn=Depends(get_db_connection)):
     response.headers["Cache-Control"] = "no-store"
+    device = await kiosk_devices.lookup(request, conn, touch=True)
+    if device:
+        return {"device": device["name"], "video": device["video"], "photos": device["photos"]}
     camera = bool(user and user.has_permission("tab_camera"))
     return {"video": camera, "photos": camera or bool(user and user.has_permission("can_manage_kiosk"))}
 
@@ -551,3 +559,44 @@ async def protected_camera_socket(websocket: WebSocket):
 
     await run_protected_socket(websocket, websocket.cookies.get(ARGUS_SESSION_COOKIE),
                                "tab_camera", authorized)
+
+
+@router.get("/devices/video")
+async def device_video(request: Request):
+    if not await kiosk_devices.valid(request, video=True):
+        raise HTTPException(403)
+    until = 0
+
+    async def authorize():
+        nonlocal until
+        now = time.monotonic()
+        if now >= until:
+            if not await kiosk_devices.valid(request, video=True):
+                return False
+            until = now + 4
+        return True
+
+    return StreamingResponse(frame_generator(request, authorize),
+                             media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store"})
+
+
+@router.websocket("/devices/ws")
+async def device_socket(websocket: WebSocket):
+    if not same_origin(websocket) or not await kiosk_devices.valid(websocket):
+        await websocket.close(code=1008)
+        return
+    websocket.state.display_device = True
+    task = asyncio.create_task(_camera_socket(websocket))
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait([task], timeout=4)
+            if done:
+                await task
+                return
+            if not await kiosk_devices.valid(websocket):
+                await websocket.close(code=1008)
+                return
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

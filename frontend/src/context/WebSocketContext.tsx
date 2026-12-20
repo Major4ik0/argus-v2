@@ -40,7 +40,7 @@ export function useKioskEvent(topic: string) {
   return useSyncExternalStore(subscribe, () => events.latest.get(topic) ?? null)
 }
 
-export const WebSocketProvider: React.FC<{ children: React.ReactNode; protectedCamera?: boolean }> = ({ children, protectedCamera = false }) => {
+export const WebSocketProvider: React.FC<{ children: React.ReactNode; protectedCamera?: boolean; device?: boolean }> = ({ children, protectedCamera = false, device = false }) => {
   const [isConnected, setIsConnected] = useState<boolean>(false)
   const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null)
 
@@ -88,7 +88,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode; protectedC
       }
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/kiosk/${protectedCamera ? 'admin/ws' : 'ws'}`
+      const wsUrl = `${protocol}//${window.location.host}/api/v1/kiosk/${device ? 'devices/ws' : protectedCamera ? 'admin/ws' : 'ws'}`
 
       try {
         const ws = new WebSocket(wsUrl)
@@ -190,7 +190,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode; protectedC
         socketRef.current = null
       }
     }
-  }, [events, protectedCamera])
+  }, [events, protectedCamera, device])
 
   return (
     <WebSocketContext.Provider value={{ isConnected, lastMessage, sendMessage }}>

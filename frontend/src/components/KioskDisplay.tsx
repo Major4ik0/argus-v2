@@ -52,18 +52,27 @@ function KioskClock() {
 }
 
 export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
-  const [media, setMedia] = useState({ video: false, photos: false })
+  const [media, setMedia] = useState({ video: false, photos: false, device: false })
   useEffect(() => {
     const controller = new AbortController()
-    fetch('/api/v1/kiosk/media-access', { signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(data => setMedia({ video: data?.video === true, photos: data?.photos === true }))
-      .catch(() => {})
-    return () => controller.abort()
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      try {
+        const response = await fetch('/api/v1/kiosk/media-access', {signal: controller.signal})
+        const data = response.ok ? await response.json() : null
+        setMedia({video: data?.video === true, photos: data?.photos === true, device: !!data?.device})
+      } catch {
+        if (!controller.signal.aborted) setMedia({video: false, photos: false, device: false})
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 5000)
+      }
+    }
+    void refresh()
+    return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
   return (
-    <WebSocketProvider protectedCamera={media.video}>
+    <WebSocketProvider key={String(media.device) + String(media.video)} protectedCamera={media.video || media.device} device={media.device}>
       <DisplayContent timeZone={timeZone} media={media} />
     </WebSocketProvider>
   )
@@ -71,7 +80,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
 
 function DisplayContent({ timeZone, media }: {
   timeZone: string
-  media: { video: boolean, photos: boolean }
+  media: { video: boolean, photos: boolean, device: boolean }
 }) {
   // Время и дата
   const [dateKey, setDateKey] = useState(argusDateKey)
@@ -1124,7 +1133,7 @@ function DisplayContent({ timeZone, media }: {
                                   >
                                     {media.photos && teacher.photo_url ? (
                                       <img
-                                        src={`${teacher.photo_url}?v=${photoKey}`}
+                                        src={`${media.device ? '/api/v1/kiosk/devices/avatar/' + teacher.teacher_id : teacher.photo_url}?v=${photoKey}`}
                                         alt=""
                                         className="w-full h-full object-cover"
                                       />
@@ -1325,7 +1334,7 @@ function DisplayContent({ timeZone, media }: {
                 >
                   {media.photos && activeTeacherSchedule?.photo_url ? (
                     <img
-                      src={`${activeTeacherSchedule.photo_url}?v=${photoKey}`}
+                      src={`${media.device ? '/api/v1/kiosk/devices/avatar/' + activeTeacherSchedule.teacher_id : activeTeacherSchedule.photo_url}?v=${photoKey}`}
                       alt=""
                       className="w-full h-full object-cover"
                     />
@@ -1636,7 +1645,7 @@ function DisplayContent({ timeZone, media }: {
           {/* Видеопоток MJPEG */}
           <div className="relative bg-black aspect-[4/3] flex items-center justify-center overflow-hidden">
             <img
-              src="/api/v1/kiosk/video_feed"
+              src={media.device ? '/api/v1/kiosk/devices/video' : '/api/v1/kiosk/video_feed'}
               alt="Видео с камеры"
               className="w-full h-full object-cover"
               onError={(e) => {

@@ -49,6 +49,13 @@ class KioskWebSocketManager:
             try:
                 if not getattr(conn.state, "camera_authorized", False):
                     event = message.get("event")
+                    if getattr(conn.state, "display_device", False) and event in (
+                        "FACE_RECOGNITION", "TEACHER_DETECTED", "TIMEOUT_EXPIRED",
+                    ):
+                        await conn.send_json({k: message[k] for k in (
+                            "event", "teacher_id", "teacher_name", "is_present", "recognized", "name",
+                        ) if k in message})
+                        continue
                     if event not in PUBLIC_EVENTS:
                         continue
                     if event == "TEACHER_NOTIFICATION":

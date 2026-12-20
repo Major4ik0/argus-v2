@@ -287,7 +287,7 @@ class NetworkMiddleware:
                 )(scope, receive, send)
             return
 
-        if kind == "websocket" or path in ("/journal/video_feed", "/api/v1/kiosk/admin/video-feed", "/api/v1/kiosk/video_feed", "/api/v1/kiosk/video-feed", "/tavern/api/events"):
+        if kind == "websocket" or path in ("/journal/video_feed", "/api/v1/kiosk/devices/video", "/api/v1/kiosk/admin/video-feed", "/api/v1/kiosk/video_feed", "/api/v1/kiosk/video-feed", "/tavern/api/events"):
             started = False
 
             async def tracked_send(message):

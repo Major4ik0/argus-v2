@@ -11,9 +11,13 @@ function ArgusApp() {
 
 const SandboxPage = lazy(() => import('./sandbox/PlatformGate'))
 
+const PairDisplay = lazy(() => import('./components/admin/TrustedDisplays').then(m => ({ default: m.PairDisplay })))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 
 export default function AppEntry() {
+  if (location.pathname === '/kiosk' && new URLSearchParams(location.search).get('pair') === '1') {
+    return <Suspense fallback={null}><PairDisplay /></Suspense>
+  }
   if (/^\/admin(?:\/|$)/.test(window.location.pathname)) {
     return (
       <Suspense fallback={<p role="status">Загрузка Admin 2.0…</p>}>

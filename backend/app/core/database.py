@@ -27,6 +27,16 @@ class SchemaNotReady(RuntimeError):
 async def init_kiosk_tables(conn) -> None:
     """Create the kiosk service tables using the startup transaction."""
     sql = """
+    CREATE TABLE IF NOT EXISTS public.argus_kiosks (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name TEXT NOT NULL, created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        paired_at TIMESTAMPTZ, last_seen TIMESTAMPTZ, revoked_at TIMESTAMPTZ,
+        expires_at TIMESTAMPTZ NOT NULL,
+        code_digest TEXT UNIQUE, token_digest TEXT UNIQUE,
+        video BOOLEAN NOT NULL DEFAULT false, photos BOOLEAN NOT NULL DEFAULT false
+    );
+
     CREATE TABLE IF NOT EXISTS public.teacher_biometrics (
         teacher_id INTEGER PRIMARY KEY REFERENCES public.people(mid) ON DELETE CASCADE,
         photo_path VARCHAR(255),

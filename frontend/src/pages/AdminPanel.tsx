@@ -1,3 +1,4 @@
+import { TrustedDisplays } from '../components/admin/TrustedDisplays'
 import { RootCodeDialog, type ApprovalAction } from '../components/admin/RootCodeDialog'
 import { WebSocketProvider } from '../context/WebSocketContext'
 import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react'
@@ -1250,6 +1251,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selectedTab, effectiveRo
           </div>
         }
       >
+        {selectedTab === 'screen' && canManageKiosk && <TrustedDisplays />}
         {selectedTab === 'screen' && (
           <AdminScreenTab
             canManage={canManageKiosk}
