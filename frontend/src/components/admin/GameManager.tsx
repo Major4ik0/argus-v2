@@ -375,7 +375,7 @@ export default function GameManager() {
                 players = rs?.reduce((n, r) => n + r.members.length, 0),
                 stats = proc[g]
               const values: Fields = {
-                'Игроки онлайн': s.pid ? (s.online ?? s.connections) : missing,
+                'Игроки онлайн': rs ? (s.online ?? s.connections) : missing,
                 'Участники комнат': players,
                 [g === 'cs' ? 'Комнаты ожидания' : 'Комнаты']: rs
                   ? (g === 'cs'
@@ -390,7 +390,7 @@ export default function GameManager() {
                 RAM: mb(stats?.rss),
                 Соединения: s.connections,
                 Процессы: stats?.count,
-                'В работе': s.pid
+                'В работе': rs
                   ? Math.floor(data.now - s.started) + ' с'
                   : missing,
                 Запуск: date(s.started * 1000),

@@ -68,16 +68,21 @@ def boards(uid, catalog, admin=False):
                 continue
             entries.append(dict(nick=people[key],points=points,games=count,wins=wins))
         board[game]=dict(title=title,players=sorted(entries,key=lambda r:-r["points"]))
-    cs=Path(os.environ.get("ARGUS_CS_DATA_DIR",store.DATA/"cs"))/"stats.sqlite"
-    tavern=Path(os.environ.get("ARGUS_TAVERN_DATA_DIR",store.DATA/"tavern"))/"leaderboard"/"leaderboard.json"
-    if cs.is_file():
-        with closing(sqlite3.connect(cs.resolve().as_uri()+"?mode=ro",uri=True)) as db:
-            add("cs","Counter-Strike",db.execute(
-                "SELECT account,1000+sum(delta),count(*),sum(outcome=1) FROM results GROUP BY account"))
+    from . import isolated_games
+    if isolated_games.ISOLATED:
+        add("cs","Counter-Strike",isolated_games.ratings("cs"))
+        add("tavern","Янтарная таверна",isolated_games.ratings("tavern"))
     else:
-        add("cs","Counter-Strike",[])
-    data=json.loads(tavern.read_text("utf-8"))["players"] if tavern.is_file() else []
-    add("tavern","Янтарная таверна",((p["id"],p["rating"],p["games"],p["wins"]) for p in data))
+        cs=Path(os.environ.get("ARGUS_CS_DATA_DIR",store.DATA/"cs"))/"stats.sqlite"
+        tavern=Path(os.environ.get("ARGUS_TAVERN_DATA_DIR",store.DATA/"tavern"))/"leaderboard"/"leaderboard.json"
+        if cs.is_file():
+            with closing(sqlite3.connect(cs.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+                add("cs","Counter-Strike",db.execute(
+                    "SELECT account,1000+sum(delta),count(*),sum(outcome=1) FROM results GROUP BY account"))
+        else:
+            add("cs","Counter-Strike",[])
+        data=json.loads(tavern.read_text("utf-8"))["players"] if tavern.is_file() else []
+        add("tavern","Янтарная таверна",((p["id"],p["rating"],p["games"],p["wins"]) for p in data))
     with store.connection() as db:
         for game,title in db.execute("SELECT game,title FROM games"):
             add(game,title,db.execute("""SELECT p.public,sum(r.points),count(*),sum(r.won)

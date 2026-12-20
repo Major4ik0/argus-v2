@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from . import game_manager as gm
+from . import isolated_games
 
 cg = Path("/sys/fs/cgroup")
 previous = {}
@@ -78,6 +79,16 @@ def sample(pids):
                     data["fd"] += len(list((path.parent / "fd").iterdir()))
         except (OSError, ValueError, IndexError):
             continue
+    if isolated_games.ISOLATED:
+        for game in gm.games:
+            for child, rss, used_ticks, fd in isolated_games.process_stats(game):
+                names = [game, "dedicated"] if game == "cs" and child else [game]
+                for name in names:
+                    data = groups.setdefault(name, dict(count=0, rss=0, seconds=0, fd=0))
+                    data["count"] += 1
+                    data["rss"] += rss
+                    data["seconds"] += used_ticks / ticks
+                    data["fd"] += fd
     for name, row in groups.items():
         row["cpu"] = cpu(name, row.pop("seconds"), now, cores)
     return dict(out, processes=groups)

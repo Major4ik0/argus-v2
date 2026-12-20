@@ -1,0 +1,77 @@
+name: argus-isolated
+x-game: &game
+  network_mode: none
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777"]
+  pids_limit: 128
+  stop_grace_period: 15s
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  argus:
+    build: {context: ., target: portal}
+    image: argus-portal:isolated
+    env_file: [./backend/.env]
+    environment:
+      ARGUS_GAME_MODE: isolated
+    group_add: ["21001", "21002"]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes:
+      - portal-data:/app/backend/data
+      - portal-settings:/app/backend/app/data
+      - tavern-ipc:/run/argus-games/tavern:ro
+      - cs-ipc:/run/argus-games/cs:ro
+    depends_on:
+      tavern: {condition: service_started}
+      cs: {condition: service_started}
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  tavern:
+    <<: *game
+    build: {context: ., target: isolated-tavern}
+    image: argus-tavern:isolated
+    cpus: 1.0
+    mem_limit: 768m
+    volumes:
+      - tavern-ipc:/ipc
+      - tavern-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /ipc/control && test -S /ipc/http"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  cs:
+    <<: *game
+    build: {context: ., target: isolated-cs}
+    image: argus-cs:isolated
+    cpus: 2.0
+    mem_limit: 1536m
+    volumes:
+      - cs-ipc:/ipc
+      - cs-data:/data
+      - type: bind
+        source: ./cs-assets
+        target: /cs-assets
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /ipc/control && test -S /ipc/http"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+volumes:
+  portal-data:
+  portal-settings:
+  tavern-ipc:
+  tavern-data:
+  cs-ipc:
+  cs-data:

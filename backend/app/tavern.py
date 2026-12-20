@@ -30,6 +30,7 @@ from .api.v1.live_access import active_account
 from .core import database
 from .core.security import ARGUS_SESSION_COOKIE, extract_argus_token
 from .game_permissions import GAME_SUPERVISOR, game_role, can_manage_games
+from . import isolated_games as isolation
 from .game_hub_ui import ASSETS as STATUS_ASSETS
 from .game_hub_ui import game_page
 from .services.admin_service import token_digest
@@ -90,6 +91,7 @@ async def _supervise(state, node, game, env, stop):
     starts = []
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{GAME_PORT}",
+        transport=isolation.transport("tavern"),
         trust_env=False,
         headers={
             "X-Manager": env["TAVERN_ARGUS_PROXY_KEY"],
@@ -116,9 +118,14 @@ async def _supervise(state, node, game, env, stop):
             env["TAVERN_RESTORE_TTL"] = str(gm.settings.tavern.empty if gm.settings.tavern.cleanup else 0)
             process = None
             try:
-                process = await asyncio.create_subprocess_exec(
-                    node, "server.js", cwd=game, env=env, start_new_session=True
-                )
+                if isolation.ISOLATED:
+                    process = await isolation.Lease.start(
+                        "tavern", env["TAVERN_ARGUS_PROXY_KEY"], env["TAVERN_RESTORE_TTL"]
+                    )
+                else:
+                    process = await asyncio.create_subprocess_exec(
+                        node, "server.js", cwd=game, env=env, start_new_session=True
+                    )
                 s.update(pid=process.pid, started=time.time(), status="Запускается")
                 gm.event("tavern", "Запуск")
                 logger.info("Tavern started pid=%s starts=%s", process.pid, len(starts))
@@ -225,7 +232,7 @@ async def _node_lifespan(app):
     project = Path(__file__).resolve().parents[2]
     game = project / "tavern"
     app.state.tavern = None
-    if not node or not (game / "server.js").is_file():
+    if not isolation.ISOLATED and (not node or not (game / "server.js").is_file()):
         yield
         return
 
@@ -253,8 +260,8 @@ async def _node_lifespan(app):
         trust_env=False,
     )
     async with (
-        httpx.AsyncClient(**options) as client,
-        httpx.AsyncClient(**options) as events,
+        httpx.AsyncClient(transport=isolation.transport("tavern"), **options) as client,
+        httpx.AsyncClient(transport=isolation.transport("tavern"), **options) as events,
     ):
         app.state.tavern = client
         app.state.tavern_events = events

@@ -36,7 +36,31 @@ COPY game-runtime/outbox.cjs /app/game-runtime/
 COPY cs/ ./
 RUN bun test && rm -f ./*.test.ts
 
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm AS game-base
+COPY game-runtime/isolated.py /opt/isolated.py
+COPY game-runtime/outbox.cjs /app/game-runtime/
+ENV PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["python", "-I", "/opt/isolated.py"]
+
+FROM game-base AS isolated-tavern
+COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
+COPY tavern/ /app/tavern/
+COPY --from=frontend-builder /app/tavern/public/react-client.js /app/tavern/public/react-client.js
+WORKDIR /app/tavern
+RUN install -d -o 21001 -g 21001 -m 700 /data && install -d -o 21001 -g 21001 -m 750 /ipc
+USER 21001:21001
+CMD ["tavern"]
+
+FROM game-base AS isolated-cs
+COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=cs-runtime /app/cs/ /app/cs/
+WORKDIR /app/cs
+RUN ln -s /cs-assets/vendor vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset public/$asset; done
+RUN install -d -o 21002 -g 21002 -m 700 /data && install -d -o 21002 -g 21002 -m 750 /ipc
+USER 21002:21002
+CMD ["cs"]
+
+FROM python:3.11-slim-bookworm AS portal
 ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 WORKDIR /app
 
@@ -63,14 +87,6 @@ RUN pip install --no-cache-dir -r kafedra-requirements.txt
 # Копирование бэкенда
 COPY VERSION /app/VERSION
 COPY backend/ /app/backend/
-COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
-COPY game-runtime/outbox.cjs /app/game-runtime/
-COPY tavern/ /app/tavern/
-COPY --from=frontend-builder /app/tavern/public/react-client.js /app/tavern/public/react-client.js
-COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=cs-runtime /app/cs/ /app/cs/
-RUN ln -s /cs-assets/vendor /app/cs/vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset /app/cs/public/$asset; done
-
 # Копирование собранного фронтенда в статику бэкенда
 COPY --from=frontend-builder /app/frontend/dist /app/backend/static_dist
 
@@ -86,3 +102,17 @@ EXPOSE 8000
 ENV FORWARDED_ALLOW_IPS=""
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+COPY tavern/package.json /app/tavern/package.json
+ENV ARGUS_GAME_MODE=isolated
+
+# Compatibility build for single-container deployments
+FROM portal AS embedded
+ENV ARGUS_GAME_MODE=embedded
+COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
+COPY game-runtime/outbox.cjs /app/game-runtime/
+COPY tavern/ /app/tavern/
+COPY --from=frontend-builder /app/tavern/public/react-client.js /app/tavern/public/react-client.js
+COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=cs-runtime /app/cs/ /app/cs/
+RUN ln -s /cs-assets/vendor /app/cs/vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset /app/cs/public/$asset; done

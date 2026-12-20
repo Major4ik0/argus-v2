@@ -17,7 +17,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import connect, unix_connect
+from . import isolated_games as isolation
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from . import game_manager as gm
@@ -29,6 +30,10 @@ root = Path(__file__).resolve().parents[2] / "cs"
 
 
 async def stop_group(process):
+    if isinstance(process, isolation.Lease):
+        process.terminate()
+        await process.wait()
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, sig)
@@ -71,26 +76,29 @@ async def supervise(app):
         planned = False
         s.update(status="Восстановление" if failures else "Запускается")
         try:
-            data.mkdir(parents=True, exist_ok=True)
-            process = await asyncio.create_subprocess_exec(
-                "bun",
-                "server.ts",
-                cwd=root,
-                start_new_session=True,
-                env={
-                    "PATH": os.environ["PATH"],
-                    "CS_DB": str(data / "stats.sqlite"),
-                    "CS_PROXY_KEY": key,
-                },
-            )
+            if isolation.ISOLATED:
+                process = await isolation.Lease.start("cs", key)
+            else:
+                data.mkdir(parents=True, exist_ok=True)
+                process = await asyncio.create_subprocess_exec(
+                    "bun",
+                    "server.ts",
+                    cwd=root,
+                    start_new_session=True,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "CS_DB": str(data / "stats.sqlite"),
+                        "CS_PROXY_KEY": key,
+                    },
+                )
             s.update(pid=process.pid, started=time.time())
             gm.event("cs", "Запуск")
             async with (
                 httpx.AsyncClient(
-                    base_url="http://127.0.0.1:8779", trust_env=False
+                    base_url="http://127.0.0.1:8779", transport=isolation.transport("cs"), trust_env=False
                 ) as client,
                 httpx.AsyncClient(
-                    base_url="http://127.0.0.1:8779",
+                    base_url="http://127.0.0.1:8779", transport=isolation.transport("cs"),
                     trust_env=False,
                     headers={"x-cs-key": key, "x-manager": key},
                 ) as probe,
@@ -160,7 +168,7 @@ async def cs_lifespan(app):
         )
     except (OSError, ValueError):
         available = False
-    if not available:
+    if not isolation.ISOLATED and not available:
         gm.state["cs"]["status"] = "Ресурсы не подключены"
         yield
         return
@@ -339,8 +347,11 @@ async def cs_socket(browser: WebSocket):
             if not re.fullmatch("[a-f0-9-]{36}", ticket):
                 raise HTTPException(400)
             headers["x-cs-ticket"] = ticket
-        async with connect(
-            f"ws://127.0.0.1:8779/room?code={code}",
+        uri = f"ws://127.0.0.1:8779/room?code={code}"
+        connector = unix_connect if isolation.ISOLATED else connect
+        options = {"path": isolation.endpoint("cs", "http")} if isolation.ISOLATED else {}
+        async with connector(
+            uri=uri, **options,
             additional_headers=headers,
             compression=None,
             proxy=None,
