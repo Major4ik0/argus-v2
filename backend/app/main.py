@@ -17,7 +17,7 @@ from .core.time_format import time_snapshot
 from .core.config import settings
 from .core import database as db_module
 from .core.database import init_db_pool, close_db_pool, db_connection, get_db_connection
-from .core.security import AuthenticatedUser
+from .core.security import AuthenticatedUser, require_permission
 from .api.v1.router import api_router
 from .api.v1.logs import setup_log_broadcaster
 from .api.v1.admin import (
@@ -199,24 +199,31 @@ os.makedirs(os.path.join(UPLOAD_DIR, "teachers"), exist_ok=True)
 os.makedirs(os.path.join(UPLOAD_DIR, "photos"), exist_ok=True)
 
 
+@app.get("/uploads/teachers/{filename:path}", include_in_schema=False)
 @app.get("/api/v1/uploads/teachers/{filename:path}", include_in_schema=False)
 async def serve_teacher_upload_with_db_fallback(
     filename: str,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     from fastapi.responses import Response
     safe_name = os.path.basename(filename)
+    if not safe_name or safe_name != filename or safe_name in (".", "..") or "\\" in filename:
+        raise HTTPException(404)
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     teachers_dir = os.path.join(UPLOAD_DIR, "teachers")
     local_path = os.path.join(teachers_dir, safe_name)
-    if safe_name and os.path.isfile(local_path):
-        return FileResponse(local_path)
+    if os.path.islink(local_path):
+        raise HTTPException(404)
+    if os.path.isfile(local_path):
+        return FileResponse(local_path, headers=headers)
 
     row = await conn.fetchrow(
         """
         SELECT photo_data, COALESCE(content_type, 'image/jpeg') AS content_type
         FROM public.teacher_photos
         WHERE photo_data IS NOT NULL
-          AND (file_path = $1 OR file_path LIKE '%/' || $2 OR file_path = $2)
+          AND (file_path = $1 OR right(file_path, length($2) + 1) = '/' || $2 OR file_path = $2)
         ORDER BY is_primary DESC, created_at DESC
         LIMIT 1;
         """,
@@ -225,36 +232,25 @@ async def serve_teacher_upload_with_db_fallback(
     )
     if row and row["photo_data"]:
         raw = bytes(row["photo_data"])
-        try:
-            with open(local_path, "wb") as f:
-                f.write(raw)
-        except Exception:
-            pass
-        return Response(content=raw, media_type=row["content_type"])
+        return Response(content=raw, headers=headers, media_type=row["content_type"])
 
     tb_row = await conn.fetchrow(
         """
         SELECT photo_data
         FROM public.teacher_biometrics
-        WHERE photo_data IS NOT NULL AND (photo_path = $1 OR photo_path LIKE '%/' || $1)
+        WHERE photo_data IS NOT NULL AND (photo_path = $1 OR right(photo_path, length($1) + 1) = '/' || $1)
         LIMIT 1;
         """,
         safe_name,
     )
     if tb_row and tb_row["photo_data"]:
         raw = bytes(tb_row["photo_data"])
-        try:
-            with open(local_path, "wb") as f:
-                f.write(raw)
-        except Exception:
-            pass
-        return Response(content=raw, media_type="image/jpeg")
+        return Response(content=raw, headers=headers, media_type="image/jpeg")
 
     return JSONResponse({"detail": "Файл не найден"}, status_code=404)
 
 
-app.mount("/api/v1/uploads", StaticFiles(directory=UPLOAD_DIR), name="api_uploads")
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
 
 # Настройка CORS
 app.add_middleware(

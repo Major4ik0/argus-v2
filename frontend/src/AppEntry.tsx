@@ -29,6 +29,10 @@ export default function AppEntry() {
     )
   }
 
+  if (['/display', '/kiosk'].includes(window.location.pathname)) {
+    return <ArgusApp />
+  }
+
   return (
     <WebSocketProvider>
       <ArgusApp />

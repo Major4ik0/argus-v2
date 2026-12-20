@@ -28,7 +28,7 @@ import {
   KeyRound,
 } from 'lucide-react'
 import { AdminKioskTab } from './AdminKioskTab'
-import { fetchKioskSettings, updateKioskSettings } from '../api'
+import { fetchAdminKioskSettings, updateKioskSettings } from '../api'
 import type { KioskSettings } from '../types/schedule'
 
 export interface AdminPermissions {
@@ -135,7 +135,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
   const loadDisplaySettings = async () => {
     try {
       setDisplaySettingsLoading(true)
-      const data = await fetchKioskSettings()
+      const data = await fetchAdminKioskSettings()
       setKioskDisplaySettings({
         ...data,
         carousel_interval: data.carousel_interval ?? 6,

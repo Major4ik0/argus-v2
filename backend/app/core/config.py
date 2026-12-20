@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     SOURCE_DB_NAME: str = "organaizer_source"
 
     # Active Directory / LDAP (строго из .env / окружения)
+    ad_ca_file: str = ""
+    ad_ldaps_port: int = 636
     ad_server: str = "127.0.0.1"
     ad_domain: str = "academy.org"
 

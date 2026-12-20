@@ -19,7 +19,7 @@ import {
   FlipHorizontal,
 } from 'lucide-react'
 import {
-  fetchKioskSettings,
+  fetchAdminKioskSettings,
   updateKioskSettings,
   fetchTeacherBiometricsStatus,
   uploadTeacherBiometrics,
@@ -95,7 +95,7 @@ export const AdminKioskTab: React.FC<AdminKioskTabProps> = ({
 
   const loadSettings = async () => {
     try {
-      const data = await fetchKioskSettings()
+      const data = await fetchAdminKioskSettings()
       setSettings(data)
     } catch (err) {
       console.error('Ошибка загрузки настроек киоска:', err)

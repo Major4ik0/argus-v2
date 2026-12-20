@@ -2,9 +2,10 @@
 # -*- coding: utf-8 -*-
 import asyncio
 import logging
+import ssl
 from typing import Optional, Tuple
 
-from ldap3 import Connection, NONE, SIMPLE, SUBTREE, Server
+from ldap3 import Connection, NONE, SIMPLE, SUBTREE, Server, Tls
 from ldap3.utils.conv import escape_filter_chars
 
 from ..core.config import settings
@@ -110,7 +111,13 @@ def _sync_authenticate_ad_with_profile(username: str, password: str, config: dic
 
     try:
         # Обязательно get_info=NONE для стабильной работы с OpenLDAP и Windows AD в закрытом контуре
-        server = Server(server_ip, port=389, get_info=NONE, connect_timeout=_LDAP_TIMEOUT)
+        if "://" in server_ip or "/" in server_ip or ":" in server_ip:
+            raise ValueError("AD_SERVER must be a hostname without scheme or port")
+        server = Server(
+            server_ip, port=settings.ad_ldaps_port, use_ssl=True,
+            tls=Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=settings.ad_ca_file or None),
+            get_info=NONE, connect_timeout=_LDAP_TIMEOUT,
+        )
 
         # 1. Если передан явный DN
         lower_user = clean_user.lower()

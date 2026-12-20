@@ -237,7 +237,7 @@ async def network_maintenance():
 
 PUBLIC_DISPLAY = frozenset({
     "/display", "/kiosk", "/api/v1/time", "/api/v1/admin/settings", "/api/v1/kiosk/settings",
-    "/api/v1/kiosk/video_feed", "/api/v1/kiosk/video-feed", "/api/v1/kiosk/ws",
+    "/api/v1/kiosk/ws",
     "/api/v1/kiosk/carousel-schedule", "/api/v1/references/all",
 })
 
@@ -245,7 +245,7 @@ PUBLIC_DISPLAY = frozenset({
 def public_display(path, method):
     return method in ("GET", "HEAD") and (
         path in PUBLIC_DISPLAY or path.startswith("/assets/")
-        or re.fullmatch(r"/api/v1/kiosk/(photos|teacher-schedule|personal-schedule)/[0-9]+", path) is not None
+        or re.fullmatch(r"/api/v1/kiosk/(teacher-schedule|personal-schedule)/[0-9]+", path) is not None
     )
 
 
@@ -287,7 +287,7 @@ class NetworkMiddleware:
                 )(scope, receive, send)
             return
 
-        if kind == "websocket" or path in ("/journal/video_feed", "/api/v1/kiosk/admin/video-feed", "/tavern/api/events"):
+        if kind == "websocket" or path in ("/journal/video_feed", "/api/v1/kiosk/admin/video-feed", "/api/v1/kiosk/video_feed", "/api/v1/kiosk/video-feed", "/tavern/api/events"):
             started = False
 
             async def tracked_send(message):

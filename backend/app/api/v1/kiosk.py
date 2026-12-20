@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse, FileResponse, Response
 import asyncpg
 
 from ...core.database import get_db_connection, pool
-from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, extract_argus_token, require_permission
+from ...core.security import ARGUS_SESSION_COOKIE, AuthenticatedUser, extract_argus_token, require_permission, get_optional_user
 from ...schemas.kiosk import (
     KioskSettingsSchema,
     TeacherBiometricStatusItem,
@@ -28,6 +28,7 @@ from ...services.audit_service import log_audit_event
 from ...services.camera import camera_service as face_recognition_service, PHOTOS_DIR
 from ...services.face_quality import validate_teacher_photo_candidate
 from ...services.pg_event_bus import CHANNEL_BIOMETRICS_SYNC, publish_pg_notify
+from ...services.display_settings import display_settings
 from ...services.settings_service import settings_service
 from ...services.live_access import watch
 from .live_access import active_account, run_protected_socket, same_origin, stream_authorizer
@@ -64,15 +65,7 @@ async def frame_generator(request: Request, authorize=None):
 
 @router.get("/video_feed", summary="MJPEG видеопоток с камеры")
 async def video_feed(request: Request):
-    return StreamingResponse(
-        frame_generator(request),
-        media_type="multipart/x-mixed-replace; boundary=frame",
-        headers={
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        },
-    )
+    return await protected_video_feed(request)
 
 
 @router.get("/admin/video-feed", include_in_schema=False)
@@ -364,6 +357,7 @@ async def get_teachers_biometrics_alias(
 @router.get("/photos/{teacher_id}", summary="Получить фото преподавателя")
 async def get_teacher_photo(
     teacher_id: int,
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Отдает сохраненную фотографию преподавателя либо SVG заглушку с отключением HTTP-кэширования."""
@@ -432,8 +426,22 @@ async def get_teacher_photo(
     return Response(content=svg_data, media_type="image/svg+xml", headers=no_cache_headers)
 
 
-@router.get("/settings", response_model=KioskSettingsSchema, summary="Получить настройки терминала")
+@router.get("/settings")
+async def public_settings(response: Response, conn: asyncpg.Connection = Depends(get_db_connection)):
+    response.headers["Cache-Control"] = "no-store"
+    return display_settings(await settings_service.get_config(conn=conn))
+
+
+@router.get("/media-access")
+async def media_access(response: Response, user: Optional[AuthenticatedUser] = Depends(get_optional_user)):
+    response.headers["Cache-Control"] = "no-store"
+    camera = bool(user and user.has_permission("tab_camera"))
+    return {"video": camera, "photos": camera or bool(user and user.has_permission("can_manage_kiosk"))}
+
+
+@router.get("/admin/settings", response_model=KioskSettingsSchema, summary="Получить настройки терминала")
 async def get_kiosk_settings(
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Текущие настройки камеры, порога распознавания и таймеров."""
@@ -448,7 +456,7 @@ async def update_kiosk_settings(
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Обновление параметров камеры и табло с авто-перезапуском видеопотока при необходимости."""
-    res = await settings_service.update_config(payload.model_dump(), conn=conn)
+    res = await settings_service.update_config(payload.model_dump(exclude_unset=True), conn=conn)
     await log_audit_event(
         conn,
         request=request,
@@ -462,6 +470,7 @@ async def update_kiosk_settings(
 
 @router.get("/stats", response_model=KioskStatsSummary, summary="Сводная статистика работы табло")
 async def get_kiosk_stats(
+    actor: AuthenticatedUser = Depends(require_permission("can_manage_kiosk", "tab_camera")),
     conn: asyncpg.Connection = Depends(get_db_connection),
 ):
     """Счетчики подходов за сегодня, неделю, топ преподавателей и журнал фиксаций."""
@@ -498,6 +507,10 @@ async def get_carousel_kiosk_schedule(
 
 @router.websocket("/ws")
 async def kiosk_websocket_endpoint(websocket: WebSocket):
+    await _camera_socket(websocket)
+
+
+async def _camera_socket(websocket: WebSocket):
     """
     WebSocket канал для информационного табло.
     Сервер мгновенно отправляет события при распознавании преподавателя:
@@ -505,6 +518,9 @@ async def kiosk_websocket_endpoint(websocket: WebSocket):
     или при потере лица:
     { "event": "TIMEOUT_EXPIRED" }
     """
+    if not same_origin(websocket):
+        await websocket.close(code=1008)
+        return
     await face_recognition_service.ws_manager.connect(websocket)
     try:
         await websocket.send_json({
@@ -529,5 +545,9 @@ async def protected_camera_socket(websocket: WebSocket):
     if not same_origin(websocket):
         await websocket.close(code=1008)
         return
+    async def authorized(socket):
+        socket.state.camera_authorized = True
+        await _camera_socket(socket)
+
     await run_protected_socket(websocket, websocket.cookies.get(ARGUS_SESSION_COOKIE),
-                               "tab_camera", kiosk_websocket_endpoint)
+                               "tab_camera", authorized)

@@ -94,6 +94,11 @@ export const exportScheduleUrl = (groupId?: number, teacherId?: number): string 
 
 // =================== KIOSK & BIOMETRICS API ===================
 
+export const fetchAdminKioskSettings = async (): Promise<KioskSettings> => {
+  const { data } = await api.get<KioskSettings>('/kiosk/admin/settings')
+  return data
+}
+
 export const fetchKioskSettings = async (): Promise<KioskSettings> => {
   const { data } = await api.get<KioskSettings>('/kiosk/settings')
   return data

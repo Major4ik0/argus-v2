@@ -28,7 +28,7 @@ import {
   fetchTeacherWeeklySchedule,
   fetchKioskSettings,
 } from '../api'
-import { useKioskSocket } from '../context/WebSocketContext'
+import { useKioskSocket, WebSocketProvider } from '../context/WebSocketContext'
 import type {
   CarouselSchedule,
   TeacherWeeklySchedule,
@@ -52,6 +52,27 @@ function KioskClock() {
 }
 
 export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
+  const [media, setMedia] = useState({ video: false, photos: false })
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/v1/kiosk/media-access', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => setMedia({ video: data?.video === true, photos: data?.photos === true }))
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
+
+  return (
+    <WebSocketProvider protectedCamera={media.video}>
+      <DisplayContent timeZone={timeZone} media={media} />
+    </WebSocketProvider>
+  )
+}
+
+function DisplayContent({ timeZone, media }: {
+  timeZone: string
+  media: { video: boolean, photos: boolean }
+}) {
   // Время и дата
   const [dateKey, setDateKey] = useState(argusDateKey)
   const currentTime = useMemo(() => new Date(dateKey + "T00:00:00Z"), [dateKey])
@@ -818,7 +839,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
           </div>
 
           {/* Кнопка переключения плавающего окна камеры (для ноутбуков и мониторов) */}
-          <button
+          {media.video && <button
             type="button"
             onClick={() => {
               setIsVideoFloatingOpen((prev) => {
@@ -838,7 +859,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
           >
             <Video className="w-3.5 h-3.5" />
             <span className="hidden md:inline">{isVideoFloatingOpen ? 'Камера открыта' : 'Видеокамера'}</span>
-          </button>
+          </button>}
 
           {/* Переключатель темы табло (Светлая / Темная) */}
           <button
@@ -1101,7 +1122,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
                                       isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-300'
                                     }`}
                                   >
-                                    {teacher.photo_url ? (
+                                    {media.photos && teacher.photo_url ? (
                                       <img
                                         src={`${teacher.photo_url}?v=${photoKey}`}
                                         alt=""
@@ -1302,7 +1323,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
                     isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-300'
                   }`}
                 >
-                  {activeTeacherSchedule?.photo_url ? (
+                  {media.photos && activeTeacherSchedule?.photo_url ? (
                     <img
                       src={`${activeTeacherSchedule.photo_url}?v=${photoKey}`}
                       alt=""
@@ -1558,7 +1579,7 @@ export const KioskDisplay = ({ timeZone }: { timeZone: string }) => {
       </main>
 
       {/* ================= ПЛАВАЮЩЕЕ ПЕРЕТАСКИВАЕМОЕ ОКНО ВИДЕОКАМЕРЫ (НА ЛЮБОМ ЭКРАНЕ) ================= */}
-      {isVideoFloatingOpen && (
+      {media.video && isVideoFloatingOpen && (
         <div
           style={{ left: `${videoPos.x}px`, top: `${videoPos.y}px` }}
           className={`fixed z-50 w-80 2xl:w-96 rounded-2xl border-2 shadow-2xl overflow-hidden select-none transition-shadow ${

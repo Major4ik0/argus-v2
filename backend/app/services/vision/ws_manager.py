@@ -3,6 +3,13 @@ import asyncio
 import threading
 from typing import Any, Callable, List, Optional
 
+from ..display_settings import display_settings
+
+
+PUBLIC_EVENTS = frozenset({
+    "SETTINGS_UPDATED", "SCHEDULE_UPDATED", "THEME_CHANGED", "RELOAD_PAGE", "TEACHER_NOTIFICATION",
+})
+
 
 class KioskWebSocketManager:
     """Управление постоянными WebSocket-соединениями с экранами инфотабло."""
@@ -32,12 +39,21 @@ class KioskWebSocketManager:
         print(f"[Kiosk WS] Экран отключен. Осталось клиентов: {len(self.active_connections)}")
 
     async def broadcast(self, message: dict):
+        if isinstance(message.get("settings"), dict):
+            message = {**message, "settings": display_settings(message["settings"])}
         dead_conns = []
         with self._lock:
             conns = list(self.active_connections)
 
         for conn in conns:
             try:
+                if not getattr(conn.state, "camera_authorized", False):
+                    event = message.get("event")
+                    if event not in PUBLIC_EVENTS:
+                        continue
+                    if event == "TEACHER_NOTIFICATION":
+                        await conn.send_json({"event": event})
+                        continue
                 await conn.send_json(message)
             except Exception:
                 dead_conns.append(conn)
