@@ -29,6 +29,10 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         spawn = asyncio.create_subprocess_exec
 
         async def track(*args, **kwargs):
+            if "TAVERN_ARGUS_PROXY_KEY" in kwargs.get("env", {}):
+                self.assertNotIn("DB_PASSWORD", kwargs["env"])
+                self.assertNotIn("SOURCE_DB_PASSWORD", kwargs["env"])
+                self.assertNotIn("NODE_OPTIONS", kwargs["env"])
             child = await spawn(*args, **kwargs)
             self.children.append(child)
             return child
@@ -45,7 +49,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             state={"tavern": dict(rooms=None, restarts=0)}, clients={},
         ))
         self.addCleanup(gm.close_audit)
-        self.enterContext(patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=str(self.data)))
+        self.enterContext(patch.dict(os.environ, ARGUS_TAVERN_DATA_DIR=str(self.data),
+                                     DB_PASSWORD="fixture", SOURCE_DB_PASSWORD="fixture", NODE_OPTIONS=""))
         self.enterContext(patch.object(t, "GAME_PORT", port))
         self.enterContext(patch.object(t, "PROBE_INTERVAL", .25))
         self.enterContext(patch.object(t, "PROBE_TIMEOUT", .4))
@@ -105,7 +110,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         mid = "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb"
         (matches / (mid + ".json")).write_text(json.dumps(dict(
             id=mid, version=1, mode="classic", trinkets=False, rounds=10, endedAt=1234,
-            entries=[dict(id=player, name="Review", place=1)],
+            entries=[dict(id=player, name="Review", place=1),
+                     dict(id="cccccccc-cccc-4ccc-accc-cccccccccccc", name="Opponent", place=2)],
         )))
         before = (await self.post("leaderboard"))["players"]
         self.assertEqual(before[0]["rating"], 1100)

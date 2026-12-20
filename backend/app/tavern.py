@@ -233,7 +233,11 @@ async def _node_lifespan(app):
     data = Path(os.environ.get("ARGUS_TAVERN_DATA_DIR", default_data)).resolve()
     proxy_key = secrets.token_hex(32)
     env = {
-        **os.environ,
+        # Do not forward portal DB, LDAP or unrelated service credentials to Node.
+        **{key: os.environ[key] for key in (
+            "PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+            "TZ", "LOCALAPPDATA", "TAVERN_RESTORE_TTL",
+        ) if key in os.environ},
         "PORT": str(GAME_PORT),
         "TAVERN_PROFILE_DIR": str(data / "profile"),
         "TAVERN_DATA_DIR": str(data / "leaderboard"),
