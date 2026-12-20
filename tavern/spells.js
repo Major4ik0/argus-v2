@@ -188,7 +188,23 @@ exports.create=H=>{
     p.shopSpells.splice(i,1);give(r,p,s);p.gold-=n;p.stats.spent+=n;p.stats.spellsBought++;p.spellDiscount=0;s.paidCost=n;H.HeroCards().bought(r,p,s);H.Powers().onBuySpell(r,p,s);H.Minions().onBuySpell(r,p,s);H.Modes().onBuySpell(r,p,s);
   }
   function autoArgs(r,p,s){const list=s.target==='friendly'?[...p.board,...p.shop.filter(Boolean)]:p.board;const u=[...list].filter(t=>(!s.targetTribe||hasTribe(t,s.targetTribe))&&(!['tribeRecruit','naturalBlessing'].includes(s.spellEffect)||t.tribe!=='neutral')).sort((a,b)=>b.attack+b.health-a.attack-a.health)[0];return {uid:u?.uid,choice:s.playChoices?'first':undefined};}
-  function beforeCombat(r,p,own,enemy){if(own[0]&&p.nextDouble)own[0].attack*=2**Math.min(10,p.nextDouble);for(let i=0;i<(p.nextInitiative||0);i++){const t=pick(r,enemy);if(t)t.health=1;}p.nextDouble=0;p.nextInitiative=0;}
-  function afterCombat(p,winner,side){if(p.confidence){p.extraGold+=p.confidence*(winner===side?3:winner===-1?1:0);p.confidence=0;}}
+  function beforeCombat(r,p,own,enemy){
+    if(own[0]&&p.nextDouble){
+      const target=own[0];
+      target.nozdormuAttackBonus=target.attack*(2**Math.min(10,p.nextDouble)-1);
+      target.attack+=target.nozdormuAttackBonus;
+      target.maxAttack=Math.max(target.maxAttack??0,target.attack);
+    }
+    for(let i=0;i<(p.nextInitiative||0);i++){const t=pick(r,enemy);if(t)t.health=1;}
+    p.nextDouble=0;p.nextInitiative=0;
+  }
+  function afterCombat(p,winner,side,team){
+    for(const unit of [...team,...(p.lastDeaths||[])]){
+      if(unit.nozdormuAttackBonus===undefined)continue;
+      unit.attack=Math.max(0,unit.attack-unit.nozdormuAttackBonus);
+      delete unit.nozdormuAttackBonus;
+    }
+    if(p.confidence){p.extraGold+=p.confidence*(winner===side?3:winner===-1?1:0);p.confidence=0;}
+  }
   return {make,tripleReward,apply,recast,drawSpell,slots,fill,price,cast,buy,autoArgs,validate,beforeCombat,afterCombat,catalog:catalogSpells};
 };

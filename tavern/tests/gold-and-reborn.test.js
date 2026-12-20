@@ -14,6 +14,28 @@ function prepareMatch(hero) {
   return {room, player, opponent};
 }
 
+test('«Потомок Ноздорму» удваивает атаку на один бой даже у Таресгосы', () => {
+  const {room, player, opponent} = prepareMatch('forest-lord-cenarius');
+  const definition = Object.values(engine.catalog).find(card => card.ruleId === 72062);
+  const minion = engine.unit(room, definition.id);
+  const baseAttack = minion.attack;
+  player.board = [minion];
+  opponent.board = [engine.token(room, 'beast', 0, 1)];
+  const spell = engine.spellUnit(room, 'spell_127503');
+  player.hand.push(spell);
+  engine.action(room, player, 'cast', {uid: spell.uid});
+
+  assert.equal(minion.attack, baseAttack);
+  const combat = engine.combat(room, player, opponent);
+  assert.equal(combat.frames[0].teams[0][0].attack, baseAttack * 2);
+  assert.equal(minion.attack, baseAttack);
+
+  engine.nextRecruit(room);
+  const nextCombat = engine.combat(room, player, opponent);
+  assert.equal(nextCombat.frames[0].teams[0][0].attack, baseAttack);
+  assert.equal(minion.attack, baseAttack);
+});
+
 test('Кенарий получает постоянную прибавку уже в следующем раунде', () => {
   const {room, player, opponent} = prepareMatch('forest-lord-cenarius');
   assert.equal(player.gold, 3);

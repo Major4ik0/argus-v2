@@ -479,7 +479,8 @@ function combat(r, left, right) {
   const winner=teams[0].length&&!teams[1].length?0:teams[1].length&&!teams[0].length?1:-1;
   const damage=winner<0?0:Math.min(r.round<=10?15:Infinity,(winner===0?left.tier:right.tier)+teams[winner].reduce((n,u)=>n+u.tier,0));
   push(winner<0?'Ничья':(winner===0?left.name:right.name)+' побеждает · '+damage+' урона');
-  people.forEach((p,side)=>{p.lastCombatBoard=copy(initial[side]);p.lastCombatDeaths=copy([...left.lastDeaths,...right.lastDeaths]);p.lastCombatOutcome=winner<0?'tie':winner===side?'win':'loss';Powers.afterCombat(r,p);Spells.afterCombat(p,winner,side);Season.afterCombat(r,p,teams[side]);Minions.finishCombat(p,teams[side],initial[side]);Modes.afterCombat(r,p,winner,side);Ab.endCombat(p);Ab.sync(r,p);});
+  const combatDeaths=copy([...left.lastDeaths,...right.lastDeaths]);
+  people.forEach((p,side)=>{p.lastCombatBoard=copy(initial[side]);p.lastCombatDeaths=copy(combatDeaths);p.lastCombatOutcome=winner<0?'tie':winner===side?'win':'loss';Powers.afterCombat(r,p);Spells.afterCombat(p,winner,side,teams[side]);Season.afterCombat(r,p,teams[side]);Minions.finishCombat(p,teams[side],initial[side]);Modes.afterCombat(r,p,winner,side);Ab.endCombat(p);Ab.sync(r,p);});
   const finalHandIndex=handRecorder.capture();
   return { frames, handHistorySides:true,handHistory:handRecorder.histories,finalHandIndex, winner, damage, names:[left.name,right.name], heroes:[left.hero,right.hero] };
 }
