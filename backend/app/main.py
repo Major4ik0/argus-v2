@@ -30,6 +30,7 @@ from .services.camera import camera_service as face_recognition_service
 from .repositories.kiosk import KioskRepository
 from .game_hub import router as game_hub_router
 from .services.session_manager import session_maintenance
+from .services.browser_access import BrowserWriteGuard
 from .services.network_policy import NetworkMiddleware, network_maintenance, policy as network_policy
 from . import game_manager, game_metrics
 from .cs import router as cs_router, cs_lifespan
@@ -338,7 +339,7 @@ class KafedraAccessMiddleware:
 
             if isinstance(payload, dict):
                 if path == "/kafedra/api/auth/argus":
-                    tok = argus_cookie or str(payload.get("token", "")).strip()
+                    tok = argus_cookie
                     if not tok or not await argus_account(token=tok):
                         await self._send_forbidden(
                             scope,
@@ -394,6 +395,7 @@ except Exception as e:
 
 
 app.add_middleware(game_metrics.PortalPriority)
+app.add_middleware(BrowserWriteGuard)
 app.add_middleware(NetworkMiddleware)
 
 # Монтирование статики React для офлайн Docker-образа

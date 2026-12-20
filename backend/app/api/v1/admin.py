@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Header, Query, Re
 from pydantic import BaseModel, SecretStr
 
 from ...core.time_format import iso_timestamp, utc_now
+from ...services.browser_access import limit_login
 from ...services.ad_auth import authenticate_ad_with_profile, _extract_short_username
 from ...services.admin_service import (
     AdminService,
@@ -153,7 +154,6 @@ class LoginResponse(BaseModel):
     username: str
     full_name: str = ""
     role: str = "user"
-    token: str
     message: str
     permissions: AdminPermissions
     missed_errors_count: int = 0
@@ -240,6 +240,7 @@ async def login(
         )
 
     async with db_connection() as conn:
+        await limit_login(conn, peer_ip(request), username)
         db_user = await AdminService(conn).get_user_by_username(username)
 
         if db_user is not None and not db_user.get("is_active", True):
@@ -309,12 +310,13 @@ async def login(
             )
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
+        response.headers["Cache-Control"] = "no-store"
         response.set_cookie(
             ARGUS_SESSION_COOKIE,
             token,
             max_age=7 * 24 * 3600,
             httponly=True,
-            secure=request.url.scheme == "https",
+            secure=settings.is_prod or request.url.scheme == "https",
             samesite="lax",
             path="/",
         )
@@ -338,7 +340,6 @@ async def login(
         username=username,
         full_name=full_name,
         role=user_role,
-        token=token,
         message="Авторизация через домен успешна",
         permissions=AdminPermissions(**perms_dict),
         missed_errors_count=len(missed_errors),

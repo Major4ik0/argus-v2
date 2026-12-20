@@ -86,9 +86,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       })
 
       if (res.data.success) {
-        if (res.data.token) {
-          localStorage.setItem('auth_token', res.data.token)
-        }
+        localStorage.setItem('auth_token', 'cookie_session')
         if (res.data.permissions) {
           localStorage.setItem('user_permissions', JSON.stringify(res.data.permissions))
         }
@@ -116,8 +114,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   }
 
   // Гостевой вход без ввода пароля с сохранением токена
-  const handleGuestEntry = () => {
-    axios.post('/api/v1/admin/logout').catch(() => {})
+  const handleGuestEntry = async () => {
+    if (submitting.current) return
+    submitting.current = true
+    try {
+      await axios.post('/api/v1/admin/logout')
+    } catch {
+      setError('Не удалось завершить предыдущий сеанс. Повторите вход.')
+      return
+    } finally {
+      submitting.current = false
+    }
     localStorage.setItem('auth_token', 'guest_session')
     localStorage.removeItem('user_permissions')
     onLoginSuccess('user', false, 'Гость', null)
@@ -153,7 +160,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       {/* СВЕТОВЫЕ ЛУЧИ */}
       <div className="absolute inset-0 z-[1] pointer-events-none mix-blend-screen opacity-50">
         <img
-          src="/assets/layer-5.jpg"
+          src="/assets/layer-5.png"
           alt=""
           aria-hidden="true"
           className="w-full h-full object-cover object-top"

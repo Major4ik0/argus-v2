@@ -180,6 +180,11 @@ async def maintenance():
                         SELECT token_hash FROM public.argus_sessions WHERE expires_at <= now()
                         ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
                     );
+                    DELETE FROM public.argus_approval_attempts WHERE initiator IN (
+                        SELECT initiator FROM public.argus_approval_attempts
+                        WHERE initiator LIKE 'login:%' AND window_start < now() - interval '1 day'
+                        LIMIT 1000 FOR UPDATE SKIP LOCKED
+                    );
                     DELETE FROM public.argus_session_history WHERE id IN (
                         SELECT id FROM public.argus_session_history WHERE happened_at < now() - interval '30 days'
                         ORDER BY happened_at LIMIT 5000 FOR UPDATE SKIP LOCKED

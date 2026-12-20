@@ -12,8 +12,8 @@ DB_CONFIG_PATH = DATA_DIR / "db_config.json"
 SECURITY_CONFIG_PATH = DATA_DIR / "security_config.json"
 SOURCE_DB_CONFIG_PATH = DATA_DIR / "source_db_config.json"
 
-DEFAULT_DB_HOST = "217.60.98.50"
-DEFAULT_DB_PASSWORD = "12345678"
+DEFAULT_DB_HOST = "127.0.0.1"
+DEFAULT_DB_PASSWORD = ""
 
 
 def _read_json_file(path: Path, label: str) -> Dict[str, Any]:
@@ -85,7 +85,7 @@ class Settings(BaseSettings):
 
     # Вторичная база данных (Источник для импорта)
     SOURCE_DB_ENABLED: bool = False
-    SOURCE_DB_HOST: str = "10.55.12.59"
+    SOURCE_DB_HOST: str = "127.0.0.1"
     SOURCE_DB_PORT: int = 5432
     SOURCE_DB_USER: str = "postgres"
     SOURCE_DB_PASSWORD: str = ""

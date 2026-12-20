@@ -29,14 +29,6 @@ interface Mode {
   clock?: ClockSample;
 }
 
-/** Токен входа в АРГУС: его фронтенд хранит в localStorage того же сайта. */
-function argusToken(): string {
-  try {
-    return localStorage.getItem("auth_token") ?? "";
-  } catch {
-    return "";
-  }
-}
 const KEY = "kafedra.admin-department";
 // эти данные не зависят от кафедры — при смене кафедры их не сбрасываем
 const GLOBAL_KEYS = new Set(["me", "auth-mode", "departments", "admin-departments", "users"]);
@@ -73,7 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         // из АРГУСа — всегда по его текущему входу: другой человек за тем же компьютером получит свою учётку
         if (argus) {
-          const me = await api.post<Me>("/api/auth/argus", { token: argusToken() });
+          const me = await api.post<Me>("/api/auth/argus", {});
           setArgusMessage(null);
           return me;
         }

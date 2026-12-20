@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+from http.cookies import SimpleCookie
 from pathlib import Path
 
 import anyio
@@ -79,25 +80,29 @@ class ArgusLoginRecorder:
             await self.app(scope, receive, send)
             return
         status_code, body = 0, bytearray()
+        cookies = SimpleCookie()
 
         async def capture(message: Message) -> None:
             nonlocal status_code
             if message["type"] == "http.response.start":
                 status_code = message["status"]
+                for key, value in message.get("headers", ()):
+                    if key.lower() == b"set-cookie":
+                        cookies.load(value.decode("latin1"))
             elif message["type"] == "http.response.body":
                 body.extend(message.get("body", b""))
                 if not message.get("more_body", False) and status_code == 200:
-                    await self._record(bytes(body))  # до отправки ответа: к щелчку по кнопке токен уже есть
+                    await self._record(bytes(body), cookies)  # до отправки ответа: к щелчку по кнопке токен уже есть
             await send(message)
 
         await self.app(scope, receive, capture)
 
     @staticmethod
-    async def _record(raw: bytes) -> None:
+    async def _record(raw: bytes, cookies: SimpleCookie) -> None:
         try:
             data = json.loads(raw)
-            if data.get("success") and data.get("token") and data.get("username"):
-                await anyio.to_thread.run_sync(remember_argus_login, str(data["token"]), str(data["username"]))
+            if data.get("success") and "argus_session" in cookies and data.get("username"):
+                await anyio.to_thread.run_sync(remember_argus_login, cookies["argus_session"].value, str(data["username"]))
         except Exception:  # noqa: BLE001 — вход в АРГУС не должен ломаться из-за нашей базы
             log.exception("Не удалось запомнить вход в АРГУС для приложения кафедры")
 

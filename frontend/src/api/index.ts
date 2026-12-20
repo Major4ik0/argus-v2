@@ -18,29 +18,20 @@ import type {
 
 axios.defaults.withCredentials = true
 
-const attachAuthHeader = (config: any) => {
-  try {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
-    if (token && token !== 'guest_session' && token !== 'dev_token') {
-      config.headers = config.headers || {}
-      if (!config.headers.Authorization) {
-        config.headers.Authorization = `Bearer ${token}`
-      }
-    }
-  } catch {
-    // ignore storage errors
+// A legacy session ID must never be reused as a browser credential.
+try {
+  const previous = localStorage.getItem('auth_token')
+  if (previous && !['guest_session', 'cookie_session', 'dev_token'].includes(previous)) {
+    localStorage.setItem('auth_token', 'cookie_session')
   }
-  return config
+} catch {
+  // Storage may be disabled.
 }
-
-axios.interceptors.request.use(attachAuthHeader)
 
 const api = axios.create({
   baseURL: '/api/v1',
   withCredentials: true,
 })
-
-api.interceptors.request.use(attachAuthHeader)
 
 export const fetchReferences = async (): Promise<ReferencesData> => {
   const { data } = await api.get<ReferencesData>('/references/all')

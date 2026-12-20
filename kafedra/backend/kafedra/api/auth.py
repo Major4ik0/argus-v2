@@ -173,20 +173,16 @@ def login(data: LoginIn, request: Request, response: Response, db: DB) -> UserOu
     return UserOut.of(user)
 
 
-class ArgusIn(BaseModel):
-    token: str = ""  # токен входа в АРГУС из браузера (localStorage «auth_token»)
-
-
 NOT_IN_ARGUS = "Войдите в АРГУС под своей доменной учётной записью"
 
 
 @router.post("/argus")
-def argus_login(data: ArgusIn, request: Request, response: Response, db: DB) -> UserOut:
+def argus_login(request: Request, response: Response, db: DB) -> UserOut:
     """Начинает сеанс по действующему токену АРГУСа, связанному с доменной учётной записью."""
     if not settings.argus_sso:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Вход через АРГУС выключен")
     now = dt.datetime.now(dt.UTC)
-    token = request.cookies.get("argus_session") or data.token
+    token = request.cookies.get("argus_session")
     digest = token_hash(token) if token else None
     rec = db.get(m.ArgusToken, digest) if digest else None
     if rec is not None and rec.expires_at <= now:
