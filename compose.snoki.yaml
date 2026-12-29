@@ -1,0 +1,54 @@
+# Overlay for the existing ARGUS embedded Compose project, after compose.cs.yaml.
+x-argus-image: &image "${ARGUS_IMAGE:?Set ARGUS_IMAGE to the tested argus-v2 release tag}"
+services:
+  argus:
+    image: *image
+    environment:
+      ARGUS_GAME_MODE: embedded
+      CS_SNOKI_MAP: zm_dust2_final
+      CS_SNOKI_DOCKER: "1"
+    networks: [default, snoki-internal]
+    volumes: ["snoki-roles:/run/snoki-roles"]
+  snoki:
+    image: *image
+    pull_policy: never
+    platform: linux/amd64
+    init: true
+    user: "21003:21003"
+    working_dir: /home/game
+    entrypoint: ["/bin/sh", "/opt/snoki/start.sh"]
+    command: []
+    environment:
+      HOME: /home/game
+      WINEPREFIX: /home/game/.wine
+      WINEARCH: win32
+      WINEDEBUG: "-all"
+      WINEDLLOVERRIDES: "mscoree,mshtml="
+    restart: unless-stopped
+    mem_limit: 1300m
+    cpus: 1.0
+    pids_limit: 256
+    networks: [snoki-internal]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - snoki-roles:/roles:ro
+      - type: bind
+        source: ./snoki-server
+        target: /source
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python3", "/opt/snoki/health.py"]
+      interval: 20s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "2"}
+volumes:
+  snoki-roles:
+networks:
+  snoki-internal:
+    internal: true

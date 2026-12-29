@@ -23,6 +23,24 @@ class Profiles(unittest.TestCase):
         p.change(1,1,"choose",0,"Игрок")
         p.change(2,2,"choose",0,"Other")
 
+    def test_snoki_roles(self):
+        public = p.identity(1)[0]
+        self.assertEqual(p.snoki_public(public), "player")
+        self.assertEqual(p.snoki_public("unknown"), "player")
+        p.set_snoki(1, 42, "vip", 1)
+        self.assertEqual(p.snoki_public(public), "vip")
+        self.assertEqual(p.snoki_public(p.identity(2)[0]), "player")
+        self.assertNotIn("snoki", p.get(1))
+        with self.assertRaises(ValueError):
+            p.set_snoki(1, 42, "admin", 1)
+        with self.assertRaises(ValueError):
+            p.set_snoki(1, 42, "rcon", 2)
+        p.set_snoki(1, 42, "admin", 2)
+        self.assertEqual(p.get(1, True)["snoki"], "admin")
+        p.set_snoki(1, 42, "player", 3)
+        self.assertEqual(p.snoki_public(public), "player")
+        self.assertEqual(p.get(1, True)["audit"][0]["actor"], 42)
+
     def test_permissions(self):
         self.assertEqual(p.get(1)["changes"],0)
         for name in ["Root","аdmin","<bad>","a b","a\n1","ботик"]:

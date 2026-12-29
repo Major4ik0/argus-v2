@@ -9,8 +9,8 @@ image="argus_v$version.tar.gz"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/$name/docs/deploy"
-cp -- "$image" argus-pg-backup.tar.gz SHA256SUMS install.sh compose.cs.yaml "$tmp/$name/"
-cp -- docs/deploy/{installer,cs}.md "$tmp/$name/docs/deploy/"
+cp -- "$image" argus-pg-backup.tar.gz SHA256SUMS install.sh compose.cs.yaml compose.snoki.yaml "$tmp/$name/"
+cp -- docs/deploy/{installer,cs,snoki}.md "$tmp/$name/docs/deploy/"
 chmod 755 "$tmp/$name/install.sh"
 (cd "$tmp/$name" && sha256sum --strict -c SHA256SUMS)
 tar --owner=0 --group=0 --numeric-owner -C "$tmp" -cf - "$name" | gzip -1 > "$name.tar.gz"

@@ -1,8 +1,8 @@
-import {embedded} from "./base"
+import {embedded,zombiePage} from "./base"
 import type {Rules} from "./rules"
 export type Seat={nick:string,rules:Rules,slot:number,code:string,ticket:string}
 export type Connection=Seat & {socket:WebSocket}
-export const lastKey=embedded?"argus.cs.lastMatch":"argus.lastMatch"
+export const lastKey=zombiePage?"argus.zombi.lastMatch":embedded?"argus.cs.lastMatch":"argus.lastMatch"
 export function remember(s:Seat,team:number){
  try{sessionStorage.setItem(lastKey,JSON.stringify({nick:s.nick,code:s.code,ticket:s.ticket,team,at:Date.now()}))}catch{}
 }

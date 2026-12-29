@@ -182,6 +182,7 @@ async def main():
             return await stack.enter_async_context(
                 httpx.AsyncClient(
                     base_url=BASE,
+                    headers={"Origin": BASE},
                     trust_env=False,
                     timeout=15,
                     cookies={"argus_session": token},

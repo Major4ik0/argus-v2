@@ -89,6 +89,8 @@ async def supervise(app):
                         "PATH": os.environ["PATH"],
                         "CS_DB": str(data / "stats.sqlite"),
                         "CS_PROXY_KEY": key,
+                        "CS_SNOKI_MAP": os.getenv("CS_SNOKI_MAP", ""),
+                        "CS_SNOKI_DOCKER": os.getenv("CS_SNOKI_DOCKER", ""),
                     },
                 )
             s.update(pid=process.pid, started=time.time())
@@ -339,6 +341,8 @@ async def cs_socket(browser: WebSocket):
     try:
         check_origin(browser)
         _, headers = await authorize(browser)
+        if os.getenv("CS_SNOKI_MAP"):
+            headers["x-snoki-role"] = await asyncio.to_thread(game_profiles.snoki_public, headers["x-cs-user"])
         code = browser.query_params.get("code", "")
         ticket = browser.headers.get("sec-websocket-protocol")
         if not re.fullmatch("[0-9]{6}", code):

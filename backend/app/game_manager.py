@@ -451,6 +451,20 @@ async def profiles_table(response: Response, actor=Depends(profile_admin), conn=
     return dict(rows=rows,report=report)
 
 
+class SnokiGrant(BaseModel):
+    role: Literal["player", "vip", "admin"]
+    revision: int
+
+
+@router.put("/profiles/{uid}/snoki", dependencies=[Depends(same_origin)])
+async def grant_snoki(uid: int, body: SnokiGrant, actor=Depends(profile_admin)):
+    try:
+        await asyncio.to_thread(game_profiles.set_snoki, uid, actor, body.role, body.revision)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True}
+
+
 @router.get("/profiles/{uid}")
 async def profile_history(uid:int,response:Response,actor=Depends(profile_admin)):
     response.headers["Cache-Control"]="private, no-store"

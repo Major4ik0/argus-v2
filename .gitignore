@@ -25,3 +25,8 @@ test_venv/
 .env
 .env.*
 !.env.example
+
+/snoki-server/
+/cs-assets/
+/cs-assets*.tar
+/argus-snoki-data.tar

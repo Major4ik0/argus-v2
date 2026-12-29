@@ -26,6 +26,7 @@ class SchemaNotReady(RuntimeError):
 
 async def init_kiosk_tables(conn) -> None:
     """Create the kiosk service tables using the startup transaction."""
+    from ..services.session_manager import session_uuid_default
     sql = """
     CREATE TABLE IF NOT EXISTS public.argus_kiosks (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -102,7 +103,7 @@ async def init_kiosk_tables(conn) -> None:
         ('camera_flip', 'false')
     ON CONFLICT (key) DO NOTHING;
     """
-    await conn.execute(sql)
+    await conn.execute(sql.replace("gen_random_uuid()", await session_uuid_default(conn)))
 
 async def sync_teacher_photos_storage(conn: asyncpg.Connection) -> None:
     """
