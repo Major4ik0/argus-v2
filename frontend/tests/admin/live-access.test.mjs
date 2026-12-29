@@ -30,7 +30,7 @@ test('live rights across independent browsers, role and bulk changes, reconnect 
     let disconnected = false
     async function waitForMockPeers(expected) {
       const deadline = performance.now() + 5000
-      while (peers.length < expected && performance.now() < deadline) await delay(20)
+      while (peers.length !== expected && performance.now() < deadline) await delay(20)
       assert.equal(peers.length, expected)
     }
     const timings = []
@@ -102,7 +102,13 @@ test('live rights across independent browsers, role and bulk changes, reconnect 
       })
       if (!real) await context.routeWebSocket('**/api/v1/kiosk/admin/ws', socket => socket.onClose(closeMockCamera))
       if (!real) await context.routeWebSocket('**' + accessPath, socket => {
-        (token === ownerToken ? [] : peers).push(socket)
+        if (token !== ownerToken) {
+          peers.push(socket)
+          socket.onClose(() => {
+            const index = peers.indexOf(socket)
+            if (index >= 0) peers.splice(index, 1)
+          })
+        }
         if (!disconnected) socket.send('{"type":"access"}')
       })
     }
