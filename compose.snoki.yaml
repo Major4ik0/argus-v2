@@ -8,6 +8,7 @@ services:
       CS_SNOKI_MAP: zm_dust2_final
       CS_SNOKI_DOCKER: "1"
     networks: [default, snoki-internal]
+    volumes: ["snoki-roles:/run/snoki-roles"]
   snoki:
     image: *image
     pull_policy: never
@@ -31,6 +32,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     volumes:
+      - snoki-roles:/roles:ro
       - type: bind
         source: ./snoki-server
         target: /source
@@ -45,6 +47,8 @@ services:
     logging:
       driver: local
       options: {max-size: "10m", max-file: "2"}
+volumes:
+  snoki-roles:
 networks:
   snoki-internal:
     internal: true

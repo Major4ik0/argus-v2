@@ -64,6 +64,7 @@ def get(uid, admin=False):
         req = db.execute("SELECT * FROM requests WHERE uid=? ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
         result["request"] = {k: req[k] for k in ("id","desired","reason","status","created")} if req else None
         if admin:
+            result["snoki"] = snoki_role(db, uid)
             for name in ("audit","requests"):
                 result[name] = [dict(r) for r in db.execute(
                     f"SELECT * FROM {name} WHERE uid=? ORDER BY id DESC", (uid,))]
@@ -137,3 +138,24 @@ def directory():
 def names():
     with connection() as db:
         return dict(db.execute("SELECT public,nick FROM profiles"))
+
+
+def snoki_role(db, uid):
+    row = db.execute("SELECT new FROM audit WHERE uid=? AND action='snoki' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+    return row[0] if row else "player"
+
+
+def snoki_public(public):
+    with connection() as db:
+        row = db.execute("SELECT uid FROM profiles WHERE public=?", (public,)).fetchone()
+        return snoki_role(db, row[0]) if row else "player"
+
+
+def set_snoki(uid, actor, role, revision):
+    if role not in ("player", "vip", "admin"):
+        raise ValueError("Недопустимая роль")
+    with connection(True) as db:
+        old = snoki_role(db, uid)
+        if not db.execute("UPDATE profiles SET revision=revision+1 WHERE uid=? AND revision=?", (uid, revision)).rowcount:
+            raise ValueError("Обновите профиль игрока")
+        db.execute("INSERT INTO audit(uid,actor,action,old,new) VALUES(?,?,'snoki',?,?)", (uid, actor, old, role))

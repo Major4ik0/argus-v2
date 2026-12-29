@@ -1,3 +1,4 @@
+import {writeFileSync,rmSync} from "node:fs"
 import {createSocket} from "node:dgram"
 import {Buffer} from "node:buffer"
 const query=Buffer.from("ffffffff54536f7572636520456e67696e6520517565727900","hex")
@@ -9,9 +10,15 @@ function socket(receive,fail){
  return s
 }
 export function attach(ws,map){
- const peers=new Map()
+ const peers=new Map(),roles=new Map()
  let ready=false,closed=false
- const drop=id=>{peers.get(id)?.socket.close();peers.delete(id)}
+ const drop=id=>{
+  const p=peers.get(id)
+  if(p?.lease)rmSync(p.lease,{force:true})
+  p?.socket.close()
+  peers.delete(id)
+  roles.delete(id)
+ }
  const stop=()=>{
   if(closed)return
   closed=true
@@ -37,6 +44,8 @@ export function attach(ws,map){
  ws.onmessage=({data})=>{
   if(!ready||closed)return
   if(typeof data==="string"){
+   const grant=/^role:(\d+):(vip|admin|player)$/.exec(data)
+   if(grant)roles.set(Number(grant[1]),grant[2])
    if(/^leave:\d+$/.test(data))drop(Number(data.slice(6)))
    return
   }
@@ -52,6 +61,14 @@ export function attach(ws,map){
    peers.set(id,state)
    udp.once("connect",()=>{
     if(peers.get(id)!==state)return
+    if(process.env.CS_SNOKI_DOCKER==="1"){
+     const {address,port}=udp.address()
+     if(!/^\d+\.\d+\.\d+\.\d+$/.test(address)||address==="0.0.0.0")return stop()
+     state.lease="/run/snoki-roles/"+address+"_"+port+".txt"
+     const role=roles.get(id)
+     rmSync(state.lease,{force:true})
+     if(role==="vip"||role==="admin")writeFileSync(state.lease,role+"\n",{mode:0o644})
+    }
     for(const packet of state.pending)udp.send(packet)
     state.pending=null
    })

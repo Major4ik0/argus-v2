@@ -23,7 +23,7 @@ for(const map of maps)for(const ext of ["bsp","bmp","nav"]){
  if(map===snoki&&ext==="nav")continue
  assets.set(path,Bun.file("public"+path))
 }
-type Session={account?:string,ticket?:string,nick:string,lastChat?:number,code:string,slot:number,bots:number,rules:Rules}
+type Session={snokiRole?:string,account?:string,ticket?:string,nick:string,lastChat?:number,code:string,slot:number,bots:number,rules:Rules}
 type Peer=ServerWebSocket<Session>
 const stats=leaderboard(process.env.CS_DB!)
 type Match={id:string,owners:Map<number,string>,results:RecordLine[],saved:Map<string,{account?:string,slot:number,nick:string,until:number}>,rules:Rules,code:string,key:string,bots:number,peers:Map<number,Peer>,child:Bun.Subprocess,
@@ -55,7 +55,10 @@ function create(bots:number,rules:Rules,code:string){
  return m
 }
 function clients(m:Match){return m.peers.size-Number(m.peers.has(1))}
-function admit(p:Peer){p.send(JSON.stringify({ticket:p.data.ticket,nick:p.data.nick,code:p.data.code,slot:p.data.slot,rules:rooms.get(p.data.code)!.rules}))}
+function admit(p:Peer){
+ const m=rooms.get(p.data.code)!
+ if(snoki&&m.rules.map===snoki)m.peers.get(1)?.send("role:"+p.data.slot+":"+p.data.snokiRole)
+ p.send(JSON.stringify({ticket:p.data.ticket,nick:p.data.nick,code:p.data.code,slot:p.data.slot,rules:rooms.get(p.data.code)!.rules}))}
 setInterval(()=>{
  const now=Date.now()
  if(!rooms.size&&!lobby.rooms.size)return
@@ -127,7 +130,7 @@ const server=Bun.serve<Session,{}>({
    const code=u.searchParams.get("code")||"", bots=u.searchParams.get("bots")||"0"
    if(!/^([0-9]{6})?$/.test(code)||!/[0-6]/.test(bots)||bots.length!==1)return deny()
    if(!lobby.allowed(code,account!))return deny()
-   if(srv.upgrade(req,{data:{account,ticket:req.headers.get("x-cs-ticket")||undefined,nick:decodeURIComponent(req.headers.get("x-cs-nick")||"")||account,rules,code,slot:0,bots:Number(bots)}}))return
+   if(srv.upgrade(req,{data:{account,snokiRole:req.headers.get("x-snoki-role")||"player",ticket:req.headers.get("x-cs-ticket")||undefined,nick:decodeURIComponent(req.headers.get("x-cs-nick")||"")||account,rules,code,slot:0,bots:Number(bots)}}))return
    return new Response(null,{status:400})
   }
   const file=assets.get(u.pathname==="/"?"/index.html":u.pathname)
