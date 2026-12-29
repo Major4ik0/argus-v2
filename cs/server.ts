@@ -5,11 +5,11 @@ const port=8779
 const proxyKey=process.env.CS_PROXY_KEY
 if(!proxyKey)throw Error("Launch through ARGUS")
 import {uniqueNick,chatText} from "./src/social"
-import {maps,parseRules,type Rules} from "./src/rules"
+import {maps,snoki,parseRules,type Rules} from "./src/rules"
 
 import type {ServerWebSocket} from "bun"
 
-const built=await Bun.build({entrypoints:["src/app.tsx"],target:"browser",define:{"process.env.NODE_ENV":'"production"'}})
+const built=await Bun.build({entrypoints:["src/app.tsx"],target:"browser",define:{__SNOKI__:JSON.stringify(snoki),"process.env.NODE_ENV":'"production"'}})
 if(!built.success) throw new AggregateError(built.logs)
 const assets=new Map<string,Blob>([["/app.js",built.outputs[0]]])
 for(const name of ["index.html","style.css","dust.bmp","game.dat","files.json"])assets.set("/"+name,Bun.file("public/"+name))
@@ -17,8 +17,10 @@ for(const name of ["xash.wasm","libref_webgl2.wasm","filesystem_stdio.wasm","lib
 for(const name of ["cl_dlls/client","cl_dlls/menu","dlls/cs"])assets.set("/"+name+".wasm",Bun.file("vendor/cs/"+name+"_emscripten_wasm32.wasm"))
 
 for(const [url,file] of assets)if(url!=="/game.dat")assets.set(url,new Blob([await file.arrayBuffer()],{type:file.type}))
+if(snoki)for(const ext of ["json","dat"])assets.set("/zombi."+ext,Bun.file("public/zombi."+ext))
 for(const map of maps)for(const ext of ["bsp","bmp","nav"]){
  const path="/maps/"+map+"."+ext
+ if(map===snoki&&ext==="nav")continue
  assets.set(path,Bun.file("public"+path))
 }
 type Session={account?:string,ticket?:string,nick:string,lastChat?:number,code:string,slot:number,bots:number,rules:Rules}
@@ -43,8 +45,9 @@ function retire(m:Match,result?:string){
 }
 function create(bots:number,rules:Rules,code:string){
  const key=crypto.randomUUID()
- const child=Bun.spawn([process.execPath,"dedicated.ts"],{
-  env:{PATH:process.env.PATH,MATCH_KEY:key,RULES:JSON.stringify(rules),BOTS:String(bots)},stdout:"inherit",stderr:"inherit",windowsHide:true
+ const native=snoki&&rules.map===snoki
+ const child=Bun.spawn([process.execPath,native?"snoki.mjs":"dedicated.ts"],{
+  env:{...(native?{CS_SNOKI_MAP:snoki,CS_SNOKI_DOCKER:process.env.CS_SNOKI_DOCKER||""}:{}),PATH:process.env.PATH,MATCH_KEY:key,RULES:JSON.stringify(rules),BOTS:String(bots)},stdout:"inherit",stderr:"inherit",windowsHide:true
  })
  const m:Match={id:crypto.randomUUID(),owners:new Map(),results:[],saved:new Map(),rules,code,key,bots,peers:new Map(),child,ready:false,started:Date.now(),heartbeat:Date.now(),emptySince:Date.now(),next:2}
  rooms.set(code,m)
@@ -218,6 +221,7 @@ const server=Bun.serve<Session,{}>({
    if(m?.peers.get(slot)!==ws)return
    if(slot!==1&&m.ready&&ws.data.ticket&&reason!==4001)m.saved.set(ws.data.ticket,{account:ws.data.account,slot,nick:ws.data.nick,until:Date.now()+15000})
    if(slot!==1)lobby.notice("Отключение игрока")
+   if(slot!==1&&snoki&&m.rules.map===snoki)m.peers.get(1)?.send("leave:"+slot)
    m.peers.delete(slot)
    if(slot===1)retire(m)
    else if(!clients(m))m.emptySince=Date.now()

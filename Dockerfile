@@ -55,7 +55,7 @@ FROM game-base AS isolated-cs
 COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=cs-runtime /app/cs/ /app/cs/
 WORKDIR /app/cs
-RUN ln -s /cs-assets/vendor vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset public/$asset; done
+RUN ln -s /cs-assets/vendor vendor && for asset in maps files.json dust.bmp game.dat zombi.json zombi.dat; do ln -s /cs-assets/public/$asset public/$asset; done
 RUN install -d -o 21002 -g 21002 -m 700 /data && install -d -o 21002 -g 21002 -m 750 /ipc
 USER 21002:21002
 CMD ["cs"]
@@ -108,6 +108,15 @@ ENV ARGUS_GAME_MODE=isolated
 
 # Compatibility build for single-container deployments
 FROM portal AS embedded
+# Same release image, separate unprivileged process for the optional SNoKi service.
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+      dpkg --add-architecture i386 && apt-get update && \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        wine32:i386 wine xvfb xauth fonts-liberation && \
+      rm -rf /var/lib/apt/lists/* && useradd --uid 21003 --create-home game; \
+    fi
+COPY docker/snoki/start.sh docker/snoki/health.py /opt/snoki/
+RUN sed -i 's/\r$//' /opt/snoki/start.sh
 ENV ARGUS_GAME_MODE=embedded
 COPY --from=tavern-runtime /usr/local/bin/node /usr/local/bin/node
 COPY game-runtime/outbox.cjs /app/game-runtime/
@@ -115,4 +124,4 @@ COPY tavern/ /app/tavern/
 COPY --from=frontend-builder /app/tavern/public/react-client.js /app/tavern/public/react-client.js
 COPY --from=cs-runtime /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=cs-runtime /app/cs/ /app/cs/
-RUN ln -s /cs-assets/vendor /app/cs/vendor && for asset in maps files.json dust.bmp game.dat; do ln -s /cs-assets/public/$asset /app/cs/public/$asset; done
+RUN ln -s /cs-assets/vendor /app/cs/vendor && for asset in maps files.json dust.bmp game.dat zombi.json zombi.dat; do ln -s /cs-assets/public/$asset /app/cs/public/$asset; done

@@ -89,6 +89,8 @@ async def supervise(app):
                         "PATH": os.environ["PATH"],
                         "CS_DB": str(data / "stats.sqlite"),
                         "CS_PROXY_KEY": key,
+                        "CS_SNOKI_MAP": os.getenv("CS_SNOKI_MAP", ""),
+                        "CS_SNOKI_DOCKER": os.getenv("CS_SNOKI_DOCKER", ""),
                     },
                 )
             s.update(pid=process.pid, started=time.time())

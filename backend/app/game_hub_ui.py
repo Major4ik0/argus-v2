@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from fastapi.responses import HTMLResponse
@@ -35,6 +36,13 @@ def game_page(
     if cs_available:
         page = page.replace(
             "<!-- cs-game -->", (ASSETS / "cs.html").read_text(encoding="utf-8")
+        )
+    if os.getenv("CS_SNOKI_MAP"):
+        page = page.replace(
+            "<!-- zombi-game -->",
+            '<section class="cs-game"><div><span class="tag">SNoKi</span>'
+            '<h2>CS Zombi</h2><p>Заражение, оборона и боты.</p></div>'
+            '<a class="button secondary" href="/tavern/cs/?game=zombi">Играть</a></section>',
         )
     fragment = (ASSETS / "manager.html").read_text(encoding="utf-8") if manager else ""
     restricted = filename == "restricted.html"

@@ -12,6 +12,8 @@ on:
       - install.sh
       - scripts/package-offline.sh
       - compose.cs.yaml
+      - compose.snoki.yaml
+      - docker/snoki/**
       - cs/**
       - scripts/smoke-docker-release.sh
       - scripts/measure-docker-smoke.py
@@ -60,6 +62,19 @@ jobs:
           context: .
           load: true
           tags: argus-v2:${{ steps.version.outputs.tag }}
+
+      - name: Verify optional SNoKi runtime in the ARGUS image
+        run: |
+          export ARGUS_IMAGE="argus-v2:v$(tr -d '[:space:]' < VERSION)"
+          docker compose -f compose.cs.yaml -f compose.snoki.yaml config --quiet
+          docker run --rm --network none --user 21003:21003 --cap-drop ALL \
+            -e HOME=/home/game -e WINEARCH=win32 -e WINEDEBUG=-all -e WINEDLLOVERRIDES='mscoree,mshtml=' \
+            --entrypoint /bin/sh "$ARGUS_IMAGE" -ec '
+              test -r /app/cs/snoki.mjs
+              test -L /app/cs/public/zombi.dat
+              sh -n /opt/snoki/start.sh
+              timeout 100 xvfb-run -a wine cmd /c echo snoki-ready | grep snoki-ready
+            '
 
       - name: Preload disposable smoke dependencies
         run: |

@@ -1,8 +1,8 @@
 import React,{useEffect,useRef,useState} from "react"
-import {base,embedded} from "./base"
+import {base,embedded,zombiePage} from "./base"
 import type {Options} from "./engine"
 import type {Lobby} from "../lobby"
-import {mapTitle,levels,clock} from "./rules"
+import {mapTitle,levels,clock,snoki} from "./rules"
 
 type Snapshot=ReturnType<Lobby["snapshot"]>
 type Room=Snapshot["rooms"][number]
@@ -17,7 +17,7 @@ export function useLobby(enabled:boolean){
    const res=await fetch(base+"/lobby",body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{cache:"no-store"})
    const value=await res.json()
    if(!res.ok)throw Error(value.error||"Ошибка комнаты")
-   if(version.current===n){update(value);if(!body)warn(old=>old==="Связь с лобби потеряна"?"":old)}
+   if(version.current===n){update({...value,rooms:value.rooms.filter((r:Room)=>(r.map===snoki)===zombiePage)});if(!body)warn(old=>old==="Связь с лобби потеряна"?"":old)}
    return true
   }catch(e){if(version.current===n)warn(body?String((e as Error).message):"Связь с лобби потеряна");return false}
   finally{if(body)setBusy(false)}

@@ -1,10 +1,10 @@
 import {useLobby,LobbyPanel} from "./lobby"
 import {Stats} from "./stats"
-import {base,embedded} from "./base"
+import {zombiePage,base,embedded} from "./base"
 import {lastMatch,forget} from "./reconnect"
 import {Chat} from "./chat"
 import {nickname,savedNick,type ChatLine} from "./social"
-import {maps,levels,times,funds,defaults,mapTitle,clock,type Rules} from "./rules"
+import {maps,snoki,levels,times,funds,defaults,mapTitle,clock,type Rules} from "./rules"
 import {OptionsPanel} from "./options"
 import {loadPreferences,picture,type Preferences} from "./preferences"
 import {Bindings} from "./bindings"
@@ -34,7 +34,7 @@ function App(){
   const timer=setInterval(check,15000)
   return ()=>clearInterval(timer)
  },[user])
- const [opt,set]=useState<Options>({...defaults,nick:savedNick(),mode:embedded&&location.search.includes("invites")?"join":"solo",team:2,bots:2,code:""})
+ const [opt,set]=useState<Options>({...defaults,map:zombiePage?snoki:defaults.map,nick:savedNick(),mode:zombiePage?"host":embedded&&location.search.includes("invites")?"join":"solo",team:2,bots:zombiePage?0:2,code:""})
  const [state,stage]=useState("menu"),[percent,progress]=useState(0),[msg,notify]=useState(""),[error,fail]=useState("")
  const [editing,edit]=useState(false),[keys,setKeys]=useState(loadKeys)
  function settings(){document.exitPointerLock?.();edit(true)}
@@ -196,7 +196,7 @@ function App(){
  const screenButton=<button onClick={fullscreen}>{clean?"Вернуть панель":full?"Выйти из полного экрана":"На весь экран"}</button>
  const statsButton=embedded&&<button className="room" onClick={()=>showStats(true)}>Статистика и рейтинг</button>
  if(statistics)return <Stats back={()=>showStats(false)}/>
- if(ended)return <div className="shade"><section className="panel"><h2>{ended}</h2>{statsButton}<a href="./" className="room">В главное меню</a></section></div>
+ if(ended)return <div className="shade"><section className="panel"><h2>{ended}</h2>{statsButton}<a href={zombiePage?"?game=zombi":"./"} className="room">В главное меню</a></section></div>
  if(panel==="options")return <OptionsPanel value={prefs} change={apply} live={state==="play"} back={()=>setPanel(state==="play"?"pause":"game")}/>
  if(editing)return <Bindings keys={keys} close={next=>{if(next){setKeys(next);updateKeys(next)}edit(false);if(state==="play")canvas.focus()}}/>
  if(panel==="pause")return <div className="shade"><section className="panel" role="dialog" aria-label="Меню игры">
@@ -207,34 +207,34 @@ function App(){
   <div className="row">{screenButton}<button onClick={()=>{setPanel("game");teamMenu()}}>Команда · M</button></div>
   {fsError&&<p role="alert">{fsError}</p>}
   {opt.mode!=="solo"&&<button className="room" onClick={()=>{window.dispatchEvent(new Event("argus-reconnect"));continueGame()}}>Переподключиться</button>}
-  <a className="room" href="./">Выйти из матча</a>
+  <a className="room" href={zombiePage?"?game=zombi":"./"}>Выйти из матча</a>
  </section></div>
  if(state==="team")return <div className="shade"><section>{teamPicker}<button className="go" onClick={()=>{change.current(opt.team);stage("play");canvas.focus()}}>Выбрать команду</button><button onClick={()=>{stage("play");canvas.focus()}}>Отмена</button></section></div>
  if(state==="play")return <>{msg.startsWith("Восстанавливаем")&&<div className="scoreInfo">{msg}</div>}<Chat open={chatting} lines={lines} solo={opt.mode==="solo"} finish={finishChat}/>{scores&&<div className="scoreInfo" onClick={()=>score(false)}>× &nbsp; {opt.map} · Лимит раундов {opt.rounds} · {opt.nick}</div>}{!full&&!clean&&!chatting&&!scores&&<aside><button onClick={pause}>Меню · Esc</button><button onClick={openChat}>Чат · {label(keys.messagemode)}</button><button onClick={()=>{canvas.focus();score(true)}}>Счёт · {label(keys["+showscores"])}</button><button onClick={()=>{canvas.focus();run("buy")}}>Магазин · {label(keys.buy)}</button><button onClick={settings}>Бинды · F2</button><button onClick={teamMenu}>Команда · M</button>{screenButton}<span>{fsError||msg}</span></aside>}{hint&&!chatting&&!scores&&<div className="hint">{hint}</div>}</>
  return <main>
-  <header><b><i/> АРГУС</b><span>CS ENGINE &nbsp; / &nbsp; 01</span>{embedded?<><em>{user}</em><a style={{flex:"none",padding:"8px 14px",marginLeft:16}} href="/tavern/hub/">← К играм</a></>:<em>Локальная версия</em>}</header>
+  <header><b><i/> АРГУС</b><span>{zombiePage?"CS ZOMBI":"CS 1.6"}</span>{embedded?<><em>{user}</em><a style={{flex:"none",padding:"8px 14px",marginLeft:16}} href="/tavern/hub/">← К играм</a></>:<em>Локальная версия</em>}</header>
   <article>
-   <div className="map"><img src={base+"/maps/"+map+".bmp"} alt={"План карты "+mapTitle(map)}/><div><small>КАРТА &nbsp; / &nbsp; {selected?map.toUpperCase():"ВЫБОР КОМНАТЫ"}</small><h1>{selected?mapTitle(map):"Сеть"}</h1><p>{selected?clock(selected.minutes)+" · $ "+selected.money+" · раундов "+selected.rounds+" · до 8 участников":"Выберите комнату или введите код"}</p></div></div>
-   <section>{state==="loading"?<><small>{msg||(opt.mode==="host"?"Запуск выделенного сервера":opt.mode==="join"?"Подключение":map.toUpperCase())}</small><h2>{percent===100?"Вход в матч":"Загрузка "+percent+"%"}</h2><progress max="100" value={percent}/><a href="./">Отменить</a></>:<>
+   <div className="map">{!zombiePage&&<img src={base+"/maps/"+map+".bmp"} alt={"План карты "+mapTitle(map)}/>}<div><small>КАРТА &nbsp; / &nbsp; {selected?map.toUpperCase():"ВЫБОР КОМНАТЫ"}</small><h1>{selected?mapTitle(map):"Сеть"}</h1><p>{zombiePage?"SNoKi · Заражение и оборона":selected?clock(selected.minutes)+" · $ "+selected.money+" · раундов "+selected.rounds+" · до 8 участников":"Выберите комнату или введите код"}</p></div></div>
+   <section>{state==="loading"?<><small>{msg||(opt.mode==="host"?"Запуск выделенного сервера":opt.mode==="join"?"Подключение":map.toUpperCase())}</small><h2>{percent===100?"Вход в матч":"Загрузка "+percent+"%"}</h2><progress max="100" value={percent}/><a href={zombiePage?"?game=zombi":"./"}>Отменить</a></>:<>
     {lobby.waiting?<>{controls}{teamPicker}</>:<>
     {invites>0&&<button className="room" onClick={()=>set({...opt,mode:"join"})}>Приглашения ARGUS · {invites}</button>}
     <h2>Настройка матча</h2>{statsButton}
     {last&&(!embedded||lobby.rooms.some(r=>r.member&&r.active&&r.code===last.code))&&<button className="go" onClick={()=>launch({...opt,...last,mode:"join"})}>Вернуться в матч № {last.code} · {last.nick}</button>}<div className="row"><button onClick={()=>setPanel("options")}>Настройки</button><button onClick={settings}>Управление и бинды</button></div><h3>Режим</h3>
-    <div className="row">{modes.map(([id,name])=><button key={id} aria-pressed={opt.mode===id} onClick={()=>{set({...opt,mode:id,bots:id==="host"?Math.min(opt.bots,2):opt.bots});fail("")}}>{name}</button>)}</div>
+    <div className="row">{modes.filter(([id])=>!zombiePage||id!=="solo").map(([id,name])=><button key={id} aria-pressed={opt.mode===id} onClick={()=>{set({...opt,mode:id,map:id==="solo"&&opt.map===snoki?defaults.map:opt.map,bots:id==="host"?Math.min(opt.bots,2):opt.bots});fail("")}}>{name}</button>)}</div>
     <div className="rules">
      <label>{embedded?"Игрок ARGUS":"Никнейм"}<input readOnly={embedded} className="identity" value={opt.nick} maxLength={14} placeholder="Player" onChange={e=>set({...opt,nick:nickname(e.target.value)})}/></label>
-     {opt.mode!=="join"&&<label>Раундов (1–100)<input className="identity" type="number" min={1} max={100} value={roundInput} onChange={e=>{const value=e.target.value;roundText(value);set({...opt,rounds:Number(value)})}}/></label>}
+     {opt.mode!=="join"&&opt.map!==snoki&&<label>Раундов (1–100)<input className="identity" type="number" min={1} max={100} value={roundInput} onChange={e=>{const value=e.target.value;roundText(value);set({...opt,rounds:Number(value)})}}/></label>}
     </div>
     {teamPicker}
     {opt.mode==="join"?embedded?null:<><label><h3>Код комнаты</h3><input inputMode="numeric" placeholder="6 цифр" value={opt.code} onChange={e=>set({...opt,code:e.target.value.replace(/\D/g,"").slice(0,6)})}/></label>{rooms.map(r=><button key={r.code} className="room" aria-pressed={opt.code===r.code} onClick={()=>set({...opt,code:r.code})}>№ {r.code} · {mapTitle(r.map)} · Игроки {r.players} · Боты {r.bots}<br/>{levels[r.difficulty]} · {clock(r.minutes)} · $ {r.money} · раундов {r.rounds}</button>)}</>:<>
     <div className="rules">
-     <label>Карта<select value={opt.map} onChange={e=>set({...opt,map:e.target.value})}>{maps.map(m=><option key={m} value={m}>{mapTitle(m)} · {m}</option>)}</select></label>
-     <label>Сложность ботов<select disabled={!opt.bots} value={opt.difficulty} onChange={e=>set({...opt,difficulty:+e.target.value})}>{levels.map((name,i)=><option key={i} value={i}>{name}</option>)}</select></label>
-     <label>Время раунда<select value={opt.minutes} onChange={e=>set({...opt,minutes:+e.target.value})}>{times.map(n=><option key={n} value={n}>{clock(n)}</option>)}</select></label>
-     <label>Стартовые деньги<select value={opt.money} onChange={e=>set({...opt,money:+e.target.value})}>{funds.map(n=><option key={n} value={n}>$ {n}</option>)}</select></label>
+     <label>Карта<select value={opt.map} onChange={e=>set({...opt,map:e.target.value,bots:e.target.value===snoki?0:opt.bots})}>{maps.filter(m=>zombiePage?m===snoki:m!==snoki).map(m=><option key={m} value={m}>{mapTitle(m)} · {m}</option>)}</select></label>
+     <label>Сложность ботов<select disabled={!opt.bots||opt.map===snoki} value={opt.difficulty} onChange={e=>set({...opt,difficulty:+e.target.value})}>{levels.map((name,i)=><option key={i} value={i}>{name}</option>)}</select></label>
+     <label>Время раунда<select disabled={opt.map===snoki} value={opt.minutes} onChange={e=>set({...opt,minutes:+e.target.value})}>{times.map(n=><option key={n} value={n}>{clock(n)}</option>)}</select></label>
+     <label>Стартовые деньги<select disabled={opt.map===snoki} value={opt.money} onChange={e=>set({...opt,money:+e.target.value})}>{funds.map(n=><option key={n} value={n}>$ {n}</option>)}</select></label>
     </div>
-    <h3>Боты</h3><div className="row">{(opt.mode==="host"?[0,1,2]:[0,1,2,3,4,5,6]).map(n=><button key={n} aria-pressed={opt.bots===n} onClick={()=>set({...opt,bots:n})}>{n}</button>)}</div></>}
-    {network?controls:<button className="go" disabled={embedded&&!user|| (opt.mode==="join"?opt.code.length!==6:!Number.isInteger(opt.rounds)||opt.rounds<1||opt.rounds>100)} onClick={()=>launch()}>{opt.mode==="join"?"Подключиться":opt.mode==="host"?"Создать комнату":"Начать игру"} <span>→</span></button>}
+    {opt.map===snoki?<p>SNoKi · Ботов и правила задаёт сервер HLDS.</p>:<><h3>Боты</h3><div className="row">{(opt.mode==="host"?[0,1,2]:[0,1,2,3,4,5,6]).map(n=><button key={n} aria-pressed={opt.bots===n} onClick={()=>set({...opt,bots:n})}>{n}</button>)}</div></>}</>}
+    {network?controls:<button className="go" disabled={embedded&&!user|| (opt.mode==="join"?opt.code.length!==6:!Number.isInteger(opt.rounds)||opt.rounds<1||opt.rounds>100)} onClick={()=>launch()}>{opt.mode==="join"?"Подключиться":zombiePage?"Войти в CS Zombi":opt.mode==="host"?"Создать комнату":"Начать игру"} <span>→</span></button>}
     <p role="status">{error||(network?"":(opt.mode==="solo"?"Сменить команду в игре можно клавишей M.":opt.mode==="host"?"Матч продолжится без создателя. Пустая комната закроется через 3 минуты.":"Выберите активную комнату или введите код."))}</p></>}
    </>}</section>
   </article>
